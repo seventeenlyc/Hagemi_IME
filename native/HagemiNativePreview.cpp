@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cwchar>
 #include <vector>
+#include <cstring>
 
 namespace {
 // Do not enable in arbitrary host applications. This trial is limited to a
@@ -24,6 +25,28 @@ bool test_host_enabled() {
 
 }
 
+void HagemiE2eTrace(const char* stage) noexcept {
+    try {
+        wchar_t flag[32]{};
+        if (!test_host_enabled() ||
+            GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",flag,32)!=1 || flag[0]!=L'1' ||
+            GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",flag,32)!=13 ||
+            wcscmp(flag,L"github-hosted")!=0) return;
+        // No payload or host content is ever included in this file.
+        wchar_t path[32768]{};
+        const DWORD n=GetModuleFileNameW(nullptr,path,32768);
+        if (!n || n>=32768) return;
+        const auto trace=std::filesystem::path(path).parent_path()/L"hagemi_e2e_bridge.trace";
+        HANDLE f=CreateFileW(trace.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                             nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE) return;
+        DWORD num=0;
+        WriteFile(f,stage,static_cast<DWORD>(std::strlen(stage)),&num,nullptr);
+        WriteFile(f,"\n",1,&num,nullptr);
+        CloseHandle(f);
+    } catch (...) {}
+}
+
 void HagemiNativePreview::activate(HINSTANCE dll_instance) noexcept {
     deactivate();
     try {
@@ -35,11 +58,13 @@ void HagemiNativePreview::activate(HINSTANCE dll_instance) noexcept {
         auto exe = std::filesystem::path(path).parent_path() / L"hagemi_worker.exe";
         if (!std::filesystem::is_regular_file(exe)) return;
         worker_ = std::make_unique<hagemi::ipc::WindowsWorkerClient>(std::move(exe));
+        HagemiE2eTrace("bridge activated");
     } catch (...) { worker_.reset(); }
 }
 
 void HagemiNativePreview::cancel() noexcept {
     if (worker_) worker_->cancel();
+    if (!preview_.empty()) HagemiE2eTrace("bridge cancelled visible result");
     preedit_.clear();
     preview_.clear();
     expires_ = 0;
@@ -84,7 +109,7 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
         if (!sent_) {
             sent_ = worker_->try_submit(seq_, epoch_, preedit_,
                                        {false, false, false, true}, true);
-            if (sent_) expires_ = now + 500;
+            if (sent_) { expires_ = now + 500; HagemiE2eTrace("worker request submitted"); }
         }
         if (sent_ && now >= expires_) { preview_.clear(); worker_->cancel(); return; }
         if (auto result = worker_->try_take()) {
@@ -94,6 +119,10 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
                 std::all_of(result->candidates.begin(), result->candidates.end(),
                             hagemi::shelf::safe_candidate)) {
                 preview_ = result->candidates;
+                if (preedit_ == "ni" && preview_.size() == 2 &&
+                    preview_[0] == "\xe4\xbd\xa0\xe5\xa5\xbd\xe5\x91\x80")
+                    HagemiE2eTrace("worker expected ni result");
+                else HagemiE2eTrace("worker other valid result");
             }
         }
         if (!preview_.empty() && GetTickCount64() < expires_) {

@@ -2,11 +2,12 @@
 
 **Draft foundation, not ready to merge as a working system IME.**
 
-## Latest verified gates (2026-12-26 18:00 UTC+8)
+## Latest verified gates (2026-12-26 18:38 UTC+8)
 
 - Revision `55be3bdd`, [PR run 51929157705](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51929157705): all four jobs passed. Native x86/x64 build, temporary registration, exact Simplified Chinese TSF profile, real chat read-lock allowed, password Edit style denied, password InputScope denied in read-lock, default denied, both DLLs unregistered and COM class absent. This demonstrates actual scope gates, not typing-to-worker acceptance.
 - Revision `efc80a22`, [PR run 51929832452](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51929832452): three non-native jobs passed; native compile failed due to Windows SDK max macro collision. Actual same-window D2D and isolated TSF tests were skipped at this revision. Parenthesized standard-library min/max calls are now used throughout the shared shelf headers; rerun pending.
-- Still pending: actual D2D same-window shelf smoke at the new head, synthetic typing-to-worker-to-preview, explicit atomic AI selection, production app privacy scope and provider/credential/Agent/ASR/Live features. No release or merge.
+- Revision `7798d25b`, [PR run 51931916896](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51931916896): all four jobs passed, including actual D2D same-HWND shelf present, unchanged native list/width, expiration size restoration, and repeated actual TSF scope gates and unregister. Synthetic candidate injection validated the renderer, not Rime-to-Worker data flow.
+- This follow-up introduces a separate hosted-only actual TSF/Rime/Worker/D2D test, with tiny synthetic dictionary, process-scoped profile activation, actual keystroke manager calls in the synthetic window, offline server with no updater, and fixed-stage traces. New native acceptance is pending. Explicit atomic AI selection, production app privacy scope and provider/credential/Agent/ASR/Live remain unfinished. No release or merge.
 
 ## Earlier historical development records (not current status)
 

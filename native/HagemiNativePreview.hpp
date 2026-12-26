@@ -9,6 +9,9 @@
 #include <vector>
 #include <WeaselIPCData.h>
 
+// Fixed stage-only evidence in the hosted synthetic end-to-end fixture.
+void HagemiE2eTrace(const char* stage) noexcept;
+
 class HagemiNativePreview final {
 public:
     void activate(HINSTANCE dll_instance) noexcept;

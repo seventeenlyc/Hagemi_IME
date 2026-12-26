@@ -1,3 +1,23 @@
+diff --git a/RimeWithWeasel/WeaselUtility.cpp b/RimeWithWeasel/WeaselUtility.cpp
+index 9a07343..a721d3b 100644
+--- a/RimeWithWeasel/WeaselUtility.cpp
++++ b/RimeWithWeasel/WeaselUtility.cpp
+@@ -4,6 +4,15 @@
+ #include <WeaselUtility.h>
+ 
+ fs::path WeaselUserDataPath() {
++  wchar_t hosted[32]{};
++  if (GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",hosted,32)==1 && hosted[0]==L'1' &&
++      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13 &&
++      wcscmp(hosted,L"github-hosted")==0) {
++    wchar_t exe[MAX_PATH]{};
++    const DWORD n=GetModuleFileNameW(nullptr,exe,MAX_PATH);
++    if(n && n<MAX_PATH)
++      return fs::path(exe).parent_path()/L"hagemi-test-user";
++  }
+   WCHAR _path[MAX_PATH] = {0};
+   const WCHAR KEY[] = L"Software\\Rime\\Weasel";
+   HKEY hKey;
 diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.cpp
 index 882f44d..b159aa9 100644
 --- a/WeaselDeployer/WeaselDeployer.cpp
@@ -104,24 +124,60 @@ index 882f44d..b159aa9 100644
    if (!IsDictionaryCli(argc, argv)) {
      // The GUI entry points are launched from the tray or Explorer. Detach
      // from the inherited or newly created console so those paths stay silent.
+diff --git a/WeaselServer/WeaselServerApp.cpp b/WeaselServer/WeaselServerApp.cpp
+index 66136fb..255a1e2 100644
+--- a/WeaselServer/WeaselServerApp.cpp
++++ b/WeaselServer/WeaselServerApp.cpp
+@@ -21,6 +21,12 @@ int WeaselServerApp::Run() {
+   }
+   LOG(INFO) << "IPC server window started";
+ 
++  wchar_t hosted[32]{};
++  const bool synthetic = GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",hosted,32)==1 && hosted[0]==L'1' &&
++      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13 &&
++      wcscmp(hosted,L"github-hosted")==0;
++  // A hosted offline synthetic run must not initialize the update client.
++  if (!synthetic) {
+   // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
+   win_sparkle_set_registry_path("Software\\Rime\\Weasel\\Updates");
+   if (GetThreadUILanguage() ==
+@@ -32,6 +38,7 @@ int WeaselServerApp::Run() {
+   else
+     win_sparkle_set_lang("en");
+   win_sparkle_init();
++  }
+   LOG(INFO) << "creating candidate UI";
+   if (!m_ui.Create(m_server.GetHWnd())) {
+     LOG(ERROR) << "failed to create candidate UI";
+@@ -60,7 +67,7 @@ int WeaselServerApp::Run() {
+   m_handler->Finalize();
+   m_ui.Destroy();
+   tray_icon.RemoveIcon();
+-  win_sparkle_cleanup();
++  if (!synthetic) win_sparkle_cleanup();
+ 
+   return ret;
+ }
 diff --git a/WeaselTSF/CandidateList.cpp b/WeaselTSF/CandidateList.cpp
-index 0f763c8..65f30ba 100644
+index 0f763c8..ca46d3d 100644
 --- a/WeaselTSF/CandidateList.cpp
 +++ b/WeaselTSF/CandidateList.cpp
-@@ -218,6 +218,13 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+@@ -216,6 +216,15 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+     Show(_pbShow);
+   else
      Show(FALSE);
- }
- 
++  if (_ui->IsShown() && _ui->HagemiShelfPresented() && !ctx.hagemi_shelf.empty())
++    HagemiE2eTrace("TSF candidate shelf actually presented");
++}
++
 +void CCandidateList::ClearHagemiShelf() {
 +  if (!_ui || _ui->ctx().hagemi_shelf.empty()) return;
 +  _ui->ctx().hagemi_shelf.clear();
 +  _ui->ctx().hagemi_shelf_expires = 0;
 +  _ui->Refresh();
-+}
-+
- void CCandidateList::UpdateStyle(const UIStyle& sty) {
-   _ui->style() = sty;
  }
+ 
+ void CCandidateList::UpdateStyle(const UIStyle& sty) {
 diff --git a/WeaselTSF/CandidateList.h b/WeaselTSF/CandidateList.h
 index cd3a0d2..63d0267 100644
 --- a/WeaselTSF/CandidateList.h

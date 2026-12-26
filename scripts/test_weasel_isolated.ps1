@@ -104,6 +104,97 @@ try {
         default { throw "Synthetic scope probe failed with $scopeResult." }
     }
     Require-Code $profileCode 'Native registered class and profile (x64 COM)'
+    # Separate end-to-end stage. Only generated pinyin and local dictionary
+    # entries are used; the server uses a dedicated disposable user directory.
+    $fixture = Join-Path $output 'hagemi-test-user'
+    $serverPath = Join-Path $output 'WeaselServer.exe'
+    if ((Test-Path $fixture) -or (Get-Process WeaselServer -ErrorAction SilentlyContinue)) {
+        throw 'Existing E2E fixture or server; refusing to alter it.'
+    }
+    foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace')) {
+        if (Test-Path (Join-Path $output $name)) { throw 'Existing E2E trace' }
+    }
+    New-Item -ItemType Directory -Path $fixture | Out-Null
+    @'
+config_version: '1'
+schema_list:
+  - schema: hagemi_smoke
+menu:
+  page_size: 5
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'default.yaml') -Encoding utf8
+    @'
+patch:
+  schema_list:
+    - schema: hagemi_smoke
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'default.custom.yaml') -Encoding utf8
+    @'
+schema:
+  schema_id: hagemi_smoke
+  name: Hagemi synthetic acceptance
+  version: "1"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ Chinese, ASCII ]
+engine:
+  processors: [ ascii_composer, recognizer, key_binder, speller, selector, navigator, express_editor ]
+  segmentors: [ ascii_segmentor, abc_segmentor, fallback_segmentor ]
+  translators: [ table_translator ]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+translator:
+  dictionary: hagemi_smoke
+  enable_user_dict: false
+  enable_sentence: false
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'hagemi_smoke.schema.yaml') -Encoding utf8
+    @'
+---
+name: hagemi_smoke
+version: "1"
+sort: original
+...
+你	ni	100
+尼	ni	90
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'hagemi_smoke.dict.yaml') -Encoding utf8
+    @'
+patch:
+  style/inline_preedit: true
+  style/preedit_type: composition
+  style/vertical_auto_reverse: false
+  style/click_to_capture: false
+  style/layout/min_width: 260
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'weasel.custom.yaml') -Encoding utf8
+    # Prevent updater initialization entirely in this hosted-only server mode.
+    $env:HAGEMI_SYNTHETIC_E2E = '1'
+    $env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
+    $server = $null
+    try {
+        $server = Start-Process -FilePath $serverPath -WorkingDirectory $output -PassThru
+        Start-Sleep -Seconds 6
+        if ($server.HasExited) { throw "Synthetic local server exited: $($server.ExitCode)" }
+        $e2eResult = Run-Bounded $testHost @('--e2e-smoke') 45
+        Require-Code $e2eResult 'Synthetic actual TSF/Rime/Worker/D2D data path'
+    } finally {
+        foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace')) {
+            $file = Join-Path $output $name
+            if (Test-Path $file) { Get-Content -LiteralPath $file | Write-Host }
+        }
+        if ($null -ne $server) {
+            try {
+                if (!$server.HasExited) {
+                    # The process is an exclusively owned disposable server.
+                    # Do not start a second copy to shut it down; a quoted /q
+                    # could be misparsed by the upstream raw WinMain parser.
+                    $server.Kill(); $server.WaitForExit()
+                }
+            } finally {
+                if (!$server.HasExited) { $server.Kill(); $server.WaitForExit() }
+                $server.Dispose()
+            }
+        }
+        $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+        $env:HAGEMI_SYNTHETIC_E2E = '0'
+    }
 } finally {
     # Always attempt both reversals if registration was attempted, even on a
     # test failure. Never remove unrelated registry paths.
