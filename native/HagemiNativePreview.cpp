@@ -7,6 +7,11 @@
 #include <vector>
 
 namespace {
+// Windows inputscope.h declares this property identifier; some SDKs omit its
+// import-library definition. The identifier is a value, not a DLL function.
+constexpr GUID kInputScopeProperty{0x1713dd5a, 0x68e7, 0x4a5b,
+    {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
+
 // Do not enable in arbitrary host applications. This trial is limited to a
 // dedicated synthetic test app, and no network/credential provider exists.
 bool test_host_enabled() {
@@ -58,7 +63,7 @@ bool current_chat_context(ITfContext* context, ITfThreadMgr* manager,
     InputScope* scopes = nullptr;
     UINT scope_count = 0;
     bool allowed = false;
-    if (context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property) == S_OK && property &&
+    if (context->GetAppProperty(kInputScopeProperty, &property) == S_OK && property &&
         property->GetValue(cookie, selection.range, &value) == S_OK &&
         value.vt == VT_UNKNOWN && value.punkVal &&
         value.punkVal->QueryInterface(__uuidof(ITfInputScope),
