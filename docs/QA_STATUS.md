@@ -11,3 +11,5 @@
 - No paid API calls, repository secrets, global installs, or unlicensed graphics.
 
 - First push/PR CI failed before compilation: default checkout initializes SHA-1 and cannot fetch this SHA-256 repo's 64-character object IDs. Independently cloned the branch and fetched exact PR merge ref from a SHA-256 Git repository; both succeeded and matched the connector SHAs. Replaced checkout with explicit object-format-aware init, public ref fetch, and strict expected head verification. Re-run pending.
+
+- Foundation CI after SHA-256 checkout fix: push 51913032611, PR 51913037864 all three jobs green, Windows CTest 4/4. Native baseline build automation added separately: official Weasel pinned source, its tracked submodules, Boost 1.84.0, stable librime 1.19.0 binaries, WinSparkle 0.9.2 pinned source/patch; Windows CI must actually build x86/x64 Weasel before claiming native compile success. No install, no publication. Native bridge integration remains separate.

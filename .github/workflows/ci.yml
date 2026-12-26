@@ -63,3 +63,27 @@ jobs:
         run: |
           python3 -m pip install PyYAML==6.0.2
           python3 -c "import yaml; p=yaml.safe_load(open('weasel_config/weasel.custom.yaml',encoding='utf-8')); assert p['patch']['style/color_scheme']=='hagemi_purple_placeholder'; assert 'preset_color_schemes/hagemi_purple_placeholder' in p['patch']"
+  native-baseline:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build pinned upstream native baseline (no installation)
+        shell: pwsh
+        run: ./scripts/build_weasel_native.ps1

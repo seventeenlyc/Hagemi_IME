@@ -1,0 +1,46 @@
+# Build-only baseline in an isolated Windows CI workspace. No install/registration.
+$ErrorActionPreference = 'Stop'
+$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+function Run-Native {
+    param([string]$Exe, [string[]]$Arguments)
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
+}
+Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_weasel.py'))
+$Weasel = Join-Path $Root 'vendor\weasel'
+Push-Location $Weasel
+try {
+    Run-Native 'git' @('submodule','update','--init','--recursive')
+    Copy-Item env.vs2022.bat env.bat
+    $env:boost_version = '1.84.0'
+    $env:BOOST_ROOT = Join-Path $Weasel 'deps\boost_1_84_0'
+    $env:RELEASE_BUILD = '1'
+    Run-Native 'cmd.exe' @('/c','install_boost.bat')
+    # Stable WinSparkle source and pinned patch from the Weasel commit.
+    Run-Native 'git' @('clone','--depth','1','--branch','v0.9.2','https://github.com/vslavik/winsparkle.git','winsparkle')
+    Push-Location winsparkle
+    try {
+        $sha = (& git rev-parse HEAD).Trim()
+        if ($LASTEXITCODE -ne 0 -or $sha -ne '9f43e81c1dfcdacd4e8f24a2503d332870ae6ab8') { throw "WinSparkle pin mismatch: $sha" }
+        Run-Native 'git' @('submodule','update','--init','--recursive')
+        Run-Native 'git' @('apply','..\bundled_winsparkle.patch')
+        Run-Native 'nuget' @('restore')
+        Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=x64','WinSparkle.sln')
+        Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=Win32','WinSparkle.sln')
+    } finally { Pop-Location }
+    Copy-Item winsparkle\x64\Release\WinSparkle.dll output\
+    Copy-Item winsparkle\x64\Release\WinSparkle.lib lib64\
+    Copy-Item winsparkle\Release\WinSparkle.dll output\Win32\
+    Copy-Item winsparkle\Release\WinSparkle.lib lib\
+    # Stable binary dependency version, not the nightly alias. Final distribution
+    # still requires complete dependency hashes and corresponding-source review.
+    Run-Native 'pwsh' @('-NoProfile','-File','get-rime.ps1','-tag','1.19.0','-use','dev')
+    Run-Native 'cmd.exe' @('/c','build.bat','data')
+    Run-Native 'cmd.exe' @('/c','build.bat','weasel')
+    foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe')) {
+        if (!(Test-Path $file -PathType Leaf)) { throw "Expected native artifact missing: $file" }
+        $info = Get-Item $file
+        Write-Host "Built $($info.Name), $($info.Length) bytes"
+    }
+    Write-Host 'Native Weasel x86/x64 baseline build succeeded; no system registration performed.'
+} finally { Pop-Location }
