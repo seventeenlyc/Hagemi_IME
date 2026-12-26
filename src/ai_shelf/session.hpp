@@ -160,7 +160,7 @@ public:
     }
 private:
     static constexpr Tick kDebounce = 150, kDeadline = 500; // mock only
-    static constexpr Tick max_value() { return std::numeric_limits<Tick>::max(); }
+    static constexpr Tick max_value() { return (std::numeric_limits<Tick>::max)(); }
     static bool safe_preedit(const std::string& p) {
         return !p.empty() && p.size() <= 64 &&
             std::all_of(p.begin(),p.end(),[](char c){ return c >= 'a' && c <= 'z'; });
