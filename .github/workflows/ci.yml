@@ -1,0 +1,37 @@
+name: Foundation CI
+on:
+  push:
+    branches: ["ai/**"]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  prototype:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Configure offline prototype
+        run: cmake -S . -B build -DHAGEMI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build --config Debug --parallel 2
+      - name: Unit and local worker-process tests
+        run: ctest --test-dir build -C Debug --output-on-failure
+  upstream-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify upstream source identity
+        run: python3 scripts/fetch_weasel.py
+      - name: Validate theme YAML
+        run: |
+          python3 -m pip install PyYAML==6.0.2
+          python3 -c "import yaml; p=yaml.safe_load(open('weasel_config/weasel.custom.yaml',encoding='utf-8')); assert p['patch']['style/color_scheme']=='hagemi_purple_placeholder'; assert 'preset_color_schemes/hagemi_purple_placeholder' in p['patch']"
