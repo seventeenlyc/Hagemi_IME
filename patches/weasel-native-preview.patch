@@ -258,10 +258,10 @@ index 66136fb..255a1e2 100644
    return ret;
  }
 diff --git a/WeaselTSF/CandidateList.cpp b/WeaselTSF/CandidateList.cpp
-index 0f763c8..035254b 100644
+index 0f763c8..bbce5e9 100644
 --- a/WeaselTSF/CandidateList.cpp
 +++ b/WeaselTSF/CandidateList.cpp
-@@ -216,6 +216,18 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+@@ -216,6 +216,36 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
      Show(_pbShow);
    else
      Show(FALSE);
@@ -270,6 +270,24 @@ index 0f763c8..035254b 100644
 +                                   "TSF shelf update queued but window hidden");
 +}
 +
++bool CCandidateList::StartHagemiPoll() {
++  if (!_ui || !_ui->IsShown()) return false;
++  return _ui->StartHagemiPoll([service=_tsf] { service->_PollHagemiPreview(); });
++}
++void CCandidateList::StopHagemiPoll() {
++  if (_ui) _ui->StopHagemiPoll();
++}
++bool CCandidateList::PublishHagemiShelf(const Context& snapshot,const Status& status) {
++  if (!_ui || !_ui->IsShown() || !status.composing || !(_ui->status()==status) ||
++      !(_ui->ctx().preedit==snapshot.preedit) || !(_ui->ctx().aux==snapshot.aux) ||
++      !(_ui->ctx().cinfo==snapshot.cinfo) || snapshot.hagemi_shelf.empty() ||
++      GetTickCount64()>=snapshot.hagemi_shelf_expires) return false;
++  // Do not re-publish native candidates, change indices or move the caret.
++  _ui->ctx().hagemi_shelf=snapshot.hagemi_shelf;
++  _ui->ctx().hagemi_shelf_expires=snapshot.hagemi_shelf_expires;
++  _ui->Refresh();
++  return true;
++}
 +void CCandidateList::ClearHagemiShelf() {
 +  if (!_ui || _ui->ctx().hagemi_shelf.empty()) return;
 +  _ui->ctx().hagemi_shelf.clear();
@@ -281,22 +299,41 @@ index 0f763c8..035254b 100644
  
  void CCandidateList::UpdateStyle(const UIStyle& sty) {
 diff --git a/WeaselTSF/CandidateList.h b/WeaselTSF/CandidateList.h
-index cd3a0d2..63d0267 100644
+index cd3a0d2..800470f 100644
 --- a/WeaselTSF/CandidateList.h
 +++ b/WeaselTSF/CandidateList.h
-@@ -48,6 +48,7 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
+@@ -48,6 +48,10 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
  
    /* Update */
    void UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
 +  void ClearHagemiShelf();
++  bool StartHagemiPoll();
++  void StopHagemiPoll();
++  bool PublishHagemiShelf(const weasel::Context& snapshot,const weasel::Status& status);
    void UpdateStyle(const weasel::UIStyle& sty);
    void UpdateInputPosition(RECT const& rc);
    void Destroy();
 diff --git a/WeaselTSF/Composition.cpp b/WeaselTSF/Composition.cpp
-index 5f4bfdb..e22c825 100644
+index 5f4bfdb..ecf7486 100644
 --- a/WeaselTSF/Composition.cpp
 +++ b/WeaselTSF/Composition.cpp
-@@ -424,6 +424,7 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
+@@ -252,6 +252,7 @@ void WeaselTSF::_FlushPendingUI() {
+   auto status = _pendingUIStatus;
+   _hasPendingUI = false;
+   _UpdateUI(*context, status);
++  _ArmHagemiPoll(context);
+ }
+ 
+ /* Inline Preedit */
+@@ -390,6 +391,7 @@ BOOL WeaselTSF::_InsertText(com_ptr<ITfContext> pContext,
+ }
+ 
+ void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
++  _StopHagemiPoll();
+   HRESULT hr;
+ 
+   _pEditSessionContext = pContext;
+@@ -424,6 +426,7 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
  }
  
  void WeaselTSF::_AbortComposition(bool clear) {
@@ -304,20 +341,118 @@ index 5f4bfdb..e22c825 100644
    m_client.ClearComposition();
    if (_IsComposing()) {
      _EndComposition(_pEditSessionContext, clear);
+@@ -437,6 +440,7 @@ void WeaselTSF::_AbortComposition(bool clear) {
+ }
+ 
+ void WeaselTSF::_FinalizeComposition() {
++  _CancelHagemiPreview();
+   _pComposition = nullptr;
+ }
+ 
 diff --git a/WeaselTSF/EditSession.cpp b/WeaselTSF/EditSession.cpp
-index 4e31c70..a11d3ca 100644
+index 4e31c70..dc1e1bf 100644
 --- a/WeaselTSF/EditSession.cpp
 +++ b/WeaselTSF/EditSession.cpp
-@@ -12,6 +12,9 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
+@@ -2,6 +2,8 @@
+ #include "WeaselTSF.h"
+ #include "CandidateList.h"
+ #include "ResponseParser.h"
++#include "EditSession.h"
++#include "HagemiTsfScopeGuard.hpp"
+ 
+ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
+   // get commit string from server
+@@ -12,6 +14,14 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
                                  &_cand->style());
  
    bool ok = m_client.GetResponseData(std::ref(parser));
 +  HagemiE2eTrace(ok ? (_status.composing ? "TSF composing response" : "TSF non-composing response") : "TSF response unavailable");
 +  _hagemi_preview.update(_pEditSessionContext, _pThreadMgr, ec, *context,
 +                         ok && _status.composing, !commit.empty());
++  if (_hagemi_preview.pending()) {
++    _hagemi_poll_response=context;
++    _hagemi_poll_context=_pEditSessionContext;
++    _hagemi_poll_status=_status;
++  }
  
    _UpdateLanguageBar(_status);
  
+@@ -64,7 +74,75 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
+   // candidates. This avoids one frame at the previous caret position.
+   if (!(_status.composing && _IsComposing())) {
+     _UpdateUI(*context, _status);
++    _ArmHagemiPoll(context);
+   }
+ 
+   return TRUE;
+ }
++
++
++namespace {
++class HagemiPollEditSession final : public CEditSession {
++ public:
++  HagemiPollEditSession(com_ptr<WeaselTSF> service,com_ptr<ITfContext> context,
++                        std::uint64_t generation)
++      : CEditSession(service,context), generation_(generation) {}
++  STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
++    return _pTextService->_PollHagemiInReadLock(_pContext,cookie,generation_);
++  }
++ private:
++  std::uint64_t generation_;
++};
++}
++
++void WeaselTSF::_StopHagemiPoll() {
++  if (_cand) _cand->StopHagemiPoll();
++  _hagemi_poll_response.reset();
++  _hagemi_poll_context=nullptr;
++  ++_hagemi_poll_generation;
++}
++void WeaselTSF::_ArmHagemiPoll(const std::shared_ptr<weasel::Context>& snapshot) {
++  if (!snapshot || snapshot!=_hagemi_poll_response || !_hagemi_preview.pending() ||
++      !_IsComposing() || !_cand) return;
++  if (!_cand->StartHagemiPoll()) _CancelHagemiPreview();
++}
++void WeaselTSF::_PollHagemiPreview() noexcept {
++  try {
++    if (!_hagemi_poll_context || !_hagemi_poll_response || !_pThreadMgr ||
++        !_IsComposing() || !_status.composing || _committed ||
++        !(_status==_hagemi_poll_status) || !_hagemi_preview.pending()) {
++      _CancelHagemiPreview(); return;
++    }
++    auto snapshot=_hagemi_poll_response;
++    const auto generation=_hagemi_poll_generation;
++    com_ptr<ITfContext> ctx=_hagemi_poll_context;
++    com_ptr<HagemiPollEditSession> edit;
++    edit.Attach(new HagemiPollEditSession(this,ctx,generation));
++    HRESULT result=E_FAIL;
++    // Synchronous read request only; never queue a delayed callback owning
++    // stale data. If a lock is unavailable, the bounded 500 ms deadline wins.
++    ctx->RequestEditSession(_tfClientId,edit,TF_ES_SYNC | TF_ES_READ,&result);
++    if (generation==_hagemi_poll_generation && _hagemi_poll_response==snapshot) {
++      if (_hagemi_preview.pending()) _ArmHagemiPoll(snapshot);
++      else _StopHagemiPoll();
++    }
++  } catch (...) { _CancelHagemiPreview(); }
++}
++HRESULT WeaselTSF::_PollHagemiInReadLock(ITfContext* ctx,TfEditCookie cookie,std::uint64_t generation) noexcept {
++  try {
++    if (generation!=_hagemi_poll_generation || !_hagemi_poll_response ||
++        !_hagemi_poll_context || !_pThreadMgr || !_IsComposing() || !_status.composing ||
++        _committed || !(_status==_hagemi_poll_status) ||
++        !hagemi::native::same_context_identity(ctx,_hagemi_poll_context)) return E_FAIL;
++    auto snapshot=_hagemi_poll_response;
++    if (_hagemi_preview.poll(ctx,_pThreadMgr,cookie,*snapshot)) {
++      if (generation!=_hagemi_poll_generation || !_cand ||
++          !_cand->PublishHagemiShelf(*snapshot,_hagemi_poll_status)) {
++        _CancelHagemiPreview();
++        return E_FAIL;
++      }
++      HagemiE2eTrace("TSF async shelf published without keyboard event");
++    }
++    return S_OK;
++  } catch (...) { _CancelHagemiPreview(); return E_FAIL; }
++}
 diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
 index 6a18c13..127c594 100644
 --- a/WeaselTSF/KeyEventSink.cpp
@@ -393,7 +528,7 @@ index cc49a0f..9927767 100644
  }
  
 diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
-index 51a9688..61efcf4 100644
+index 51a9688..091b11a 100644
 --- a/WeaselTSF/WeaselTSF.cpp
 +++ b/WeaselTSF/WeaselTSF.cpp
 @@ -38,6 +38,7 @@ WeaselTSF::WeaselTSF() {
@@ -421,7 +556,7 @@ index 51a9688..61efcf4 100644
  
    if (!_InitThreadMgrEventSink())
      goto ExitError;
-@@ -162,15 +166,25 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
+@@ -162,15 +166,26 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
    if (!_InitThreadFocusSink())
      goto ExitError;
  
@@ -437,6 +572,7 @@ index 51a9688..61efcf4 100644
  }
  
 +void WeaselTSF::_CancelHagemiPreview() {
++  _StopHagemiPoll();
 +  _hagemi_preview.cancel();
 +  if (_pendingUIContext) {
 +    _pendingUIContext->hagemi_shelf.clear();
@@ -449,7 +585,7 @@ index 51a9688..61efcf4 100644
    std::wstring _ToggleImeOnOpenClose{};
    RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
 diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
-index 69cb578..2c4fb29 100644
+index 69cb578..2ac7d7b 100644
 --- a/WeaselTSF/WeaselTSF.h
 +++ b/WeaselTSF/WeaselTSF.h
 @@ -3,6 +3,7 @@
@@ -460,12 +596,27 @@ index 69cb578..2c4fb29 100644
  
  class CCandidateList;
  class CLangBarItemButton;
-@@ -232,6 +233,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+@@ -138,6 +139,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+   /* UI */
+   void _UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
+   void _StartUI();
++  void _PollHagemiPreview() noexcept;
++  HRESULT _PollHagemiInReadLock(ITfContext* context,TfEditCookie cookie,std::uint64_t generation) noexcept;
+   void _EndUI();
+   void _ShowUI();
+   void _HideUI();
+@@ -232,6 +235,14 @@ class WeaselTSF : public ITfTextInputProcessorEx,
  
    /* IME status */
    weasel::Status _status;
 +  HagemiNativePreview _hagemi_preview;
 +  void _CancelHagemiPreview();
++  void _StopHagemiPoll();
++  void _ArmHagemiPoll(const std::shared_ptr<weasel::Context>& snapshot);
++  std::shared_ptr<weasel::Context> _hagemi_poll_response;
++  com_ptr<ITfContext> _hagemi_poll_context;
++  weasel::Status _hagemi_poll_status;
++  std::uint64_t _hagemi_poll_generation = 0;
  
    // guidatom for the display attibute.
    TfGuidAtom _gaDisplayAttributeInput;
@@ -560,7 +711,7 @@ index 3ed8045..990becf 100644
    <ItemGroup>
      <ClInclude Include="CandidateList.h" />
 diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
-index 53f0301..fde5a3a 100644
+index 53f0301..6537e13 100644
 --- a/WeaselUI/WeaselPanel.cpp
 +++ b/WeaselUI/WeaselPanel.cpp
 @@ -1,4 +1,7 @@
@@ -664,7 +815,7 @@ index 53f0301..fde5a3a 100644
  class ThreadDpiAwarenessScope {
   public:
    ThreadDpiAwarenessScope() {
-@@ -116,7 +205,13 @@ HWND WeaselPanel::hwnd() const {
+@@ -116,7 +205,30 @@ HWND WeaselPanel::hwnd() const {
    return m_hWnd;
  }
  
@@ -673,16 +824,34 @@ index 53f0301..fde5a3a 100644
 +  m_hagemiShelfTimer = 0;
 +}
 +
++bool WeaselPanel::StartHagemiPoll(std::function<void()> callback) {
++  StopHagemiPoll();
++  if (!m_hWnd || m_in_server || m_preview_mode || !callback ||
++      !::IsWindowVisible(m_hWnd)) return false;
++  m_hagemiPoll = std::move(callback);
++  m_hagemiPollDue = GetTickCount64() + 20;
++  m_hagemiPollTimer = ::SetTimer(m_hWnd,HAGEMI_POLL_TIMER,20,nullptr);
++  if (!m_hagemiPollTimer) { m_hagemiPoll = {}; return false; }
++  return true;
++}
++void WeaselPanel::StopHagemiPoll() {
++  if (m_hWnd && m_hagemiPollTimer) ::KillTimer(m_hWnd,HAGEMI_POLL_TIMER);
++  m_hagemiPollTimer = 0;
++  m_hagemiPollDue = 0;
++  m_hagemiPoll = {};
++}
  void WeaselPanel::_ClearTimers() {
++  StopHagemiPoll();
 +  _ClearHagemiShelfTimer();
    if (!m_hWnd)
      return;
    if (m_clickTimer) {
-@@ -149,7 +244,20 @@ bool WeaselPanel::IsCountingDown() const {
+@@ -149,7 +261,21 @@ bool WeaselPanel::IsCountingDown() const {
  void WeaselPanel::ShowWindow(int nCmdShow) {
    if (IsLoaderLockHeld())
      return;
 +  if (nCmdShow == SW_HIDE) {
++    StopHagemiPoll();
 +    _ClearHagemiShelfTimer();
 +    m_hagemiShelfNeedsResize = m_hagemiShelfNeedsResize || m_hagemiShelf.visible;
 +    m_hagemiShelf = {};
@@ -699,7 +868,7 @@ index 53f0301..fde5a3a 100644
    if (m_pD2D) {
      if (nCmdShow != SW_HIDE) {
        // ensure window resources exist when showing
-@@ -235,9 +343,66 @@ void WeaselPanel::MoveTo(RECT rc) {
+@@ -235,9 +361,66 @@ void WeaselPanel::MoveTo(RECT rc) {
    }
  }
  
@@ -767,7 +936,7 @@ index 53f0301..fde5a3a 100644
    const unsigned generation = m_layoutGeneration;
    const HWND hwnd = m_hWnd;
    // Reject invalid signed dimensions before OnResize converts them to UINT.
-@@ -351,6 +516,7 @@ void WeaselPanel::Refresh() {
+@@ -351,6 +534,7 @@ void WeaselPanel::Refresh() {
    }
    _CreateLayout();
    m_layout->DoLayout();
@@ -775,7 +944,7 @@ index 53f0301..fde5a3a 100644
    if (!_ResizeWindow())
      return;
    if (m_preview_mode) {
-@@ -528,6 +694,8 @@ void WeaselPanel::DoPaint() {
+@@ -528,6 +712,8 @@ void WeaselPanel::DoPaint() {
      }
    }
  
@@ -784,7 +953,7 @@ index 53f0301..fde5a3a 100644
    auto hrEnd = m_pD2D->dc->EndDraw();
    if (FAILED(hrEnd)) {
      DEBUG << "EndDraw failed: " << HRESULTToString(hrEnd);
-@@ -537,6 +705,21 @@ void WeaselPanel::DoPaint() {
+@@ -537,6 +723,21 @@ void WeaselPanel::DoPaint() {
    }
    // Make the swap chain available to the composition engine
    HRESULT hrPresent = m_pD2D->swapChain->Present(1, 0);  // sync
@@ -806,7 +975,7 @@ index 53f0301..fde5a3a 100644
    if (hrPresent == DXGI_ERROR_DEVICE_REMOVED ||
        hrPresent == DXGI_ERROR_DEVICE_RESET) {
      DEBUG << "Device lost during Present: " << HRESULTToString(hrPresent);
-@@ -980,6 +1163,11 @@ void WeaselPanel::OnDestroy() {
+@@ -980,6 +1181,11 @@ void WeaselPanel::OnDestroy() {
  
    m_hoverIndex = -1;
    m_layout.reset();
@@ -818,7 +987,7 @@ index 53f0301..fde5a3a 100644
    ++m_layoutGeneration;
    // The next HWND starts with a small placeholder size.
    m_refreshPending = false;
-@@ -992,6 +1180,8 @@ void WeaselPanel::OnDestroy() {
+@@ -992,6 +1198,8 @@ void WeaselPanel::OnDestroy() {
  HRESULT WeaselPanel::OnScroll(UINT uMsg, WPARAM wParam, LPARAM lParam) {
    if (m_preview_mode)
      return 0;
@@ -827,7 +996,7 @@ index 53f0301..fde5a3a 100644
    int delta = GET_WHEEL_DELTA_WPARAM(wParam);
    if (m_uiCallback && delta != 0) {
      bool scroll_down = delta < 0;
-@@ -1085,6 +1275,7 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+@@ -1085,6 +1293,7 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
    if (highlighted < 0)
      return 0;
    CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -835,7 +1004,7 @@ index 53f0301..fde5a3a 100644
  
    ::KillTimer(m_hWnd, AUTOREV_TIMER);
    m_bar_scale = 1.0;
-@@ -1120,6 +1311,7 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+@@ -1120,6 +1329,7 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                                ? m_ctx.cinfo.highlighted
                                : -1;
    CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -843,11 +1012,21 @@ index 53f0301..fde5a3a 100644
    auto padx = DPI_SCALE(m_style.hilite_padding_x);
    auto pady = DPI_SCALE(m_style.hilite_padding_y);
    // capture
-@@ -1266,6 +1458,14 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
+@@ -1266,6 +1476,24 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
        Refresh();
        return 0;
      case WM_TIMER:
++      if (wParam == HAGEMI_POLL_TIMER) {
++        // A posted old WM_TIMER must never trigger a newly armed operation early.
++        if (m_hagemiPollTimer && GetTickCount64()>=m_hagemiPollDue) {
++          auto callback = std::move(m_hagemiPoll);
++          StopHagemiPoll();
++          if (callback && ::IsWindowVisible(hwnd)) callback();
++        }
++        return 0;
++      }
 +      if (wParam == HAGEMI_SHELF_TIMER) {
++        if (!m_hagemiShelfTimer || GetTickCount64()<m_ctx.hagemi_shelf_expires) return 0;
 +        _ClearHagemiShelfTimer();
 +        m_ctx.hagemi_shelf.clear();
 +        m_ctx.hagemi_shelf_expires = 0;
@@ -859,7 +1038,7 @@ index 53f0301..fde5a3a 100644
          ::KillTimer(m_hWnd, AUTOREV_TIMER);
          m_clickTimer = 0;
 diff --git a/WeaselUI/WeaselPanel.h b/WeaselUI/WeaselPanel.h
-index a3ca259..cbde34b 100644
+index a3ca259..18465ad 100644
 --- a/WeaselUI/WeaselPanel.h
 +++ b/WeaselUI/WeaselPanel.h
 @@ -1,3 +1,7 @@
@@ -870,15 +1049,17 @@ index a3ca259..cbde34b 100644
  #include <WeaselUI.h>
  
  #include "Layout.h"
-@@ -32,6 +36,7 @@ class WeaselPanel {
+@@ -32,6 +36,9 @@ class WeaselPanel {
    BOOL Create(HWND parent, bool preview_mode = false);
    void SetPreviewMode(bool enabled) { m_preview_mode = enabled; }
    bool GetIsReposition() { return m_istorepos; }
 +  bool HagemiShelfPresented() const { return m_hagemiShelfPresented; }
++  bool StartHagemiPoll(std::function<void()> callback);
++  void StopHagemiPoll();
  
    static const int AUTOREV_TIMER = 20241209;
    static const int AUTOHIDE_TIMER = 20241107;
-@@ -44,6 +49,10 @@ class WeaselPanel {
+@@ -44,6 +51,10 @@ class WeaselPanel {
    bool _DrawPreedit(const Text& text, bool isPreedit);
    bool _DrawCandidates();
    bool _ResizeWindow();
@@ -889,11 +1070,15 @@ index a3ca259..cbde34b 100644
    void _Reposition(bool adj = false);
    void _TextOut(CRect& rc,
                  const wstring& text,
-@@ -127,6 +136,11 @@ class WeaselPanel {
+@@ -127,6 +138,15 @@ class WeaselPanel {
    RECT m_drag_window{0, 0, 0, 0};
    UINT_PTR m_clickTimer = 0;
    UINT_PTR m_autoHideTimer = 0;
 +  static constexpr UINT_PTR HAGEMI_SHELF_TIMER = 20261226;
++  static constexpr UINT_PTR HAGEMI_POLL_TIMER = 20261227;
++  UINT_PTR m_hagemiPollTimer = 0;
++  ULONGLONG m_hagemiPollDue = 0;
++  std::function<void()> m_hagemiPoll;
 +  hagemi::ai_shelf_ui::AiShelfLayoutResult m_hagemiShelf;
 +  UINT_PTR m_hagemiShelfTimer = 0;
 +  bool m_hagemiShelfPresented = false;
@@ -902,13 +1087,19 @@ index a3ca259..cbde34b 100644
    int m_lastWindowHeight = -1;
    unsigned m_layoutGeneration = 0;
 diff --git a/WeaselUI/WeaselUI.cpp b/WeaselUI/WeaselUI.cpp
-index f4e0995..9452693 100644
+index f4e0995..325a5c0 100644
 --- a/WeaselUI/WeaselUI.cpp
 +++ b/WeaselUI/WeaselUI.cpp
-@@ -114,6 +114,9 @@ bool UI::Create(HWND parent, bool preview_mode) {
+@@ -114,6 +114,15 @@ bool UI::Create(HWND parent, bool preview_mode) {
      return false;
    return pimpl_->panel.Create(parent, preview_mode);
  }
++bool UI::StartHagemiPoll(std::function<void()> callback) {
++  return pimpl_ && pimpl_->panel.StartHagemiPoll(std::move(callback));
++}
++void UI::StopHagemiPoll() {
++  if (pimpl_) pimpl_->panel.StopHagemiPoll();
++}
 +bool UI::HagemiShelfPresented() const {
 +  return pimpl_ && pimpl_->panel.HagemiShelfPresented();
 +}
@@ -953,14 +1144,16 @@ index 7efd462..45f918d 100644
  // for icon type in tip
  enum IconType { SCHEMA, FULL_SHAPE };
 diff --git a/include/WeaselUI.h b/include/WeaselUI.h
-index 215b054..37df59f 100755
+index 215b054..ebec843 100755
 --- a/include/WeaselUI.h
 +++ b/include/WeaselUI.h
-@@ -49,6 +49,7 @@ class UI {
+@@ -49,6 +49,9 @@ class UI {
    UIStyle& style() { return style_; }
    UIStyle& ostyle() { return ostyle_; }
    bool GetIsReposition();
 +  bool HagemiShelfPresented() const;
++  bool StartHagemiPoll(std::function<void()> callback);
++  void StopHagemiPoll();
    UICallbackFunc& uiCallback() { return _uiCallback; }
    // compatibility shim for existing call sites
    void SetUICallBack(const UICallbackFunc& func) { _uiCallback = func; }

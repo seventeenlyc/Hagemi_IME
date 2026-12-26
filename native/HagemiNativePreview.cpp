@@ -140,19 +140,6 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
             else HagemiE2eTrace("worker submit busy or rejected");
         }
         if (sent_ && now >= expires_) { preview_.clear(); worker_->cancel(); return; }
-        if (auto result = worker_->try_take()) {
-            if (result->seq == seq_ && result->epoch == epoch_ &&
-                GetTickCount64() < expires_ && !result->candidates.empty() &&
-                result->candidates.size() <= 3 &&
-                std::all_of(result->candidates.begin(), result->candidates.end(),
-                            hagemi::shelf::safe_candidate)) {
-                preview_ = result->candidates;
-                if (preedit_ == "ni" && preview_.size() == 2 &&
-                    preview_[0] == "\xe4\xbd\xa0\xe5\xa5\xbd\xe5\x91\x80")
-                    HagemiE2eTrace("worker expected ni result");
-                else HagemiE2eTrace("worker other valid result");
-            }
-        }
         if (!preview_.empty() && GetTickCount64() < expires_) {
             // Local-only independent visual shelf, never mutate native
             // comments/indices/selection or host commit. Still preview-only.
@@ -160,4 +147,39 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
             response.hagemi_shelf_expires = expires_;
         }
     } catch (...) { cancel(); }
+}
+
+
+bool HagemiNativePreview::pending() const noexcept {
+    return worker_ && sent_ && preview_.empty() && GetTickCount64() < expires_;
+}
+
+bool HagemiNativePreview::poll(ITfContext* context, ITfThreadMgr* manager,
+                               TfEditCookie cookie, weasel::Context& response) noexcept {
+    try {
+        if (!pending() || !test_host_enabled() ||
+            !hagemi::native::current_chat_context(context,manager,cookie) ||
+            response.cinfo.candies.empty() ||
+            response.preedit.str.size()!=preedit_.size() ||
+            !std::equal(response.preedit.str.begin(),response.preedit.str.end(),preedit_.begin())) {
+            cancel(); return false;
+        }
+        auto result=worker_->try_take();
+        if (!result) return false;
+        if(result->seq!=seq_ || result->epoch!=epoch_ ||
+           GetTickCount64()>=expires_ || result->candidates.empty() ||
+           result->candidates.size()>3 ||
+           !std::all_of(result->candidates.begin(),result->candidates.end(),hagemi::shelf::safe_candidate)) {
+            cancel(); return false;
+        }
+        preview_=std::move(result->candidates);
+        response.hagemi_shelf=preview_;
+        response.hagemi_shelf_expires=expires_;
+        HagemiE2eTrace("worker result handled by independent read-lock timer");
+        if(preedit_=="ni" && preview_.size()==2 &&
+           preview_[0]=="\xe4\xbd\xa0\xe5\xa5\xbd\xe5\x91\x80")
+            HagemiE2eTrace("worker expected ni result");
+        else HagemiE2eTrace("worker other valid result");
+        return true;
+    } catch (...) { cancel(); return false; }
 }

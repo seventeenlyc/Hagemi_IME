@@ -19,6 +19,9 @@ public:
     void deactivate() noexcept;
     void update(ITfContext* context, ITfThreadMgr* manager, TfEditCookie cookie,
                 weasel::Context& response, bool composing, bool committed) noexcept;
+    bool pending() const noexcept;
+    bool poll(ITfContext* context, ITfThreadMgr* manager, TfEditCookie cookie,
+              weasel::Context& response) noexcept;
 private:
     std::unique_ptr<hagemi::ipc::WindowsWorkerClient> worker_;
     std::string preedit_;

@@ -40,3 +40,8 @@
 ## 2026-12-26 Agent consent model QA
 
 R1 original offline Debug/Release/UBSan passed. Independent checks identified missing authoritative host, invalid context retention, stale-context submission after invalidation, cross-instance ID collisions on edited instance marker, and invisible summaries. Doulong took over (no second rework), made host context mandatory, bound the full shown plan and qualified IDs, revoked on invalid context/focus loss, hardened Unicode and checked all three local builds. Windows/Linux Debug and Release CI pending. No actual external tool execution.
+
+
+## Native synthetic end-to-end milestone
+
+Two hosted Windows PR runs (51949181341 and 51950319574) demonstrated actual TSF chat edit lock, real Rime ni input, mock Worker result, successful D2D presentation to a visible candidate HWND, password focus cancellation/hiding, and COM class unregistration. Agent consent tests passed Windows/Linux Debug and Release (four configurations) in 51950319574. No actual cloud APIs or personal computer installation. The subsequent asynchronous preview change uses candidate HWND bounded one-shot timer and a separate fresh synchronous read-only TSF edit lock, with explicit generation/current-context and native-candidate snapshot checks; no keyboard event required. Actual Windows CI for new timer is pending; AI candidates remain non-selectable.

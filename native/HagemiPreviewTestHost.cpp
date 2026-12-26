@@ -292,6 +292,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         const auto observed=bridge_trace();
         const auto specific=observed.find("worker expected ni result");
         if(specific==std::string::npos ||
+            observed.find("TSF async shelf published without keyboard event",specific)==std::string::npos ||
             observed.find("TSF candidate shelf actually presented",specific)==std::string::npos) result=17;
         else trace("native Rime ni -> real mock worker -> TSF candidate D2D PASS");
     }
