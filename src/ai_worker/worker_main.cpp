@@ -3,6 +3,7 @@
 #include "ai_worker/mock_provider.hpp"
 #ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
 #include "ai_worker/provider_runtime_fixture.hpp"
+#include <memory>
 #endif
 #include <algorithm>
 #include <iostream>
@@ -32,11 +33,16 @@ std::string hex_bytes(const std::string& text) {
     for (unsigned char c : text) { out += hex[c >> 4]; out += hex[c & 15]; }
     return out;
 }
-void handle(const std::string& line, hagemi::ai::MockProvider& provider, bool& fixture_used) {
+void handle(const std::string& line, hagemi::ai::MockProvider& provider, bool& fixture_used
+#ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
+    , const hagemi::app_settings::AppSettingsStore* configured, unsigned& fixture_calls
+#endif
+) {
     std::istringstream in(line);
     std::string verb, id, seq_text, epoch_text, classification, preedit, extra;
     std::uint64_t seq = 0, epoch = 0;
     #ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
+    if (configured && line == "SETTINGS_FIXTURE_CALLS") { std::cout << fixture_calls << "\n" << std::flush; return; }
     if (line == "PROVIDER_FIXTURE") { std::cout << "OFFLINE_REAL_WIRE_FIXTURE_V1\n" << std::flush; return; }
     (void)provider;
 #else
@@ -60,7 +66,7 @@ void handle(const std::string& line, hagemi::ai::MockProvider& provider, bool& f
     }
     fixture_used = true; // native client launches one child per request
     std::vector<std::string> candidates;
-    try { candidates = hagemi::ai::fixture::suggest(id, seq, epoch, preedit); }
+    try { candidates = hagemi::ai::fixture::suggest(id, seq, epoch, preedit, configured, &fixture_calls); }
     catch (...) { std::cout << "ERR\n" << std::flush; return; }
 #else
     hagemi::ai::SuggestRequest req{id, seq, preedit, "", {false, false, false, true}, {}};
@@ -71,7 +77,19 @@ void handle(const std::string& line, hagemi::ai::MockProvider& provider, bool& f
     std::cout << "\n" << std::flush;
 }
 }
-int main() {
+int main(int argc, char** argv) {
+#ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
+    std::unique_ptr<hagemi::app_settings::AppSettingsStore> configured;
+    unsigned fixture_calls = 0;
+    if (argc != 1) {
+        if (argc != 3 || std::string_view(argv[1]) != "--settings-fixture-root") return 2;
+        const auto root = std::filesystem::path(argv[2]);
+        configured = std::make_unique<hagemi::app_settings::AppSettingsStore>(root, root / "settings.cfg");
+    }
+#else
+    (void)argv;
+    if (argc != 1) return 2;
+#endif
     hagemi::ai::MockProvider provider;
     std::string line;
     bool overflow = false;
@@ -81,7 +99,11 @@ int main() {
             if (overflow) std::cout << "ERR\n" << std::flush;
             else {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
-                handle(line, provider, fixture_used);
+                handle(line, provider, fixture_used
+#ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
+                    , configured.get(), fixture_calls
+#endif
+                );
             }
             line.clear();
             overflow = false;
