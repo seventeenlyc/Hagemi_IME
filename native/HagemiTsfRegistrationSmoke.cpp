@@ -30,10 +30,32 @@ int test(bool absent) {
     TF_INPUTPROCESSORPROFILE profile{};
     const auto gh = profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR, 0x0804,
                                          kWeaselClsid, kWeaselProfile, nullptr, &profile);
-    profiles->Release();
     std::printf("TSF GetProfile HRESULT=0x%08lx\n", static_cast<unsigned long>(gh));
-    if (gh != S_OK || !IsEqualGUID(profile.clsid, kWeaselClsid) ||
-        !IsEqualGUID(profile.guidProfile, kWeaselProfile) || profile.langid != 0x0804) return 3;
+    const auto matches = [](const TF_INPUTPROCESSORPROFILE& p) {
+        return p.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR &&
+            IsEqualGUID(p.clsid, kWeaselClsid) && IsEqualGUID(p.guidProfile, kWeaselProfile) &&
+            p.langid == 0x0804;
+    };
+    bool verified = gh == S_OK && matches(profile);
+    if (!verified) {
+        // Independent public TSF catalog readback. A failure is not ignored:
+        // only the exact Simplified-Chinese class/profile/type counts.
+        IEnumTfInputProcessorProfiles* entries = nullptr;
+        const HRESULT eh = profiles->EnumProfiles(0, &entries);
+        std::printf("TSF EnumProfiles HRESULT=0x%08lx\n", static_cast<unsigned long>(eh));
+        if (eh == S_OK && entries) {
+            TF_INPUTPROCESSORPROFILE entry{};
+            ULONG fetched = 0;
+            for (unsigned i = 0; i < 4096; ++i) {
+                if (entries->Next(1, &entry, &fetched) != S_OK || fetched != 1) break;
+                if (matches(entry)) { verified = true; break; }
+            }
+        }
+        if (entries) entries->Release();
+        if (verified) std::puts("Exact TSF profile observed through EnumProfiles.");
+    }
+    profiles->Release();
+    if (!verified) return 3;
     std::puts("Native COM class and Simplified Chinese TSF profile registered (PASS)");
     return 0;
 }

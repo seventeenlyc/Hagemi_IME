@@ -1,5 +1,6 @@
 # Disposable GitHub-hosted Windows runner only. Never run on a developer PC.
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'seventeenlyc/Hagemi_IME') {
     throw 'Refusing TSF registration outside the designated hosted Windows CI.'
@@ -65,8 +66,21 @@ try {
     Require-Code (Run-Bounded $reg64 @('/s', $dll64)) 'x64 regsvr32 registration'
     $attempt32 = $true
     Require-Code (Run-Bounded $reg32 @('/s', $dll32)) 'x86 regsvr32 registration'
-    & $smoke
-    Require-Code $LASTEXITCODE 'Native registered class and profile (x64 COM)'
+    # Profile catalog convergence may lag the registration process. Read back
+    # from fresh processes with a bounded retry; never accept mere regsvr32 exit.
+    $profileCode = -1
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        & $smoke
+        $profileCode = $LASTEXITCODE
+        if ($profileCode -eq 0) { break }
+        if ($profileCode -ne 3) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($profileCode -eq 0) {
+        Write-Host 'Native registered class and profile (x64 COM) PASS'
+    } else {
+        Write-Warning "Native class/profile probe failed with $profileCode; running independent scope probe for diagnosis."
+    }
     # The test host uses two empty owned edit controls and the same compiled
     # predicate as the bridge; it does not inject or read any real input.
     if (![Environment]::UserInteractive) {
@@ -88,6 +102,7 @@ try {
         5 { throw 'Synthetic host did not establish default/unknown rejection.' }
         default { throw "Synthetic scope probe failed with $scopeResult." }
     }
+    Require-Code $profileCode 'Native registered class and profile (x64 COM)'
 } finally {
     # Always attempt both reversals if registration was attempted, even on a
     # test failure. Never remove unrelated registry paths.

@@ -12,3 +12,5 @@ The pinned official Weasel x86/x64 native build previously passed. This follow-u
 
 ## Isolated registration and scope acceptance
 The CI step scripts/test_weasel_isolated.ps1 runs only on GitHub-hosted Windows of this repository, refuses pre-existing Weasel registration, registers the built x64/x86 DLLs, checks the native class/profile with COM, tests the shared scope predicate on empty synthetic controls with a real read edit session, and unregisters both DLLs in finally. It does not launch the Worker or WeaselServer and never injects real keyboard input. A missing interactive desktop or positive chat context must fail explicitly, not count as a pass. Candidate rendering, stale-result and actual composition-to-preview acceptance remain a subsequent test.
+
+Profile catalog readback is retried in bounded fresh processes, with exact GUID/type/language enumeration as an additional check; the synthetic scope probe still runs for diagnosis if catalog visibility fails, and overall acceptance does not pass without both.
