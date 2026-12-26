@@ -39,7 +39,7 @@ public:
     std::uint64_t calls() const { return calls_; }
     std::uint64_t tokens() const { return used_; }
 private:
-    static constexpr std::uint64_t max_value() { return std::numeric_limits<std::uint64_t>::max(); }
+    static constexpr std::uint64_t max_value() { return (std::numeric_limits<std::uint64_t>::max)(); }
     bool observe(std::uint64_t now) {
         if (now < last_) return false;
         last_ = now;

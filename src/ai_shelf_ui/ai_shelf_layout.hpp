@@ -11,8 +11,8 @@ namespace hagemi::ai_shelf_ui {
 
 namespace detail {
 
-inline constexpr std::int32_t kSafeCoordMin = std::numeric_limits<std::int32_t>::min() / 4;
-inline constexpr std::int32_t kSafeCoordMax = std::numeric_limits<std::int32_t>::max() / 4;
+inline constexpr std::int32_t kSafeCoordMin = (std::numeric_limits<std::int32_t>::min)() / 4;
+inline constexpr std::int32_t kSafeCoordMax = (std::numeric_limits<std::int32_t>::max)() / 4;
 
 inline std::int32_t clamp_safe_coord(std::int32_t val) {
     return std::clamp<std::int32_t>(val, kSafeCoordMin, kSafeCoordMax);
@@ -69,7 +69,7 @@ inline AiShelfLayoutResult compute_ai_shelf_layout(
 
     std::vector<ValidCandidate> filtered;
     filtered.reserve(static_cast<std::size_t>(effective_max_items));
-    const std::size_t inspect_limit = std::min(raw_candidates.size(), kMaxInspectedCandidates);
+    const std::size_t inspect_limit = (std::min)(raw_candidates.size(), kMaxInspectedCandidates);
     for (std::size_t idx = 0; idx < inspect_limit; ++idx) {
         const auto& cand = raw_candidates[idx];
         std::vector<std::pair<std::size_t, std::size_t>> spans;

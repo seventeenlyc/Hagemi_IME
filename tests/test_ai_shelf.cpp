@@ -1,7 +1,20 @@
+// Model a Windows PCH that has already loaded standard headers and min/max macros.
+#include <algorithm>
+#include <cstdint>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
+#include <utility>
+#include <iostream>
+#define min(a,b) (((a)<(b))?(a):(b))
+#define max(a,b) (((a)>(b))?(a):(b))
 #include "ai_shelf/session.hpp"
 #include "ai_shelf/budget.hpp"
-#include <iostream>
-#include <string>
+#include "ai_shelf_ui/ai_shelf_layout.hpp"
+#undef min
+#undef max
 #define CHECK(x) do { if (!(x)) { std::cerr << "failure line " << __LINE__ << ": " << #x << "\n"; return 1; }} while(0)
 int main() {
     using namespace hagemi::shelf;

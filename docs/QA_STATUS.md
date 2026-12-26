@@ -2,6 +2,14 @@
 
 **Draft foundation, not ready to merge as a working system IME.**
 
+## Latest verified gates (2026-12-26 18:00 UTC+8)
+
+- Revision `55be3bdd`, [PR run 51929157705](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51929157705): all four jobs passed. Native x86/x64 build, temporary registration, exact Simplified Chinese TSF profile, real chat read-lock allowed, password Edit style denied, password InputScope denied in read-lock, default denied, both DLLs unregistered and COM class absent. This demonstrates actual scope gates, not typing-to-worker acceptance.
+- Revision `efc80a22`, [PR run 51929832452](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51929832452): three non-native jobs passed; native compile failed due to Windows SDK max macro collision. Actual same-window D2D and isolated TSF tests were skipped at this revision. Parenthesized standard-library min/max calls are now used throughout the shared shelf headers; rerun pending.
+- Still pending: actual D2D same-window shelf smoke at the new head, synthetic typing-to-worker-to-preview, explicit atomic AI selection, production app privacy scope and provider/credential/Agent/ASR/Live features. No release or merge.
+
+## Earlier historical development records (not current status)
+
 - Small Hagemi delivered Weasel 0.18.0 route, source stubs and palette. Independent review highlighted fail-closed privacy, exact response matching, native build and provenance.
 - Doulong verified annotated upstream tag resolves to `4a21139c6cbd7157da36e404369e9ab596b931e6` and locally fetched that source. Upstream unchanged; no Weasel DLL build/install/register occurred.
 - Original 3 C++ tests passed locally. During QA, found unknown privacy context treated as safe; late/future responses accepted; unbounded pending/cancel maps; sensitive focus change did not invalidate state; JSON control bytes not escaped. Fixed these in the prototype, added timeout/focus/forged-response/bounded-memory regression assertions. Re-ran 3 C++ test programs and actual mock-worker subprocess smoke (bounded line, blocked unknown, public pinyin, oversized frame, worker restart): all passed via `make test` on Linux.

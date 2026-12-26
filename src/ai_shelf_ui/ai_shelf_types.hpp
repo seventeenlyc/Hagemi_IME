@@ -76,8 +76,8 @@ struct ShelfRect {
     }
 
     bool in_safe_domain() const {
-        constexpr auto lo = std::numeric_limits<std::int32_t>::min() / 4;
-        constexpr auto hi = std::numeric_limits<std::int32_t>::max() / 4;
+        constexpr auto lo = (std::numeric_limits<std::int32_t>::min)() / 4;
+        constexpr auto hi = (std::numeric_limits<std::int32_t>::max)() / 4;
         return !empty() && x >= lo && y >= lo && right() <= hi && bottom() <= hi;
     }
     bool contains(const ShelfRect& child) const {
