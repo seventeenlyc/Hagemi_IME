@@ -85,10 +85,32 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
     response.hagemi_shelf_expires = 0;
     if (!worker_) return;
     try {
-        if (!composing || committed || !test_host_enabled() ||
-            !hagemi::native::current_chat_context(context, manager, cookie) || response.cinfo.candies.empty()) {
-            cancel();
-            return;
+        if (!composing || committed || !test_host_enabled()) {
+            HagemiE2eTrace("preview not composing or already committed");
+            cancel(); return;
+        }
+        using D=hagemi::native::ChatScopeDecision;
+        const auto decision=hagemi::native::chat_context_decision(context,manager,cookie);
+        if(decision!=D::Allowed) {
+            switch(decision) {
+                case D::FocusDenied: HagemiE2eTrace("preview focus gate denied"); break;
+                case D::NoContext: HagemiE2eTrace("preview no context"); break;
+                case D::NoDocument: HagemiE2eTrace("preview no active document"); break;
+                case D::NoActiveContext: HagemiE2eTrace("preview no active context"); break;
+                case D::ContextMismatch: HagemiE2eTrace("preview context identity mismatch"); break;
+                case D::SelectionUnavailable: HagemiE2eTrace("preview selection unavailable"); break;
+                case D::AppPropertyUnavailable: HagemiE2eTrace("preview app scope property unavailable"); break;
+                case D::ScopeValueUnavailable: HagemiE2eTrace("preview scope value unavailable"); break;
+                case D::ScopeInterfaceUnavailable: HagemiE2eTrace("preview scope interface unavailable"); break;
+                case D::ScopeListUnavailable: HagemiE2eTrace("preview scope list unavailable"); break;
+                case D::NonChatScope: HagemiE2eTrace("preview non-chat scope denied"); break;
+                default: break;
+            }
+            cancel(); return;
+        }
+        HagemiE2eTrace("preview actual edit lock chat allowed");
+        if(response.cinfo.candies.empty()) {
+            HagemiE2eTrace("preview native candidate list empty"); cancel(); return;
         }
         // Only ASCII lowercase composing pinyin, never committed text, host
         // document, clipboard, password, account metadata, or surrounding text.
@@ -96,10 +118,15 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
         if (preedit.empty() || preedit.size() > 64 ||
             !std::all_of(preedit.begin(), preedit.end(),
                          [](wchar_t c) { return c >= L'a' && c <= L'z'; })) {
-            cancel();
-            return;
+            HagemiE2eTrace(preedit.empty() ? "preview preedit empty" : "preview preedit not bounded ASCII pinyin");
+            // For hosted synthetic diagnostics only, recognize known display
+            // shapes without ever logging preedit text.
+            if(preedit.find(L'\u2038')!=std::wstring::npos)
+                HagemiE2eTrace("preview detected Rime soft cursor marker");
+            cancel(); return;
         }
         std::string pinyin(preedit.begin(), preedit.end());
+        HagemiE2eTrace(pinyin=="ni" ? "preview matched expected ni" : "preview other bounded pinyin");
         if (preedit_ != pinyin) {
             cancel();
             preedit_ = std::move(pinyin);
@@ -110,6 +137,7 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
             sent_ = worker_->try_submit(seq_, epoch_, preedit_,
                                        {false, false, false, true}, true);
             if (sent_) { expires_ = now + 500; HagemiE2eTrace("worker request submitted"); }
+            else HagemiE2eTrace("worker submit busy or rejected");
         }
         if (sent_ && now >= expires_) { preview_.clear(); worker_->cancel(); return; }
         if (auto result = worker_->try_take()) {

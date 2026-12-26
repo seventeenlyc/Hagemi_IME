@@ -2,7 +2,7 @@
 
 **Draft foundation, not ready to merge as a working system IME.**
 
-## Latest verified gates (2026-12-26 19:38 UTC+8)
+## Latest verified gates (2026-12-26 20:08 UTC+8)
 
 - Revision `55be3bdd`, [PR run 51929157705](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51929157705): all four jobs passed. Native x86/x64 build, temporary registration, exact Simplified Chinese TSF profile, real chat read-lock allowed, password Edit style denied, password InputScope denied in read-lock, default denied, both DLLs unregistered and COM class absent. This demonstrates actual scope gates, not typing-to-worker acceptance.
 - Revision `efc80a22`, [PR run 51929832452](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51929832452): three non-native jobs passed; native compile failed due to Windows SDK max macro collision. Actual same-window D2D and isolated TSF tests were skipped at this revision. Parenthesized standard-library min/max calls are now used throughout the shared shelf headers; rerun pending.
@@ -12,6 +12,9 @@
 - Next test uses the actual Windows keyboard-message route in the explicitly allowed GitHub-hosted disposable Windows desktop. Only synthetic N/I keys are generated, with strict repository/runner and owned foreground checks; no keyboard hooks, real input, credentials or owner-PC changes. The normal TSF message loop observes actual events, requiring the expected native Rime/worker/UTF-8 result and rendered D2D shelf followed by new password-focus cancellation and visual clearance. New CI pending. Explicit atomic AI selection and production provider remain separate.
 
 - Provider wire r1 received; QA found escaped-string fixture test failure, fixed by reading decoded actual Gemini prompt. Verified official JSON v3.12.0 pinned SHA256, added full-response metadata tests, stricter pinyin/model/context limits and 3,000 deterministic response perturbations. Offline only; build CI pending.
+
+- Revisions `f7995ca1` and `d28ffb5f`: actual hosted synthetic Windows N/I events now reach native TSF and the real Rime server. Both alphabet keydowns were accepted and actual composing responses were observed. Worker submission or rendering is still unproven (exit 17); repeat scope and D2D independent tests and cleanup passed. The next revision adds canonical COM identity comparison and fixed gate / actual response stage diagnostics, plus explicit synthetic inline-preedit schema style. No privacy gate relaxed.
+- `d28ffb5f` provider wire Windows/Linux Debug and Release CTest 2/2 in all four configurations (PR run [51943279132](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51943279132)), offline adapter QA complete. No HTTP model call.
 
 ## Earlier historical development records (not current status)
 

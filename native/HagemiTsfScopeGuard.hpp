@@ -24,54 +24,82 @@ inline bool focused_window_allows() {
     return (style & ES_PASSWORD) == 0;
 }
 
-inline bool current_chat_context(ITfContext* context, ITfThreadMgr* manager,
-                          TfEditCookie cookie) {
-    if (!focused_window_allows() || !context || !manager) return false;
+enum class ChatScopeDecision {
+    Allowed, FocusDenied, NoContext, NoDocument, NoActiveContext, ContextMismatch,
+    SelectionUnavailable, AppPropertyUnavailable, ScopeValueUnavailable,
+    ScopeInterfaceUnavailable, ScopeListUnavailable, NonChatScope
+};
 
-    ITfDocumentMgr* document = nullptr;
-    ITfContext* active = nullptr;
-    bool current = false;
-    if (manager->GetFocus(&document) == S_OK && document) {
-        if (document->GetTop(&active) == S_OK && active) {
-            current = active == context;
-            active->Release();
-        }
-        document->Release();
+// COM identity comparison: interfaces for the same context may not have equal
+// addresses. IUnknown identity is the canonical COM object identity.
+inline bool same_context_identity(ITfContext* a, ITfContext* b) {
+    if (!a || !b) return false;
+    IUnknown* left=nullptr; IUnknown* right=nullptr;
+    const bool got_left=a->QueryInterface(IID_IUnknown,reinterpret_cast<void**>(&left))==S_OK && left;
+    const bool got_right=b->QueryInterface(IID_IUnknown,reinterpret_cast<void**>(&right))==S_OK && right;
+    const bool same=got_left && got_right && left==right;
+    if(left) left->Release();
+    if(right) right->Release();
+    return same;
+}
+
+inline ChatScopeDecision chat_context_decision(ITfContext* context, ITfThreadMgr* manager,
+                                                TfEditCookie cookie) {
+    using D = ChatScopeDecision;
+    if (!focused_window_allows()) return D::FocusDenied;
+    if (!context || !manager) return D::NoContext;
+    ITfDocumentMgr* document=nullptr;
+    ITfContext* active=nullptr;
+    if(manager->GetFocus(&document)!=S_OK || !document) {
+        if(document) document->Release();
+        return D::NoDocument;
     }
-    if (!current) return false;
+    const HRESULT top=document->GetTop(&active);
+    document->Release();
+    if(top!=S_OK || !active) {
+        if(active) active->Release();
+        return D::NoActiveContext;
+    }
+    const bool current=same_context_identity(active,context);
+    active->Release();
+    if(!current) return D::ContextMismatch;
 
-    // Read only the application-supplied input scope for this selection.
-    // Missing, multiple, conflicting and all non-chat scopes are unknown/deny.
+    // Only the app's scope property, never document contents.
     TF_SELECTION selection{};
-    ULONG count = 0;
-    const HRESULT selected = context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1,
-                                                     &selection, &count);
-    if (selected != S_OK || count != 1 || !selection.range) {
-        if (selection.range) selection.range->Release();
-        return false;
+    ULONG count=0;
+    const HRESULT selected=context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selection,&count);
+    if(selected!=S_OK || count!=1 || !selection.range) {
+        if(selection.range) selection.range->Release();
+        return D::SelectionUnavailable;
     }
-    ITfReadOnlyProperty* property = nullptr;
-    VARIANT value;
-    VariantInit(&value);
-    ITfInputScope* scope = nullptr;
-    InputScope* scopes = nullptr;
-    UINT scope_count = 0;
-    bool allowed = false;
-    if (context->GetAppProperty(kInputScopeProperty, &property) == S_OK && property &&
-        property->GetValue(cookie, selection.range, &value) == S_OK &&
-        value.vt == VT_UNKNOWN && value.punkVal &&
-        value.punkVal->QueryInterface(__uuidof(ITfInputScope),
-                                      reinterpret_cast<void**>(&scope)) == S_OK &&
-        scope && scope->GetInputScopes(&scopes, &scope_count) == S_OK && scopes &&
-        scope_count == 1 && scopes[0] == IS_CHAT) {
-        allowed = true;
+    ITfReadOnlyProperty* property=nullptr;
+    VARIANT value; VariantInit(&value);
+    ITfInputScope* scope=nullptr;
+    InputScope* scopes=nullptr;
+    UINT scope_count=0;
+    D decision=D::AppPropertyUnavailable;
+    if(context->GetAppProperty(kInputScopeProperty,&property)==S_OK && property) {
+        decision=D::ScopeValueUnavailable;
+        if(property->GetValue(cookie,selection.range,&value)==S_OK &&
+            value.vt==VT_UNKNOWN && value.punkVal) {
+            decision=D::ScopeInterfaceUnavailable;
+            if(value.punkVal->QueryInterface(__uuidof(ITfInputScope),reinterpret_cast<void**>(&scope))==S_OK && scope) {
+                decision=D::ScopeListUnavailable;
+                if(scope->GetInputScopes(&scopes,&scope_count)==S_OK && scopes)
+                    decision=scope_count==1 && scopes[0]==IS_CHAT ? D::Allowed : D::NonChatScope;
+            }
+        }
     }
-    if (scopes) CoTaskMemFree(scopes);
-    if (scope) scope->Release();
+    if(scopes) CoTaskMemFree(scopes);
+    if(scope) scope->Release();
     VariantClear(&value);
-    if (property) property->Release();
+    if(property) property->Release();
     selection.range->Release();
-    return allowed;
+    return decision;
+}
+
+inline bool current_chat_context(ITfContext* context, ITfThreadMgr* manager,TfEditCookie cookie) {
+    return chat_context_decision(context,manager,cookie)==ChatScopeDecision::Allowed;
 }
 
 } // namespace hagemi::native

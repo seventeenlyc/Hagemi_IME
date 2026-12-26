@@ -134,6 +134,9 @@ schema:
   schema_id: hagemi_smoke
   name: Hagemi synthetic acceptance
   version: "1"
+style:
+  inline_preedit: true
+  preedit_type: composition
 switches:
   - name: ascii_mode
     reset: 0
