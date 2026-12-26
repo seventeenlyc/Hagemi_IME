@@ -301,7 +301,8 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         if(!pump(50,password) || hagemi::native::focused_window_allows()) result=18;
         const auto after=bridge_trace();
         if(after.find("bridge cancelled visible result",prior)==std::string::npos ||
-           after.find("TSF candidate shelf cleared",prior)==std::string::npos) result=18;
+           after.find("TSF candidate shelf cleared",prior)==std::string::npos ||
+           after.find("TSF candidate shelf no longer visible",prior)==std::string::npos) result=18;
         if (!result) trace("synthetic password focus invalidated visible result PASS");
     }
     keys->Release();

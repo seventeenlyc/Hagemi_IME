@@ -258,15 +258,16 @@ index 66136fb..255a1e2 100644
    return ret;
  }
 diff --git a/WeaselTSF/CandidateList.cpp b/WeaselTSF/CandidateList.cpp
-index 0f763c8..faec270 100644
+index 0f763c8..035254b 100644
 --- a/WeaselTSF/CandidateList.cpp
 +++ b/WeaselTSF/CandidateList.cpp
-@@ -216,6 +216,17 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+@@ -216,6 +216,18 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
      Show(_pbShow);
    else
      Show(FALSE);
-+  if (_ui->IsShown() && _ui->HagemiShelfPresented() && !ctx.hagemi_shelf.empty())
-+    HagemiE2eTrace("TSF candidate shelf actually presented");
++  if (!ctx.hagemi_shelf.empty())
++    HagemiE2eTrace(_ui->IsShown() ? "TSF shelf update queued in shown window" :
++                                   "TSF shelf update queued but window hidden");
 +}
 +
 +void CCandidateList::ClearHagemiShelf() {
@@ -559,19 +560,50 @@ index 3ed8045..990becf 100644
    <ItemGroup>
      <ClInclude Include="CandidateList.h" />
 diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
-index 53f0301..fc342d3 100644
+index 53f0301..fde5a3a 100644
 --- a/WeaselUI/WeaselPanel.cpp
 +++ b/WeaselUI/WeaselPanel.cpp
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,7 @@
  #include "WeaselPanel.h"
 +#include "../hagemi/src/ai_shelf_ui/ai_shelf_renderer.hpp"
++#include <cstring>
++#include <cwchar>
  #include "FullScreenLayout.h"
  #include "HorizontalLayout.h"
  #include "VHorizontalLayout.h"
-@@ -23,6 +24,63 @@ using namespace weasel;
+@@ -23,6 +26,92 @@ using namespace weasel;
  namespace {
  constexpr UINT WM_WEASEL_REFRESH = WM_APP + 1;
  
++// Hosted synthetic fixture only. The actual paint callback is asynchronous;
++// never infer presentation from merely updating the candidate data model.
++void HagemiPanelTrace(const char* stage) noexcept {
++  try {
++    const auto matches = [](const wchar_t* key, const wchar_t* expected) {
++      wchar_t value[80]{};
++      const DWORD size=GetEnvironmentVariableW(key,value,80);
++      return size && size<80 && wcscmp(value,expected)==0;
++    };
++    if (!matches(L"HAGEMI_LOCAL_MOCK_PREVIEW",L"1") ||
++        !matches(L"HAGEMI_SYNTHETIC_E2E",L"1") ||
++        !matches(L"GITHUB_ACTIONS",L"true") ||
++        !matches(L"RUNNER_ENVIRONMENT",L"github-hosted") ||
++        !matches(L"GITHUB_REPOSITORY",L"seventeenlyc/Hagemi_IME")) return;
++    wchar_t path[32768]{};
++    const DWORD n=GetModuleFileNameW(nullptr,path,32768);
++    if (!n || n>=32768 ||
++        _wcsicmp(fs::path(path).filename().c_str(),L"HagemiPreviewTestHost.exe")!=0) return;
++    const auto trace=fs::path(path).parent_path()/L"hagemi_e2e_bridge.trace";
++    HANDLE f=CreateFileW(trace.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,
++                         nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if(f==INVALID_HANDLE_VALUE) return;
++    DWORD written=0;
++    WriteFile(f,stage,static_cast<DWORD>(std::strlen(stage)),&written,nullptr);
++    WriteFile(f,"\n",1,&written,nullptr);
++    CloseHandle(f);
++  } catch (...) {}
++}
++
 +// Independent shelf draw commands rendered into the same D2D target. Never
 +// modify native candidate layout, numbered hit targets, or text formats.
 +class HagemiShelfD2DBackend final : public hagemi::ai_shelf_ui::IShelfDrawBackend {
@@ -632,7 +664,7 @@ index 53f0301..fc342d3 100644
  class ThreadDpiAwarenessScope {
   public:
    ThreadDpiAwarenessScope() {
-@@ -116,7 +174,13 @@ HWND WeaselPanel::hwnd() const {
+@@ -116,7 +205,13 @@ HWND WeaselPanel::hwnd() const {
    return m_hWnd;
  }
  
@@ -646,7 +678,7 @@ index 53f0301..fc342d3 100644
    if (!m_hWnd)
      return;
    if (m_clickTimer) {
-@@ -149,6 +213,17 @@ bool WeaselPanel::IsCountingDown() const {
+@@ -149,7 +244,20 @@ bool WeaselPanel::IsCountingDown() const {
  void WeaselPanel::ShowWindow(int nCmdShow) {
    if (IsLoaderLockHeld())
      return;
@@ -662,9 +694,12 @@ index 53f0301..fc342d3 100644
 +    Refresh();
 +  }
    ::ShowWindow(m_hWnd, nCmdShow);
++  if (nCmdShow == SW_HIDE && m_hWnd && !::IsWindowVisible(m_hWnd))
++    HagemiPanelTrace("TSF candidate shelf no longer visible");
    if (m_pD2D) {
      if (nCmdShow != SW_HIDE) {
-@@ -235,9 +310,66 @@ void WeaselPanel::MoveTo(RECT rc) {
+       // ensure window resources exist when showing
+@@ -235,9 +343,66 @@ void WeaselPanel::MoveTo(RECT rc) {
    }
  }
  
@@ -732,7 +767,7 @@ index 53f0301..fc342d3 100644
    const unsigned generation = m_layoutGeneration;
    const HWND hwnd = m_hWnd;
    // Reject invalid signed dimensions before OnResize converts them to UINT.
-@@ -351,6 +483,7 @@ void WeaselPanel::Refresh() {
+@@ -351,6 +516,7 @@ void WeaselPanel::Refresh() {
    }
    _CreateLayout();
    m_layout->DoLayout();
@@ -740,7 +775,7 @@ index 53f0301..fc342d3 100644
    if (!_ResizeWindow())
      return;
    if (m_preview_mode) {
-@@ -528,6 +661,8 @@ void WeaselPanel::DoPaint() {
+@@ -528,6 +694,8 @@ void WeaselPanel::DoPaint() {
      }
    }
  
@@ -749,25 +784,41 @@ index 53f0301..fc342d3 100644
    auto hrEnd = m_pD2D->dc->EndDraw();
    if (FAILED(hrEnd)) {
      DEBUG << "EndDraw failed: " << HRESULTToString(hrEnd);
-@@ -537,6 +672,7 @@ void WeaselPanel::DoPaint() {
+@@ -537,6 +705,21 @@ void WeaselPanel::DoPaint() {
    }
    // Make the swap chain available to the composition engine
    HRESULT hrPresent = m_pD2D->swapChain->Present(1, 0);  // sync
 +  m_hagemiShelfPresented = shelfDrawn && hrPresent == S_OK;
++  if (m_hagemiShelfPresented && ::IsWindowVisible(m_hWnd)) {
++    // Only fixed stage markers and a comparison with the synthetic fixture;
++    // no candidate strings are logged. A previous "n" cannot prove "ni".
++    if (m_ctx.hagemi_shelf.size()==2 &&
++        m_ctx.hagemi_shelf[0]=="\xe4\xbd\xa0\xe5\xa5\xbd\xe5\x91\x80")
++      HagemiPanelTrace("TSF candidate shelf actually presented");
++    else
++      HagemiPanelTrace("TSF other fixture shelf actually presented");
++  } else if (!m_ctx.hagemi_shelf.empty()) {
++    HagemiPanelTrace(shelfDrawn ? "TSF shelf draw but not visible/presented" :
++                                  "TSF shelf draw not completed");
++  } else if (hrPresent == S_OK && !m_hagemiShelf.visible) {
++    HagemiPanelTrace("TSF candidate shelf no longer visible");
++  }
    if (hrPresent == DXGI_ERROR_DEVICE_REMOVED ||
        hrPresent == DXGI_ERROR_DEVICE_RESET) {
      DEBUG << "Device lost during Present: " << HRESULTToString(hrPresent);
-@@ -980,6 +1116,9 @@ void WeaselPanel::OnDestroy() {
+@@ -980,6 +1163,11 @@ void WeaselPanel::OnDestroy() {
  
    m_hoverIndex = -1;
    m_layout.reset();
 +  m_hagemiShelf = {};
 +  m_hagemiShelfPresented = false;
 +  m_hagemiShelfNeedsResize = false;
++  if (m_hWnd && !::IsWindowVisible(m_hWnd))
++    HagemiPanelTrace("TSF candidate shelf no longer visible");
    ++m_layoutGeneration;
    // The next HWND starts with a small placeholder size.
    m_refreshPending = false;
-@@ -992,6 +1131,8 @@ void WeaselPanel::OnDestroy() {
+@@ -992,6 +1180,8 @@ void WeaselPanel::OnDestroy() {
  HRESULT WeaselPanel::OnScroll(UINT uMsg, WPARAM wParam, LPARAM lParam) {
    if (m_preview_mode)
      return 0;
@@ -776,7 +827,7 @@ index 53f0301..fc342d3 100644
    int delta = GET_WHEEL_DELTA_WPARAM(wParam);
    if (m_uiCallback && delta != 0) {
      bool scroll_down = delta < 0;
-@@ -1085,6 +1226,7 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+@@ -1085,6 +1275,7 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
    if (highlighted < 0)
      return 0;
    CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -784,7 +835,7 @@ index 53f0301..fc342d3 100644
  
    ::KillTimer(m_hWnd, AUTOREV_TIMER);
    m_bar_scale = 1.0;
-@@ -1120,6 +1262,7 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+@@ -1120,6 +1311,7 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                                ? m_ctx.cinfo.highlighted
                                : -1;
    CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -792,7 +843,7 @@ index 53f0301..fc342d3 100644
    auto padx = DPI_SCALE(m_style.hilite_padding_x);
    auto pady = DPI_SCALE(m_style.hilite_padding_y);
    // capture
-@@ -1266,6 +1409,14 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
+@@ -1266,6 +1458,14 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
        Refresh();
        return 0;
      case WM_TIMER:
