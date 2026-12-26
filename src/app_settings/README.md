@@ -40,8 +40,9 @@ multi-link files, opens temporary files via CREATE_NEW, and uses same-volume
 replacement. No hostile same-user or arbitrary ancestor namespace guarantee:
 the caller owns the directory and keeps its ancestors stable. A successful
 replacement is atomic at the directory-entry level, not a guarantee of
-directory durability after unexpected power loss. Different instances may write
-concurrently (last successful replacement wins); opened readers observe a
+directory durability after unexpected power loss. Different instances in the same process serialize through one process-local
+mutex, including readers. Separate processes may attempt replacement concurrently
+(last successful replacement wins); successful opened readers observe a
 complete old or new file. Replace error, including Windows sharing conflicts,
 is reported without deleting the previous target. The test-only failure flag
 acts before the replacement. The remote cloud switch requires a non-mock
@@ -52,3 +53,17 @@ The QA regression uses unique disposable directories, run-time checks under
 NDEBUG, same-directory temporary-name collision regression, hard-link refusal,
 POSIX symbolic-link regression, and independent store instances. No live
 service or real credentials are used.
+
+## Explicit offline Worker integration
+
+The optional test-only `hagemi_provider_fixture_worker` accepts
+`--settings-fixture-root <existing isolated temp directory>`. It reads only
+the requested `settings.cfg`, routes provider/model from the decoded settings
+instead of guessing from input, and admits only the two synthetic models.
+A test-only `SETTINGS_FIXTURE_CALLS` query counts actual fake transport
+invocations, proving disabled/invalid inputs do not reach the transport.
+All credentials stay synthetic in memory; surrounding text is never requested,
+and there is no network. The normal worker does not support this option.
+Legacy no-argument fixture behavior is preserved for the existing hosted
+TSF regression; the explicit settings mode is a standalone child-process
+test, not a claim that the native UI already supplies actual configuration.

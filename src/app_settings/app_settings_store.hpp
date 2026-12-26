@@ -46,7 +46,7 @@ public:
     }
 
     SettingsResult load() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(process_mutex_);
         try {
             std::filesystem::path root;
             std::string name;
@@ -93,7 +93,7 @@ public:
     }
 
     SettingsResult save(const AppSettings& settings) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(process_mutex_);
         try {
             std::filesystem::path root;
             std::string name;
@@ -275,7 +275,10 @@ private:
     }
 
     std::filesystem::path root_, target_;
-    mutable std::mutex mutex_;
+    // Serialize same-process instances, including readers: Windows replacement
+    // can legitimately fail when an independent reader holds a target handle.
+    // Other processes may still get a sharing error; never delete the target.
+    inline static std::mutex process_mutex_;
     inline static std::atomic<std::uint64_t> sequence_{1};
     std::atomic<bool> simulate_failure_{false};
 };
