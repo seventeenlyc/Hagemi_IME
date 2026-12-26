@@ -1,0 +1,25 @@
+#pragma once
+// Experimental native TSF preview. The transport is local and only constructs
+// a worker in an explicitly opted-in, dedicated test-host process.
+#include "ipc/windows_worker_client.hpp"
+#include <windows.h>
+#include <msctf.h>
+#include <memory>
+#include <string>
+#include <WeaselIPCData.h>
+
+class HagemiNativePreview final {
+public:
+    void activate(HINSTANCE dll_instance) noexcept;
+    void cancel() noexcept;
+    void deactivate() noexcept;
+    void update(ITfContext* context, ITfThreadMgr* manager, TfEditCookie cookie,
+                weasel::Context& response, bool composing, bool committed) noexcept;
+private:
+    std::unique_ptr<hagemi::ipc::WindowsWorkerClient> worker_;
+    std::string preedit_;
+    std::wstring preview_;
+    std::uint64_t seq_ = 0;
+    std::uint64_t epoch_ = 0;
+    bool sent_ = false;
+};

@@ -12,7 +12,7 @@ if destination.exists():
 destination.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix=".weasel-staging-", dir=destination.parent) as stage:
     staging = Path(stage) / "source"
-    subprocess.run(["git", "clone", "--depth", "1", "--branch", lock["tag"],
+    subprocess.run(["git", "clone", "--config", "core.autocrlf=false", "--depth", "1", "--branch", lock["tag"],
                     lock["repository"], str(staging)], check=True)
     sha = subprocess.check_output(["git", "-C", str(staging), "rev-parse", "HEAD"], text=True).strip()
     if sha != lock["commit"]:

@@ -18,6 +18,8 @@ add_executable(hagemi_worker src/ai_worker/worker_main.cpp)
 target_link_libraries(hagemi_worker PRIVATE hagemi_ime_headers)
 
 if(WIN32)
+  add_executable(HagemiPreviewTestHost WIN32 native/HagemiPreviewTestHost.cpp)
+  target_link_libraries(HagemiPreviewTestHost PRIVATE msctf ole32 user32)
   add_library(windows_worker_client STATIC src/ipc/windows_worker_client.cpp)
   target_link_libraries(windows_worker_client PUBLIC hagemi_ime_headers)
 endif()

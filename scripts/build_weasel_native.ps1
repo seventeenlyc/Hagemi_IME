@@ -7,7 +7,11 @@ function Run-Native {
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
 }
 Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_weasel.py'))
-$Weasel = Join-Path $Root 'vendor\weasel'
+Run-Native 'python' @((Join-Path $PSScriptRoot 'prepare_weasel_bridge.py'))
+$NativeComponents = Join-Path $Root 'build-native-components'
+Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-DHAGEMI_BUILD_TESTS=OFF')
+Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
+$Weasel = Join-Path $Root 'vendor\weasel' 
 Push-Location $Weasel
 try {
     Run-Native 'git' @('submodule','update','--init','--recursive')
@@ -37,10 +41,12 @@ try {
     Run-Native 'pwsh' @('-NoProfile','-File','get-rime.ps1','-tag','1.19.0','-use','dev')
     Run-Native 'cmd.exe' @('/c','build.bat','data')
     Run-Native 'cmd.exe' @('/c','build.bat','weasel')
-    foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe')) {
+    Copy-Item (Join-Path $NativeComponents 'Release\hagemi_worker.exe') output\
+    Copy-Item (Join-Path $NativeComponents 'Release\HagemiPreviewTestHost.exe') output\
+    foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe','output\hagemi_worker.exe','output\HagemiPreviewTestHost.exe')) {
         if (!(Test-Path $file -PathType Leaf)) { throw "Expected native artifact missing: $file" }
         $info = Get-Item $file
         Write-Host "Built $($info.Name), $($info.Length) bytes"
     }
-    Write-Host 'Native Weasel x86/x64 baseline build succeeded; no system registration performed.'
+    Write-Host 'Native Weasel x86/x64 experimental bridge build succeeded; no system registration performed.'
 } finally { Pop-Location }

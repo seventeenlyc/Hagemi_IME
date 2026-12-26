@@ -2,3 +2,4 @@
 /out/
 /vendor/weasel/
 __pycache__/
+/build-native-components/

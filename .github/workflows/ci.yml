@@ -84,6 +84,6 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: microsoft/setup-msbuild@v2
-      - name: Build pinned upstream native baseline (no installation)
+      - name: Build pinned upstream native preview bridge (no installation)
         shell: pwsh
         run: ./scripts/build_weasel_native.ps1
