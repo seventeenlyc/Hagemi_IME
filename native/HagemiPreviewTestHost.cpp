@@ -148,8 +148,11 @@ constexpr CLSID kWeaselClsid{0xa3f4cded,0xb1e9,0x41ee,{0x9c,0xa6,0x7b,0x4d,0x0d,
 constexpr GUID kWeaselProfile{0x3d02cab6,0x2b8e,0x4781,{0xba,0x20,0x1c,0x92,0x67,0x52,0x94,0x67}};
 bool hosted_e2e() {
     wchar_t value[32]{};
+    wchar_t repo[128]{};
     return GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",value,32)==1 && value[0]==L'1' &&
-        GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",value,32)==13 && wcscmp(value,L"github-hosted")==0;
+        GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",value,32)==13 && wcscmp(value,L"github-hosted")==0 &&
+        GetEnvironmentVariableW(L"GITHUB_ACTIONS",value,32)==4 && wcscmp(value,L"true")==0 &&
+        GetEnvironmentVariableW(L"GITHUB_REPOSITORY",repo,128)>0 && wcscmp(repo,L"seventeenlyc/Hagemi_IME")==0;
 }
 std::string bridge_trace() {
     std::ifstream f("hagemi_e2e_bridge.trace",std::ios::binary);
@@ -218,34 +221,73 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     }
     trace(foreground ? "expected TSF keystroke sink is foreground" : "expected TSF keystroke sink not foreground");
     if (!foreground) { keys->Release(); cleanup(); return 14; }
-    // Key operations are directed to our own TSF manager; no SendInput,
-    // keyboard hooks, clipboard, real documents, or other app input.
-    const auto down=[&](WPARAM vk) {
-        if(GetFocus()!=chat || GetForegroundWindow()!=window) {trace("down own foreground unavailable");return false;}
-        const LPARAM lp=1 | (MapVirtualKeyW(static_cast<UINT>(vk),MAPVK_VK_TO_VSC)<<16);
-        BOOL eaten=FALSE;
-        HRESULT hr=keys->TestKeyDown(vk,lp,&eaten);
-        std::snprintf(log,sizeof(log),"TestKeyDown %c HRESULT=0x%08lx eaten=%d",static_cast<char>(vk),static_cast<unsigned long>(hr),eaten);
-        trace(log);
-        if(hr!=S_OK || !eaten) return false;
-        eaten=FALSE;
-        hr=keys->KeyDown(vk,lp,&eaten);
-        std::snprintf(log,sizeof(log),"KeyDown %c HRESULT=0x%08lx eaten=%d",static_cast<char>(vk),static_cast<unsigned long>(hr),eaten);
-        trace(log);
-        return hr==S_OK && eaten;
+    // The former fabricated LPARAM TestKeyDown call returned S_OK/eaten=0
+    // before reaching the real service. Now test the Windows message path with
+    // ONLY N/I in the explicitly authorized disposable hosted test desktop.
+    // No user machine, clipboard, real text, or global hook is involved.
+    auto own_foreground=[&]() {
+        DWORD pid=0;
+        return hosted_e2e() && GetForegroundWindow()==window && GetFocus()==chat &&
+            GetWindowThreadProcessId(window,&pid) && pid==GetCurrentProcessId();
     };
-    const auto up=[&](WPARAM vk) {
-        if(GetFocus()!=chat || GetForegroundWindow()!=window) return false;
-        const LPARAM lp=static_cast<LPARAM>(0xc0000001u | (MapVirtualKeyW(static_cast<UINT>(vk),MAPVK_VK_TO_VSC)<<16));
-        BOOL eaten=FALSE;
-        const HRESULT hr=keys->TestKeyUp(vk,lp,&eaten);
-        std::snprintf(log,sizeof(log),"TestKeyUp %c HRESULT=0x%08lx eaten=%d",static_cast<char>(vk),static_cast<unsigned long>(hr),eaten);
-        trace(log);
-        return hr==S_OK && (!eaten || keys->KeyUp(vk,lp,&eaten)==S_OK);
+    const auto pump_keys=[&](DWORD duration) {
+        const auto end=GetTickCount64()+duration;
+        do {
+            if(!own_foreground()) { trace("fixture foreground lost"); return false; }
+            MSG msg{};
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                if(msg.message==WM_QUIT) return false;
+                if(msg.message==WM_KEYDOWN || msg.message==WM_KEYUP) {
+                    if(msg.hwnd!=chat || (msg.wParam!='N' && msg.wParam!='I' && msg.wParam!=VK_PROCESSKEY)) {
+                        trace("unexpected keyboard message in synthetic fixture"); return false;
+                    }
+                    // Normal TSF application message loop: dispatch the key
+                    // only if the keystroke manager did not handle it.
+                    const bool down=msg.message==WM_KEYDOWN;
+                    BOOL eaten=FALSE;
+                    HRESULT hr=down?keys->TestKeyDown(msg.wParam,msg.lParam,&eaten):
+                                    keys->TestKeyUp(msg.wParam,msg.lParam,&eaten);
+                    std::snprintf(log,sizeof(log),"OS keyboard %s TestKey HRESULT=0x%08lx eaten=%d",
+                        down?"down":"up",static_cast<unsigned long>(hr),eaten);
+                    trace(log);
+                    if(hr==S_OK && eaten) {
+                        eaten=FALSE;
+                        hr=down?keys->KeyDown(msg.wParam,msg.lParam,&eaten):
+                                keys->KeyUp(msg.wParam,msg.lParam,&eaten);
+                        std::snprintf(log,sizeof(log),"OS keyboard %s Key HRESULT=0x%08lx eaten=%d",
+                            down?"down":"up",static_cast<unsigned long>(hr),eaten);
+                        trace(log);
+                        if(hr==S_OK && eaten) continue;
+                    }
+                }
+                TranslateMessage(&msg); DispatchMessageW(&msg);
+            }
+            Sleep(5);
+        } while(GetTickCount64()<end);
+        return own_foreground();
     };
+    const auto press=[&](WORD vk,DWORD hold) {
+        if(!own_foreground() || (vk!='N' && vk!='I')) return false;
+        // Abort rather than modify any modifier or toggle state. Release the
+        // exact synthetic key even if focus is lost after its down event.
+        if ((GetAsyncKeyState(VK_SHIFT)&0x8000) || (GetAsyncKeyState(VK_CONTROL)&0x8000) ||
+            (GetAsyncKeyState(VK_MENU)&0x8000) || (GetKeyState(VK_CAPITAL)&1)) {
+            trace("unexpected modifier or CapsLock state"); return false;
+        }
+        INPUT event{}; event.type=INPUT_KEYBOARD; event.ki.wVk=vk;
+        if(SendInput(1,&event,sizeof(INPUT))!=1) {trace("synthetic OS down unavailable"); return false;}
+        const bool held=pump_keys(hold);
+        event.ki.dwFlags=KEYEVENTF_KEYUP;
+        if(SendInput(1,&event,sizeof(INPUT))!=1) {trace("synthetic OS key release unavailable"); return false;}
+        return held && pump_keys(70);
+    };
+    BOOL tsfFocus=FALSE;
+    const HRESULT focusHr=manager->IsThreadFocus(&tsfFocus);
+    std::snprintf(log,sizeof(log),"IsThreadFocus HRESULT=0x%08lx focused=%d",static_cast<unsigned long>(focusHr),tsfFocus);
+    trace(log);
     int result=0;
-    if (!down('N') || !pump(50,chat) || !up('N') || !pump(50,chat)) result=15;
-    if (!result && (!down('I') || !pump(130,chat) || !up('I') || !pump(50,chat))) result=16;
+    if (!press('N',70)) result=15;
+    if (!result && !press('I',170)) result=16;
     if (!result) {
         const auto observed=bridge_trace();
         const auto specific=observed.find("worker expected ni result");
