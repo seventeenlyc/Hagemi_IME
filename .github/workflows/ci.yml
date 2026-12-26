@@ -135,6 +135,12 @@ jobs:
         run: |
           cmake --build build-provider-runtime-release --config Release --parallel 2
           ctest --test-dir build-provider-runtime-release -C Release --output-on-failure --no-tests=error
+      - name: Configure actual offline provider runtime Worker fixture
+        run: cmake -S . -B build-provider-fixture-worker -DHAGEMI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Build and test actual offline provider fixture Worker
+        run: |
+          cmake --build build-provider-fixture-worker --config Release --parallel 2 --target hagemi_provider_fixture_worker
+          ctest --test-dir build-provider-fixture-worker -C Release -R "^provider_fixture_worker$" --output-on-failure --no-tests=error
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -184,6 +190,8 @@ jobs:
       - name: Build pinned upstream native preview bridge (no installation)
         id: native_build
         shell: pwsh
+        env:
+          HAGEMI_NATIVE_PROVIDER_FIXTURE: "1"
         run: ./scripts/build_weasel_native.ps1
       - name: Synthetic native D2D same-window shelf smoke
         if: runner.environment == 'github-hosted'

@@ -35,3 +35,8 @@ The independent native timer read-lock path has passed hosted CI (51952499044). 
 ## Experimental independent keyboard command
 
 After native mouse selection and subsequent Rime Space regression passed in PR 51961821581, the prototype registers three TSF preserved key commands Alt+1..3 only when the dedicated synthetic Worker bridge is active; unregisters only successfully registered commands. The same visible/non-truncated/current-row checks and synchronous single write-lock commit are reused. No eligible row or current context means the command is not eaten. Isolated CI verifies the registered TSF key bindings, then uses the documented ITfKeystrokeMgr::SimulatePreservedKey command API on the owned chat context to test a nonexistent third row, first row actual text commit and post-commit replay refusal. This is TSF command simulation, not a physical Alt keystroke or production configurable keyboard shortcut. Actual run pending.
+
+
+### Offline provider-coordinator native child test
+
+A separate optional compile-time target `hagemi_provider_fixture_worker` is used only in the designated disposable GitHub-hosted PR build (explicit flag, repository/runner/workspace gates). It has no live HTTP or OS vault backend. The script SHA-256 verifies the copied synthetic executable and preflights both real wire shapes with deterministic responses, then tests the same path through the registered synthetic host and actual Windows TSF. Normal builds retain the original offline mock Worker and cannot accept the fixture probe command. The synthetic parent's 500 ms cap and one child per request continue to apply.

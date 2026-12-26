@@ -8,6 +8,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ($root -ne (Resolve-Path $env:GITHUB_WORKSPACE).Path) { throw 'Incorrect CI workspace' }
 $output = Join-Path $root 'vendor\weasel\output'
+# Verify the exact executable the TSF DLL will launch, before registration.
+& python (Join-Path $root 'tests/test_provider_fixture_worker.py') (Join-Path $output 'hagemi_worker.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Expected real-wire offline fixture Worker was not verified' }
 $clsid = '{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}'
 $checks = @(
     @{ Hive = 'ClassesRoot'; Key = "CLSID\$clsid" },

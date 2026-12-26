@@ -1,6 +1,9 @@
 // Local, offline mock worker. It deliberately understands only a bounded ASCII
 // pinyin request and cannot read arbitrary application context or credentials.
 #include "ai_worker/mock_provider.hpp"
+#ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
+#include "ai_worker/provider_runtime_fixture.hpp"
+#endif
 #include <algorithm>
 #include <iostream>
 #include <sstream>
@@ -29,10 +32,16 @@ std::string hex_bytes(const std::string& text) {
     for (unsigned char c : text) { out += hex[c >> 4]; out += hex[c & 15]; }
     return out;
 }
-void handle(const std::string& line, hagemi::ai::MockProvider& provider) {
+void handle(const std::string& line, hagemi::ai::MockProvider& provider, bool& fixture_used) {
     std::istringstream in(line);
     std::string verb, id, seq_text, epoch_text, classification, preedit, extra;
     std::uint64_t seq = 0, epoch = 0;
+    #ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
+    if (line == "PROVIDER_FIXTURE") { std::cout << "OFFLINE_REAL_WIRE_FIXTURE_V1\n" << std::flush; return; }
+    (void)provider;
+#else
+    (void)fixture_used;
+#endif
     if (line == "PING") { std::cout << "PONG\n" << std::flush; return; }
     if (!(in >> verb >> id >> seq_text >> epoch_text >> classification >> preedit) ||
         in >> extra || verb != "S" || !token_ok(id, 64) ||
@@ -44,10 +53,21 @@ void handle(const std::string& line, hagemi::ai::MockProvider& provider) {
         // Never echo supplied payload on a privacy rejection.
         std::cout << "BLOCKED " << id << " " << seq << " " << epoch << "\n" << std::flush; return;
     }
+#ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
+    if (fixture_used || seq == 0 || epoch == 0 ||
+        !hagemi::provider_wire::is_valid_ascii_pinyin(preedit)) {
+        std::cout << "ERR\n" << std::flush; return;
+    }
+    fixture_used = true; // native client launches one child per request
+    std::vector<std::string> candidates;
+    try { candidates = hagemi::ai::fixture::suggest(id, seq, epoch, preedit); }
+    catch (...) { std::cout << "ERR\n" << std::flush; return; }
+#else
     hagemi::ai::SuggestRequest req{id, seq, preedit, "", {false, false, false, true}, {}};
-    auto result = provider.suggest(req);
-    std::cout << "OK " << id << " " << seq << " " << epoch << " " << result.candidates.size();
-    for (const auto& candidate : result.candidates) std::cout << "\t" << hex_bytes(candidate);
+    const auto candidates = provider.suggest(req).candidates;
+#endif
+    std::cout << "OK " << id << " " << seq << " " << epoch << " " << candidates.size();
+    for (const auto& candidate : candidates) std::cout << "\t" << hex_bytes(candidate);
     std::cout << "\n" << std::flush;
 }
 }
@@ -55,12 +75,13 @@ int main() {
     hagemi::ai::MockProvider provider;
     std::string line;
     bool overflow = false;
+    bool fixture_used = false;
     for (char ch; std::cin.get(ch);) {
         if (ch == '\n') {
             if (overflow) std::cout << "ERR\n" << std::flush;
             else {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
-                handle(line, provider);
+                handle(line, provider, fixture_used);
             }
             line.clear();
             overflow = false;

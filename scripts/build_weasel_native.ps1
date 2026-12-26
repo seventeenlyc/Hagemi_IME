@@ -9,7 +9,19 @@ function Run-Native {
 Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_weasel.py'))
 Run-Native 'python' @((Join-Path $PSScriptRoot 'prepare_weasel_bridge.py'))
 $NativeComponents = Join-Path $Root 'build-native-components'
-Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-DHAGEMI_BUILD_TESTS=OFF')
+$fixtureMode = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+    $env:RUNNER_OS -eq 'Windows' -and $env:GITHUB_REPOSITORY -eq 'seventeenlyc/Hagemi_IME' -and
+    $env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:HAGEMI_NATIVE_PROVIDER_FIXTURE -eq '1' -and
+    $env:GITHUB_WORKSPACE -and $Root -eq (Resolve-Path $env:GITHUB_WORKSPACE).Path
+if ($fixtureMode) {
+    $json = Join-Path $NativeComponents 'provider-json'
+    Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_provider_json.py'), '--output-dir', $json)
+    Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-DHAGEMI_BUILD_TESTS=OFF',
+        '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON', "-DHAGEMI_PROVIDER_JSON_INCLUDE=$json")
+} else {
+    Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-DHAGEMI_BUILD_TESTS=OFF',
+        '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF')
+}
 Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
 $Weasel = Join-Path $Root 'vendor\weasel' 
 Push-Location $Weasel
@@ -41,7 +53,17 @@ try {
     Run-Native 'pwsh' @('-NoProfile','-File','get-rime.ps1','-tag','1.19.0','-use','dev')
     Run-Native 'cmd.exe' @('/c','build.bat','data')
     Run-Native 'cmd.exe' @('/c','build.bat','weasel')
-    Copy-Item (Join-Path $NativeComponents 'Release\hagemi_worker.exe') output\
+    if ($fixtureMode) {
+        $fixtureWorker = Join-Path $NativeComponents 'Release\hagemi_provider_fixture_worker.exe'
+        $destination = Join-Path $Weasel 'output\hagemi_worker.exe'
+        Copy-Item -LiteralPath $fixtureWorker -Destination $destination
+        if ((Get-FileHash $fixtureWorker).Hash -ne (Get-FileHash $destination).Hash) {
+            throw 'Fixture Worker copy digest mismatch'
+        }
+        Write-Host 'Hosted isolated provider runtime fixture Worker selected (no live transport)'
+    } else {
+        Copy-Item (Join-Path $NativeComponents 'Release\hagemi_worker.exe') output\
+    }
     Copy-Item (Join-Path $NativeComponents 'Release\HagemiPreviewTestHost.exe') output\
     Copy-Item (Join-Path $NativeComponents 'Release\HagemiTsfRegistrationSmoke.exe') output\
     foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe','output\hagemi_worker.exe','output\HagemiPreviewTestHost.exe')) {

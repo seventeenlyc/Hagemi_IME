@@ -20,4 +20,7 @@ p.kill()
 p.communicate(timeout=5)
 r = subprocess.run([worker], input=b"PING\n", capture_output=True, timeout=5, check=True)
 assert r.stdout.strip() == b"PONG"
+# The default Worker binary never includes the provider fixture.
+r = subprocess.run([worker], input=b"PROVIDER_FIXTURE\n", capture_output=True, timeout=5, check=True)
+assert r.stdout.strip() == b"ERR" and not r.stderr
 print("worker process smoke: PASS")
