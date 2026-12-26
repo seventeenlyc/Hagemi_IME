@@ -45,3 +45,8 @@ R1 original offline Debug/Release/UBSan passed. Independent checks identified mi
 ## Native synthetic end-to-end milestone
 
 Two hosted Windows PR runs (51949181341 and 51950319574) demonstrated actual TSF chat edit lock, real Rime ni input, mock Worker result, successful D2D presentation to a visible candidate HWND, password focus cancellation/hiding, and COM class unregistration. Agent consent tests passed Windows/Linux Debug and Release (four configurations) in 51950319574. No actual cloud APIs or personal computer installation. The subsequent asynchronous preview change uses candidate HWND bounded one-shot timer and a separate fresh synchronous read-only TSF edit lock, with explicit generation/current-context and native-candidate snapshot checks; no keyboard event required. Actual Windows CI for new timer is pending; AI candidates remain non-selectable.
+
+
+## 2026-12-26 independent native timer and Voice session model
+
+PR 51952499044 native job 160627295748 passed actual Rime/Worker/D2D, independent read-lock timer and explicit async shelf publication without a keyboard event, real chat scope, password focus cancellation/hiding and COM unregister. Voice session R1 original Debug/Release/UBSan passed but independent checks reproduced valid focus/permission change accepting old unpublished context, post-clock-rollback old host, and Unicode tag-only text. Doulong took over without a second rework: require new authoritative host publication after changes, strict latest-candidate validation, expired pending confirmation cleanup, invalid config revocation, extended text guard. All three local builds passed; Win/Linux Debug and Release CI pending. No device/network integration.

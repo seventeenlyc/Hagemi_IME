@@ -99,6 +99,18 @@ jobs:
         run: |
           cmake --build build-agent-consent-release --config Release --parallel 2
           ctest --test-dir build-agent-consent-release -C Release --output-on-failure --no-tests=error
+      - name: Configure Voice session model Debug tests
+        run: cmake -S src/voice_session -B build-voice-session -DCMAKE_BUILD_TYPE=Debug
+      - name: Voice session Debug build and tests
+        run: |
+          cmake --build build-voice-session --config Debug --parallel 2
+          ctest --test-dir build-voice-session -C Debug --output-on-failure --no-tests=error
+      - name: Configure Voice session model Release tests
+        run: cmake -S src/voice_session -B build-voice-session-release -DCMAKE_BUILD_TYPE=Release
+      - name: Voice session Release build and tests
+        run: |
+          cmake --build build-voice-session-release --config Release --parallel 2
+          ctest --test-dir build-voice-session-release -C Release --output-on-failure --no-tests=error
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5
