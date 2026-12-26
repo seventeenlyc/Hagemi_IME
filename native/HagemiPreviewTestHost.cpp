@@ -97,14 +97,15 @@ private:
 bool pump_and_probe(ITfThreadMgr* manager, TfClientId client, HWND target,
                     InputScope scope, bool expected) {
     SetFocus(target);
-    if (GetFocus() != target || FAILED(set_input_scope(target, scope))) return false;
+    if (GetFocus() != target) { trace("probe could not focus own control"); return false; }
+    if (FAILED(set_input_scope(target, scope))) { trace("probe SetInputScope failed"); return false; }
     for (unsigned attempt = 0; attempt < 20; ++attempt) {
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) return false;
             TranslateMessage(&message); DispatchMessageW(&message);
         }
-        if (GetFocus() != target) return false;
+        if (GetFocus() != target) { trace("probe focus changed"); return false; }
         ITfDocumentMgr* document = nullptr;
         ITfContext* context = nullptr;
         if (manager->GetFocus(&document) == S_OK && document) {
@@ -126,7 +127,17 @@ bool pump_and_probe(ITfThreadMgr* manager, TfClientId client, HWND target,
         } else if (document) document->Release();
         Sleep(50);
     }
+    trace("probe read-lock result unavailable or unexpected");
     return false;
+}
+
+bool probe_password_style() {
+    SetFocus(password);
+    if (GetFocus() != password) { trace("password Edit focus unavailable"); return false; }
+    if (!(GetWindowLongPtrW(password, GWL_STYLE) & ES_PASSWORD)) return false;
+    // A real focused password Edit must be rejected even if the OS refuses
+    // to provide a text store. This is the exact first-stage bridge gate.
+    return !hagemi::native::focused_window_allows();
 }
 }
 
@@ -197,16 +208,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, INT show) {
         trace("probing chat");
         const bool positive = pump_and_probe(manager, client, chat, IS_CHAT, true);
         trace(positive ? "chat allowed" : "chat unproven");
-        const bool denied_password = positive && pump_and_probe(manager, client, password, IS_PASSWORD, false);
-        trace(denied_password ? "password denied" : "password unproven");
-        const bool denied_unknown = denied_password && pump_and_probe(manager, client, chat, IS_DEFAULT, false);
+        const bool denied_password_style = probe_password_style();
+        trace(denied_password_style ? "password Edit style denied by shared pre-context gate" : "password Edit style unproven");
+        // Independently verify the actual TSF scope path on an ordinary Edit
+        // (no ES_PASSWORD style); require a real synchronous edit session.
+        const bool denied_password_scope = pump_and_probe(manager, client, chat, IS_PASSWORD, false);
+        trace(denied_password_scope ? "password InputScope denied in read-lock" : "password InputScope unproven");
+        const bool denied_unknown = pump_and_probe(manager, client, chat, IS_DEFAULT, false);
         trace(denied_unknown ? "default denied" : "default unproven");
         clear_scopes();
         DestroyWindow(hwnd);
         clean();
         trace("cleanup returned");
         if (!positive) return 3;
-        if (!denied_password) return 4;
+        if (!denied_password_style) return 4;
+        if (!denied_password_scope) return 6;
         if (!denied_unknown) return 5;
         return 0;
     }

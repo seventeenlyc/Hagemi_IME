@@ -10,3 +10,6 @@ settings_mock.cfg
 test_settings_mock.cfg
 
 /build-shelf-release/
+
+/build-shelf-ui/
+/src/ai_shelf_ui/build/

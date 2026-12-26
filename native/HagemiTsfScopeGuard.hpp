@@ -11,14 +11,22 @@ namespace hagemi::native {
 constexpr GUID kInputScopeProperty{0x1713dd5a, 0x68e7, 0x4a5b,
     {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
 
-inline bool current_chat_context(ITfContext* context, ITfThreadMgr* manager,
-                          TfEditCookie cookie) {
-    if (!context || !manager) return false;
+// This test is deliberately usable before TSF supplies a text-store context:
+// Windows may withhold a password control's document manager or edit lock.
+inline bool focused_window_allows() {
     HWND focused = GetFocus();
     DWORD pid = 0;
     if (!focused || !GetWindowThreadProcessId(focused, &pid) ||
-        pid != GetCurrentProcessId() ||
-        (GetWindowLongPtrW(focused, GWL_STYLE) & ES_PASSWORD)) return false;
+        pid != GetCurrentProcessId()) return false;
+    SetLastError(ERROR_SUCCESS);
+    const LONG_PTR style = GetWindowLongPtrW(focused, GWL_STYLE);
+    if (!style && GetLastError() != ERROR_SUCCESS) return false;
+    return (style & ES_PASSWORD) == 0;
+}
+
+inline bool current_chat_context(ITfContext* context, ITfThreadMgr* manager,
+                          TfEditCookie cookie) {
+    if (!focused_window_allows() || !context || !manager) return false;
 
     ITfDocumentMgr* document = nullptr;
     ITfContext* active = nullptr;

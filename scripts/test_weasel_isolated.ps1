@@ -94,12 +94,13 @@ try {
         if (Test-Path $tracePath) { Get-Content -LiteralPath $tracePath | Write-Host }
     }
     switch ($scopeResult) {
-        0 { Write-Host 'Synthetic real TSF scope probe PASS: chat allows; password and default refuse.' }
+        0 { Write-Host 'Synthetic real TSF scope probe PASS: chat allows; password Edit pre-context gate, password InputScope read-lock and default refuse.' }
         1 { throw 'Synthetic host InputScope/window setup failed.' }
         2 { throw 'Synthetic host TSF ThreadMgr activation failed.' }
         3 { throw 'Synthetic host did not establish positive chat context; scope acceptance not proven.' }
-        4 { throw 'Synthetic host did not establish password rejection.' }
+        4 { throw 'Synthetic host did not establish password Edit style rejection.' }
         5 { throw 'Synthetic host did not establish default/unknown rejection.' }
+        6 { throw 'Synthetic host did not establish password InputScope read-lock rejection.' }
         default { throw "Synthetic scope probe failed with $scopeResult." }
     }
     Require-Code $profileCode 'Native registered class and profile (x64 COM)'

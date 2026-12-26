@@ -50,6 +50,12 @@ jobs:
         run: cmake --build build-shelf-release --config Release --target test_ai_shelf
       - name: AI shelf regression (Release)
         run: ctest --test-dir build-shelf-release -C Release -R "^ai_shelf$" --output-on-failure
+      - name: Configure independent shelf UI (Release)
+        run: cmake -S src/ai_shelf_ui -B build-shelf-ui -DCMAKE_BUILD_TYPE=Release -DHAGEMI_TEST_SYNTHETIC_PREVIEW=ON
+      - name: Build shelf UI and rendering tests
+        run: cmake --build build-shelf-ui --config Release --parallel 2
+      - name: Shelf layout and Windows offscreen GDI regression
+        run: ctest --test-dir build-shelf-ui -C Release --output-on-failure
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5
