@@ -44,6 +44,18 @@ jobs:
         run: cmake --build build-settings --config Release --parallel 2
       - name: Settings config regression (Release)
         run: ctest --test-dir build-settings -C Release --output-on-failure
+      - name: Configure non-secret application settings (Debug)
+        run: cmake -S src/app_settings -B build-app-settings -DCMAKE_BUILD_TYPE=Debug
+      - name: Application settings Debug build and tests
+        run: |
+          cmake --build build-app-settings --config Debug --parallel 2
+          ctest --test-dir build-app-settings -C Debug --output-on-failure --no-tests=error
+      - name: Configure non-secret application settings (Release)
+        run: cmake -S src/app_settings -B build-app-settings-release -DCMAKE_BUILD_TYPE=Release
+      - name: Application settings Release build and tests
+        run: |
+          cmake --build build-app-settings-release --config Release --parallel 2
+          ctest --test-dir build-app-settings-release -C Release --output-on-failure --no-tests=error
       - name: Configure standalone shelf regression (Release)
         run: cmake -S . -B build-shelf-release -DHAGEMI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
       - name: Build shelf regression (Release)
