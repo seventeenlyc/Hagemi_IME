@@ -1,12 +1,148 @@
+diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.cpp
+index 882f44d..b159aa9 100644
+--- a/WeaselDeployer/WeaselDeployer.cpp
++++ b/WeaselDeployer/WeaselDeployer.cpp
+@@ -7,6 +7,8 @@
+ #include "WeaselDeployer.h"
+ #include "Configurator.h"
+ #include <ShellScalingApi.h>
++#include <WeaselUI.h>
++#include <cstdio>
+ 
+ CAppModule _Module;
+ 
+@@ -63,7 +65,92 @@ static void DetachGuiConsole() {
+   FreeConsole();
+ }
+ 
++static int HagemiPanelSmoke() {
++  // Hosted CI only. Do not enter normal Deployer code or touch Rime user files.
++  wchar_t signal[32]{};
++  if (GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_PANEL_TEST",signal,32)!=1 || signal[0]!=L'1' ||
++      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",signal,32)!=13 ||
++      wcscmp(signal,L"github-hosted")!=0) return 64;
++  const HRESULT init=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
++  if (FAILED(init)) return 65;
++  int result=0;
++  {
++    weasel::UI ui;
++    auto& style=ui.style();
++    style.font_face=L"Segoe UI";
++    style.label_font_face=style.font_face;
++    style.comment_font_face=style.font_face;
++    style.font_point=14;
++    style.label_font_point=12;
++    style.comment_font_point=12;
++    style.min_width=260;
++    style.margin_x=10;
++    style.margin_y=8;
++    style.candidate_spacing=6;
++    style.hilite_padding_x=4;
++    style.hilite_padding_y=4;
++    style.back_color=0xfffef9f5u;
++    style.text_color=style.candidate_text_color=style.label_text_color=0xff30181fu;
++    style.hilited_candidate_text_color=0xff000000u;
++    style.hilited_candidate_back_color=0xffece2ddu;
++    weasel::Context context;
++    context.preedit.str=L"ni";
++    context.cinfo.candies={weasel::Text(L"Native one"),weasel::Text(L"Native two")};
++    context.cinfo.comments={weasel::Text(),weasel::Text()};
++    context.cinfo.labels={weasel::Text(L"1"),weasel::Text(L"2")};
++    const auto native=context.cinfo;
++    weasel::Status status;
++    status.composing=true;
++    auto pump=[](DWORD duration) {
++      const auto end=GetTickCount64()+duration;
++      do {
++        MSG msg{};
++        while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
++          if (msg.message==WM_QUIT) return;
++          TranslateMessage(&msg); DispatchMessageW(&msg);
++        }
++        Sleep(5);
++      } while(GetTickCount64()<end);
++    };
++    if (!ui.Create(nullptr,false)) result=1;
++    else {
++      ui.Update(context,status);
++      RECT caret{100,100,110,122}; ui.UpdateInputPosition(caret);
++      ui.Show(); pump(100);
++      const HWND hwnd=ui.hwnd();
++      RECT before{}, during{}, after{};
++      if (!hwnd || !GetWindowRect(hwnd,&before) || !ui.IsShown() ||
++          !(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_NOACTIVATE)) result=2;
++      else {
++        context.hagemi_shelf={"AI sample one","AI sample two"};
++        context.hagemi_shelf_expires=GetTickCount64()+500;
++        ui.Update(context,status); pump(100);
++        const bool presented=ui.HagemiShelfPresented();
++        if (ui.hwnd()!=hwnd || !GetWindowRect(hwnd,&during) ||
++            during.bottom-during.top<=before.bottom-before.top ||
++            during.right-during.left!=before.right-before.left ||
++            ui.ctx().cinfo!=native || GetForegroundWindow()==hwnd || !presented) {
++          result=3;
++          std::printf("shelf frame: before=%ld during=%ld same hwnd=%d presented=%d\n",
++              before.bottom-before.top,during.bottom-during.top,ui.hwnd()==hwnd,presented);
++        } else {
++          pump(600);
++          if (!GetWindowRect(hwnd,&after) || after.bottom-after.top!=before.bottom-before.top ||
++              !ui.ctx().hagemi_shelf.empty() || ui.ctx().cinfo!=native ||
++              ui.HagemiShelfPresented()) result=4;
++        }
++      }
++      ui.Destroy(true);
++    }
++  }
++  CoUninitialize();
++  if (!result) std::puts("Hagemi native D2D same-HWND shelf presented; native list unchanged; expiration restored size PASS");
++  else std::printf("Hagemi panel smoke failed with code %d\n", result);
++  return result;
++}
++
+ int wmain(int argc, wchar_t* argv[]) {
++  if (argc==2 && IsOption(argv[1],L"--hagemi-panel-smoke")) return HagemiPanelSmoke();
+   if (!IsDictionaryCli(argc, argv)) {
+     // The GUI entry points are launched from the tray or Explorer. Detach
+     // from the inherited or newly created console so those paths stay silent.
+diff --git a/WeaselTSF/CandidateList.cpp b/WeaselTSF/CandidateList.cpp
+index 0f763c8..65f30ba 100644
+--- a/WeaselTSF/CandidateList.cpp
++++ b/WeaselTSF/CandidateList.cpp
+@@ -218,6 +218,13 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+     Show(FALSE);
+ }
+ 
++void CCandidateList::ClearHagemiShelf() {
++  if (!_ui || _ui->ctx().hagemi_shelf.empty()) return;
++  _ui->ctx().hagemi_shelf.clear();
++  _ui->ctx().hagemi_shelf_expires = 0;
++  _ui->Refresh();
++}
++
+ void CCandidateList::UpdateStyle(const UIStyle& sty) {
+   _ui->style() = sty;
+ }
+diff --git a/WeaselTSF/CandidateList.h b/WeaselTSF/CandidateList.h
+index cd3a0d2..63d0267 100644
+--- a/WeaselTSF/CandidateList.h
++++ b/WeaselTSF/CandidateList.h
+@@ -48,6 +48,7 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
+ 
+   /* Update */
+   void UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
++  void ClearHagemiShelf();
+   void UpdateStyle(const weasel::UIStyle& sty);
+   void UpdateInputPosition(RECT const& rc);
+   void Destroy();
 diff --git a/WeaselTSF/Composition.cpp b/WeaselTSF/Composition.cpp
-index 5f4bfdb..331f665 100644
+index 5f4bfdb..e22c825 100644
 --- a/WeaselTSF/Composition.cpp
 +++ b/WeaselTSF/Composition.cpp
 @@ -424,6 +424,7 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
  }
  
  void WeaselTSF::_AbortComposition(bool clear) {
-+  _hagemi_preview.cancel();
++  _CancelHagemiPreview();
    m_client.ClearComposition();
    if (_IsComposing()) {
      _EndComposition(_pEditSessionContext, clear);
@@ -24,26 +160,26 @@ index 4e31c70..bbdc159 100644
    _UpdateLanguageBar(_status);
  
 diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
-index 6a18c13..c8ffc9a 100644
+index 6a18c13..2a0369c 100644
 --- a/WeaselTSF/KeyEventSink.cpp
 +++ b/WeaselTSF/KeyEventSink.cpp
 @@ -63,6 +63,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
  }
  
  STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
-+  _hagemi_preview.cancel();
++  _CancelHagemiPreview();
    if (fForeground)
      m_client.FocusIn();
    else {
 diff --git a/WeaselTSF/ThreadMgrEventSink.cpp b/WeaselTSF/ThreadMgrEventSink.cpp
-index cc49a0f..d0f36ee 100644
+index cc49a0f..9927767 100644
 --- a/WeaselTSF/ThreadMgrEventSink.cpp
 +++ b/WeaselTSF/ThreadMgrEventSink.cpp
 @@ -11,6 +11,7 @@ STDMETHODIMP WeaselTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
  
  STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                     ITfDocumentMgr* pDocMgrPrevFocus) {
-+  _hagemi_preview.cancel();
++  _CancelHagemiPreview();
    _InitTextEditSink(pDocMgrFocus);
  
    com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
@@ -51,17 +187,17 @@ index cc49a0f..d0f36ee 100644
  }
  
  STDMETHODIMP WeaselTSF::OnPushContext(ITfContext* pContext) {
-+  _hagemi_preview.cancel();
++  _CancelHagemiPreview();
    return S_OK;
  }
  
  STDMETHODIMP WeaselTSF::OnPopContext(ITfContext* pContext) {
-+  _hagemi_preview.cancel();
++  _CancelHagemiPreview();
    return S_OK;
  }
  
 diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
-index 51a9688..e2730b3 100644
+index 51a9688..f577504 100644
 --- a/WeaselTSF/WeaselTSF.cpp
 +++ b/WeaselTSF/WeaselTSF.cpp
 @@ -38,6 +38,7 @@ WeaselTSF::WeaselTSF() {
@@ -72,15 +208,16 @@ index 51a9688..e2730b3 100644
    DllRelease();
  }
  
-@@ -97,6 +98,7 @@ STDMETHODIMP WeaselTSF::Activate(ITfThreadMgr* pThreadMgr,
+@@ -97,6 +98,8 @@ STDMETHODIMP WeaselTSF::Activate(ITfThreadMgr* pThreadMgr,
  }
  
  STDMETHODIMP WeaselTSF::Deactivate() {
++  _CancelHagemiPreview();
 +  _hagemi_preview.deactivate();
    m_client.EndSession();
  
    _InitTextEditSink(com_ptr<ITfDocumentMgr>());
-@@ -130,6 +132,7 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
+@@ -130,6 +133,7 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
  
    _pThreadMgr = pThreadMgr;
    _tfClientId = tfClientId;
@@ -88,8 +225,24 @@ index 51a9688..e2730b3 100644
  
    if (!_InitThreadMgrEventSink())
      goto ExitError;
+@@ -171,6 +175,15 @@ ExitError:
+   return E_FAIL;
+ }
+ 
++void WeaselTSF::_CancelHagemiPreview() {
++  _hagemi_preview.cancel();
++  if (_pendingUIContext) {
++    _pendingUIContext->hagemi_shelf.clear();
++    _pendingUIContext->hagemi_shelf_expires = 0;
++  }
++  if (_cand) _cand->ClearHagemiShelf();
++}
++
+ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+   std::wstring _ToggleImeOnOpenClose{};
+   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
 diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
-index 69cb578..a7b6b26 100644
+index 69cb578..2c4fb29 100644
 --- a/WeaselTSF/WeaselTSF.h
 +++ b/WeaselTSF/WeaselTSF.h
 @@ -3,6 +3,7 @@
@@ -100,11 +253,12 @@ index 69cb578..a7b6b26 100644
  
  class CCandidateList;
  class CLangBarItemButton;
-@@ -232,6 +233,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+@@ -232,6 +233,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
  
    /* IME status */
    weasel::Status _status;
 +  HagemiNativePreview _hagemi_preview;
++  void _CancelHagemiPreview();
  
    // guidatom for the display attibute.
    TfGuidAtom _gaDisplayAttributeInput;
@@ -198,3 +352,358 @@ index 3ed8045..990becf 100644
    </ItemGroup>
    <ItemGroup>
      <ClInclude Include="CandidateList.h" />
+diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
+index 53f0301..fc342d3 100644
+--- a/WeaselUI/WeaselPanel.cpp
++++ b/WeaselUI/WeaselPanel.cpp
+@@ -1,4 +1,5 @@
+ #include "WeaselPanel.h"
++#include "../hagemi/src/ai_shelf_ui/ai_shelf_renderer.hpp"
+ #include "FullScreenLayout.h"
+ #include "HorizontalLayout.h"
+ #include "VHorizontalLayout.h"
+@@ -23,6 +24,63 @@ using namespace weasel;
+ namespace {
+ constexpr UINT WM_WEASEL_REFRESH = WM_APP + 1;
+ 
++// Independent shelf draw commands rendered into the same D2D target. Never
++// modify native candidate layout, numbered hit targets, or text formats.
++class HagemiShelfD2DBackend final : public hagemi::ai_shelf_ui::IShelfDrawBackend {
++ public:
++  explicit HagemiShelfD2DBackend(D2D& d2d) : d2d_(d2d) {}
++  void draw_filled_rect(const hagemi::ai_shelf_ui::ShelfRect& rect,
++                        uint32_t fill, uint32_t border) override {
++    if (!rect.in_safe_domain() || !d2d_.dc || !d2d_.m_pBrush) return;
++    const auto rc = D2D1::RectF(static_cast<float>(rect.x), static_cast<float>(rect.y),
++                               static_cast<float>(rect.right()), static_cast<float>(rect.bottom()));
++    d2d_.SetBrushColor(color(fill));
++    d2d_.dc->FillRectangle(rc, d2d_.m_pBrush.Get());
++    d2d_.SetBrushColor(color(border));
++    d2d_.dc->DrawRectangle(rc, d2d_.m_pBrush.Get(), 1.0f);
++  }
++  void draw_text(const hagemi::ai_shelf_ui::ShelfRect& rect,
++                 const std::string& text, uint32_t rgb, bool badge) override {
++    if (!rect.in_safe_domain() || !d2d_.dc || !d2d_.m_pBrush ||
++        !d2d_.m_pWriteFactory || !d2d_.pTextFormat || text.empty() ||
++        text.size() > 1024) return;
++    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
++       text.data(), static_cast<int>(text.size()), nullptr, 0);
++    if (count <= 0) return;
++    std::wstring wide(count, L' ');
++    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
++        static_cast<int>(text.size()), wide.data(), count) != count) return;
++    ComPtr<IDWriteTextLayout> layout;
++    const auto hr = d2d_.m_pWriteFactory->CreateTextLayout(wide.data(),
++        static_cast<UINT32>(wide.size()), d2d_.pTextFormat.Get(),
++        static_cast<float>(rect.width - 4), static_cast<float>(rect.height),
++        layout.GetAddressOf());
++    if (FAILED(hr) || !layout) return;
++    layout->SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
++    layout->SetFlowDirection(DWRITE_FLOW_DIRECTION_TOP_TO_BOTTOM);
++    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
++    layout->SetTextAlignment(badge ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
++    layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++    DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
++    ComPtr<IDWriteInlineObject> ellipsis;
++    if (SUCCEEDED(d2d_.m_pWriteFactory->CreateEllipsisTrimmingSign(d2d_.pTextFormat.Get(),
++        ellipsis.GetAddressOf()))) layout->SetTrimming(&trimming, ellipsis.Get());
++    const auto clip = D2D1::RectF(static_cast<float>(rect.x), static_cast<float>(rect.y),
++         static_cast<float>(rect.right()), static_cast<float>(rect.bottom()));
++    d2d_.dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
++    d2d_.DrawTextLayout(layout, static_cast<float>(rect.x + 2),
++                        static_cast<float>(rect.y), color(rgb));
++    d2d_.dc->PopAxisAlignedClip();
++    ++text_draws;
++  }
++  unsigned text_draws = 0;
++ private:
++  static uint32_t color(uint32_t rgb) {
++    return 0xff000000u | hagemi::ai_shelf_ui::rgb_to_colorref(rgb);
++  }
++  D2D& d2d_;
++};
++
+ class ThreadDpiAwarenessScope {
+  public:
+   ThreadDpiAwarenessScope() {
+@@ -116,7 +174,13 @@ HWND WeaselPanel::hwnd() const {
+   return m_hWnd;
+ }
+ 
++void WeaselPanel::_ClearHagemiShelfTimer() {
++  if (m_hWnd && m_hagemiShelfTimer) ::KillTimer(m_hWnd, HAGEMI_SHELF_TIMER);
++  m_hagemiShelfTimer = 0;
++}
++
+ void WeaselPanel::_ClearTimers() {
++  _ClearHagemiShelfTimer();
+   if (!m_hWnd)
+     return;
+   if (m_clickTimer) {
+@@ -149,6 +213,17 @@ bool WeaselPanel::IsCountingDown() const {
+ void WeaselPanel::ShowWindow(int nCmdShow) {
+   if (IsLoaderLockHeld())
+     return;
++  if (nCmdShow == SW_HIDE) {
++    _ClearHagemiShelfTimer();
++    m_hagemiShelfNeedsResize = m_hagemiShelfNeedsResize || m_hagemiShelf.visible;
++    m_hagemiShelf = {};
++    m_hagemiShelfPresented = false;
++    m_ctx.hagemi_shelf.clear();
++    m_ctx.hagemi_shelf_expires = 0;
++  } else if (m_hagemiShelfNeedsResize) {
++    m_hagemiShelfNeedsResize = false;
++    Refresh();
++  }
+   ::ShowWindow(m_hWnd, nCmdShow);
+   if (m_pD2D) {
+     if (nCmdShow != SW_HIDE) {
+@@ -235,9 +310,66 @@ void WeaselPanel::MoveTo(RECT rc) {
+   }
+ }
+ 
++void WeaselPanel::_ComputeHagemiShelf() {
++  _ClearHagemiShelfTimer();
++  m_hagemiShelf = {};
++  m_hagemiShelfPresented = false;
++  m_hagemiShelfNeedsResize = false;
++  const auto now = GetTickCount64();
++  // Only supported upright native TSF layouts, only local non-expired preview.
++  // If upstream capture is enabled, never add AI text to its clipboard image.
++  if (!m_layout || !m_hWnd || !m_pD2D || m_in_server || m_preview_mode ||
++      hide_candidates || !m_status.composing || !m_candidateCount ||
++      m_style.click_to_capture || m_style.vertical_auto_reverse ||
++      (m_style.layout_type != UIStyle::LAYOUT_VERTICAL &&
++       m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL) ||
++      m_ctx.hagemi_shelf.empty() || m_ctx.hagemi_shelf_expires <= now ||
++      m_ctx.hagemi_shelf_expires - now > 500) return;
++  const auto base = m_layout->GetContentSize();
++  if (base.cx <= 0 || base.cy <= 0 || base.cx > 4096 || base.cy > 4096) return;
++  const int dpi = static_cast<int>(m_pD2D->m_dpiScaleLayout * 96.0 + 0.5);
++  if (dpi < 96 || dpi > 288) return;
++  hagemi::ai_shelf_ui::AiShelfConfig cfg;
++  cfg.dpi = dpi;
++  cfg.origin_y = base.cy + 2;
++  cfg.max_width_px_at_96 = static_cast<int>((static_cast<int64_t>(base.cx)*96)/dpi);
++  cfg.max_height_px_at_96 = 160;
++  const auto bg = m_style.back_color;
++  const unsigned shade = (bg & 0xffu) + ((bg>>8)&0xffu) + ((bg>>16)&0xffu);
++  cfg.theme = shade < 384 ? hagemi::ai_shelf_ui::ShelfThemeMode::Dark :
++                           hagemi::ai_shelf_ui::ShelfThemeMode::Light;
++  std::vector<hagemi::ai_shelf_ui::AiShelfCandidate> items;
++  for (const auto& row : m_ctx.hagemi_shelf) {
++    if (items.size() == 3) break;
++    items.push_back({row, "AI", true});
++  }
++  auto layout = hagemi::ai_shelf_ui::compute_ai_shelf_layout(items, cfg);
++  if (!layout.visible || layout.outer_rect.right() > base.cx ||
++      layout.outer_rect.bottom() > 4608) return;
++  const UINT remaining = static_cast<UINT>(m_ctx.hagemi_shelf_expires - now);
++  m_hagemiShelfTimer = ::SetTimer(m_hWnd,HAGEMI_SHELF_TIMER,remaining,nullptr);
++  if (m_hagemiShelfTimer) m_hagemiShelf = std::move(layout);
++}
++
++bool WeaselPanel::_DrawHagemiShelf() {
++  if (!m_hagemiShelf.visible || !m_pD2D ||
++      GetTickCount64() >= m_ctx.hagemi_shelf_expires) return false;
++  HagemiShelfD2DBackend backend(*m_pD2D);
++  hagemi::ai_shelf_ui::render_ai_shelf(m_hagemiShelf,backend);
++  return backend.text_draws == m_hagemiShelf.items.size() * 2;
++}
++
++bool WeaselPanel::_IsHagemiShelfPoint(POINT point) const {
++  const auto& rc = m_hagemiShelf.outer_rect;
++  return m_hagemiShelf.visible && point.x >= rc.x && point.y >= rc.y &&
++         point.x < rc.right() && point.y < rc.bottom();
++}
++
+ bool WeaselPanel::_ResizeWindow() {
+   // SetWindowPos can re-enter Refresh() and replace the owning layout.
+-  const CSize size = m_layout->GetContentSize();
++  CSize size = m_layout->GetContentSize();
++  if (m_hagemiShelf.visible)
++    size.cy = static_cast<LONG>(m_hagemiShelf.outer_rect.bottom());
+   const unsigned generation = m_layoutGeneration;
+   const HWND hwnd = m_hWnd;
+   // Reject invalid signed dimensions before OnResize converts them to UINT.
+@@ -351,6 +483,7 @@ void WeaselPanel::Refresh() {
+   }
+   _CreateLayout();
+   m_layout->DoLayout();
++  _ComputeHagemiShelf();
+   if (!_ResizeWindow())
+     return;
+   if (m_preview_mode) {
+@@ -528,6 +661,8 @@ void WeaselPanel::DoPaint() {
+     }
+   }
+ 
++  m_hagemiShelfPresented = false;
++  const bool shelfDrawn = _DrawHagemiShelf();
+   auto hrEnd = m_pD2D->dc->EndDraw();
+   if (FAILED(hrEnd)) {
+     DEBUG << "EndDraw failed: " << HRESULTToString(hrEnd);
+@@ -537,6 +672,7 @@ void WeaselPanel::DoPaint() {
+   }
+   // Make the swap chain available to the composition engine
+   HRESULT hrPresent = m_pD2D->swapChain->Present(1, 0);  // sync
++  m_hagemiShelfPresented = shelfDrawn && hrPresent == S_OK;
+   if (hrPresent == DXGI_ERROR_DEVICE_REMOVED ||
+       hrPresent == DXGI_ERROR_DEVICE_RESET) {
+     DEBUG << "Device lost during Present: " << HRESULTToString(hrPresent);
+@@ -980,6 +1116,9 @@ void WeaselPanel::OnDestroy() {
+ 
+   m_hoverIndex = -1;
+   m_layout.reset();
++  m_hagemiShelf = {};
++  m_hagemiShelfPresented = false;
++  m_hagemiShelfNeedsResize = false;
+   ++m_layoutGeneration;
+   // The next HWND starts with a small placeholder size.
+   m_refreshPending = false;
+@@ -992,6 +1131,8 @@ void WeaselPanel::OnDestroy() {
+ HRESULT WeaselPanel::OnScroll(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+   if (m_preview_mode)
+     return 0;
++  POINT hover{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};
++  if (ScreenToClient(m_hWnd, &hover) && _IsHagemiShelfPoint(hover)) return 0;
+   int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+   if (m_uiCallback && delta != 0) {
+     bool scroll_down = delta < 0;
+@@ -1085,6 +1226,7 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+   if (highlighted < 0)
+     return 0;
+   CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
++  if (_IsHagemiShelfPoint(point)) return 0;
+ 
+   ::KillTimer(m_hWnd, AUTOREV_TIMER);
+   m_bar_scale = 1.0;
+@@ -1120,6 +1262,7 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+                               ? m_ctx.cinfo.highlighted
+                               : -1;
+   CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
++  if (_IsHagemiShelfPoint(point)) return 0;
+   auto padx = DPI_SCALE(m_style.hilite_padding_x);
+   auto pady = DPI_SCALE(m_style.hilite_padding_y);
+   // capture
+@@ -1266,6 +1409,14 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
+       Refresh();
+       return 0;
+     case WM_TIMER:
++      if (wParam == HAGEMI_SHELF_TIMER) {
++        _ClearHagemiShelfTimer();
++        m_ctx.hagemi_shelf.clear();
++        m_ctx.hagemi_shelf_expires = 0;
++        m_hagemiShelf = {};
++        Refresh();
++        return 0;
++      }
+       if (wParam == AUTOREV_TIMER) {
+         ::KillTimer(m_hWnd, AUTOREV_TIMER);
+         m_clickTimer = 0;
+diff --git a/WeaselUI/WeaselPanel.h b/WeaselUI/WeaselPanel.h
+index a3ca259..cbde34b 100644
+--- a/WeaselUI/WeaselPanel.h
++++ b/WeaselUI/WeaselPanel.h
+@@ -1,3 +1,7 @@
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include "../hagemi/src/ai_shelf_ui/ai_shelf_layout.hpp"
+ #include <WeaselUI.h>
+ 
+ #include "Layout.h"
+@@ -32,6 +36,7 @@ class WeaselPanel {
+   BOOL Create(HWND parent, bool preview_mode = false);
+   void SetPreviewMode(bool enabled) { m_preview_mode = enabled; }
+   bool GetIsReposition() { return m_istorepos; }
++  bool HagemiShelfPresented() const { return m_hagemiShelfPresented; }
+ 
+   static const int AUTOREV_TIMER = 20241209;
+   static const int AUTOHIDE_TIMER = 20241107;
+@@ -44,6 +49,10 @@ class WeaselPanel {
+   bool _DrawPreedit(const Text& text, bool isPreedit);
+   bool _DrawCandidates();
+   bool _ResizeWindow();
++  void _ComputeHagemiShelf();
++  bool _DrawHagemiShelf();
++  bool _IsHagemiShelfPoint(POINT point) const;
++  void _ClearHagemiShelfTimer();
+   void _Reposition(bool adj = false);
+   void _TextOut(CRect& rc,
+                 const wstring& text,
+@@ -127,6 +136,11 @@ class WeaselPanel {
+   RECT m_drag_window{0, 0, 0, 0};
+   UINT_PTR m_clickTimer = 0;
+   UINT_PTR m_autoHideTimer = 0;
++  static constexpr UINT_PTR HAGEMI_SHELF_TIMER = 20261226;
++  hagemi::ai_shelf_ui::AiShelfLayoutResult m_hagemiShelf;
++  UINT_PTR m_hagemiShelfTimer = 0;
++  bool m_hagemiShelfPresented = false;
++  bool m_hagemiShelfNeedsResize = false;
+   int m_lastWindowWidth = -1;
+   int m_lastWindowHeight = -1;
+   unsigned m_layoutGeneration = 0;
+diff --git a/WeaselUI/WeaselUI.cpp b/WeaselUI/WeaselUI.cpp
+index f4e0995..9452693 100644
+--- a/WeaselUI/WeaselUI.cpp
++++ b/WeaselUI/WeaselUI.cpp
+@@ -114,6 +114,9 @@ bool UI::Create(HWND parent, bool preview_mode) {
+     return false;
+   return pimpl_->panel.Create(parent, preview_mode);
+ }
++bool UI::HagemiShelfPresented() const {
++  return pimpl_ && pimpl_->panel.HagemiShelfPresented();
++}
+ bool UI::GetIsReposition() {
+   return pimpl_ && pimpl_->panel.GetIsReposition();
+ }
+diff --git a/include/WeaselIPCData.h b/include/WeaselIPCData.h
+index 7efd462..45f918d 100644
+--- a/include/WeaselIPCData.h
++++ b/include/WeaselIPCData.h
+@@ -2,6 +2,7 @@
+ 
+ #include <string>
+ #include <vector>
++#include <cstdint>
+ #include <boost/serialization/vector.hpp>
+ #include <boost/serialization/string.hpp>
+ 
+@@ -126,10 +127,13 @@ struct Context {
+     preedit.clear();
+     aux.clear();
+     cinfo.clear();
++    hagemi_shelf.clear();
++    hagemi_shelf_expires = 0;
+   }
+   bool empty() const { return preedit.empty() && aux.empty() && cinfo.empty(); }
+   bool operator==(const Context& ctx) const {
+-    if (preedit == ctx.preedit && aux == ctx.aux && cinfo == ctx.cinfo)
++    if (preedit == ctx.preedit && aux == ctx.aux && cinfo == ctx.cinfo &&
++        hagemi_shelf == ctx.hagemi_shelf && hagemi_shelf_expires == ctx.hagemi_shelf_expires)
+       return true;
+     return false;
+   }
+@@ -145,6 +149,9 @@ struct Context {
+   Text preedit;
+   Text aux;
+   CandidateInfo cinfo;
++  // Local TSF-only synthetic preview. Not a Rime candidate or IPC field.
++  std::vector<std::string> hagemi_shelf;
++  std::uint64_t hagemi_shelf_expires = 0;
+ };
+ // for icon type in tip
+ enum IconType { SCHEMA, FULL_SHAPE };
+diff --git a/include/WeaselUI.h b/include/WeaselUI.h
+index 215b054..37df59f 100755
+--- a/include/WeaselUI.h
++++ b/include/WeaselUI.h
+@@ -49,6 +49,7 @@ class UI {
+   UIStyle& style() { return style_; }
+   UIStyle& ostyle() { return ostyle_; }
+   bool GetIsReposition();
++  bool HagemiShelfPresented() const;
+   UICallbackFunc& uiCallback() { return _uiCallback; }
+   // compatibility shim for existing call sites
+   void SetUICallBack(const UICallbackFunc& func) { _uiCallback = func; }

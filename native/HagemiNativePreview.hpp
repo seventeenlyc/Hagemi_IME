@@ -6,6 +6,7 @@
 #include <msctf.h>
 #include <memory>
 #include <string>
+#include <vector>
 #include <WeaselIPCData.h>
 
 class HagemiNativePreview final {
@@ -18,7 +19,8 @@ public:
 private:
     std::unique_ptr<hagemi::ipc::WindowsWorkerClient> worker_;
     std::string preedit_;
-    std::wstring preview_;
+    std::vector<std::string> preview_;
+    std::uint64_t expires_ = 0;
     std::uint64_t seq_ = 0;
     std::uint64_t epoch_ = 0;
     bool sent_ = false;

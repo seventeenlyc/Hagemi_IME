@@ -1,5 +1,6 @@
 #include "HagemiNativePreview.hpp"
 #include "HagemiTsfScopeGuard.hpp"
+#include "ai_shelf/session.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <cwchar>
@@ -20,16 +21,7 @@ bool test_host_enabled() {
 }
 
 
-std::wstring utf8_to_wide(const std::string& value) {
-    if (value.empty() || value.size() > 256) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
-                                       static_cast<int>(value.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(n, L' ');
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
-                           static_cast<int>(value.size()), out.data(), n) != n) return {};
-    return out;
-}
+
 }
 
 void HagemiNativePreview::activate(HINSTANCE dll_instance) noexcept {
@@ -50,6 +42,7 @@ void HagemiNativePreview::cancel() noexcept {
     if (worker_) worker_->cancel();
     preedit_.clear();
     preview_.clear();
+    expires_ = 0;
     ++epoch_;
     sent_ = false;
 }
@@ -63,6 +56,8 @@ void HagemiNativePreview::deactivate() noexcept {
 void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
                                   TfEditCookie cookie, weasel::Context& response,
                                   bool composing, bool committed) noexcept {
+    response.hagemi_shelf.clear();
+    response.hagemi_shelf_expires = 0;
     if (!worker_) return;
     try {
         if (!composing || committed || !test_host_enabled() ||
@@ -85,23 +80,27 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
             preedit_ = std::move(pinyin);
             ++seq_;
         }
+        const auto now = GetTickCount64();
         if (!sent_) {
             sent_ = worker_->try_submit(seq_, epoch_, preedit_,
                                        {false, false, false, true}, true);
+            if (sent_) expires_ = now + 500;
         }
+        if (sent_ && now >= expires_) { preview_.clear(); worker_->cancel(); return; }
         if (auto result = worker_->try_take()) {
-            if (result->seq == seq_ && result->epoch == epoch_ && !result->candidates.empty())
-                preview_ = utf8_to_wide(result->candidates.front());
+            if (result->seq == seq_ && result->epoch == epoch_ &&
+                GetTickCount64() < expires_ && !result->candidates.empty() &&
+                result->candidates.size() <= 3 &&
+                std::all_of(result->candidates.begin(), result->candidates.end(),
+                            hagemi::shelf::safe_candidate)) {
+                preview_ = result->candidates;
+            }
         }
-        if (!preview_.empty()) {
-            // Preview only. Do not alter the native candidate list, indices,
-            // selection, or host commit behavior. Rendering happens on a
-            // subsequent matching edit response; no synchronous Worker wait.
-            if (response.cinfo.comments.size() < response.cinfo.candies.size())
-                response.cinfo.comments.resize(response.cinfo.candies.size());
-            auto& comment = response.cinfo.comments.front().str;
-            if (!comment.empty()) comment += L" ";
-            comment += L"[AI preview] " + preview_;
+        if (!preview_.empty() && GetTickCount64() < expires_) {
+            // Local-only independent visual shelf, never mutate native
+            // comments/indices/selection or host commit. Still preview-only.
+            response.hagemi_shelf = preview_;
+            response.hagemi_shelf_expires = expires_;
         }
     } catch (...) { cancel(); }
 }

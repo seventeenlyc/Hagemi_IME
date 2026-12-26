@@ -103,8 +103,19 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: microsoft/setup-msbuild@v2
       - name: Build pinned upstream native preview bridge (no installation)
+        id: native_build
         shell: pwsh
         run: ./scripts/build_weasel_native.ps1
+      - name: Synthetic native D2D same-window shelf smoke
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 2
+        env:
+          HAGEMI_SYNTHETIC_PANEL_TEST: "1"
+        run: |
+          & ./vendor/weasel/output/WeaselDeployer.exe --hagemi-panel-smoke
+          if ($LASTEXITCODE -ne 0) { throw "Native panel smoke failed: $LASTEXITCODE" }
       - name: Isolated native registration and TSF scope test
+        if: ${{ !cancelled() && steps.native_build.conclusion == 'success' }}
         shell: pwsh
         run: ./scripts/test_weasel_isolated.ps1
