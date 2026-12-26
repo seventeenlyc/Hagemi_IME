@@ -824,7 +824,7 @@ index 3ed8045..990becf 100644
    <ItemGroup>
      <ClInclude Include="CandidateList.h" />
 diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
-index 53f0301..4eaab2f 100644
+index 53f0301..38d6c86 100644
 --- a/WeaselUI/WeaselPanel.cpp
 +++ b/WeaselUI/WeaselPanel.cpp
 @@ -1,4 +1,7 @@
@@ -1140,7 +1140,7 @@ index 53f0301..4eaab2f 100644
    int delta = GET_WHEEL_DELTA_WPARAM(wParam);
    if (m_uiCallback && delta != 0) {
      bool scroll_down = delta < 0;
-@@ -1076,15 +1308,29 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+@@ -1076,15 +1308,30 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
      }
      return 0;
    }
@@ -1155,6 +1155,7 @@ index 53f0301..4eaab2f 100644
 +    auto text=std::move(m_hagemiPressedText);
 +    const auto expiry=m_hagemiPressedExpiry;
 +    _ClearHagemiPress();
++    HagemiPanelTrace(same ? "TSF shelf matching explicit click" : "TSF shelf click no longer matching");
 +    if(same) {
 +      // Copy before invoking: the explicit commit may destroy this panel.
 +      auto callback=m_hagemiSelectCallback;
@@ -1174,7 +1175,7 @@ index 53f0301..4eaab2f 100644
  
    ::KillTimer(m_hWnd, AUTOREV_TIMER);
    m_bar_scale = 1.0;
-@@ -1120,6 +1366,18 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+@@ -1120,6 +1367,19 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                                ? m_ctx.cinfo.highlighted
                                : -1;
    CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -1183,6 +1184,7 @@ index 53f0301..4eaab2f 100644
 +  if (_IsHagemiShelfPoint(point)) {
 +    m_hagemiPressFromShelf=true;
 +    const int row=_SelectableHagemiRow(point);
++    HagemiPanelTrace(row>=0 ? "TSF shelf explicit press on visible row" : "TSF shelf press outside selectable row");
 +    if(row>=0) {
 +      m_hagemiPressedRow=row;
 +      m_hagemiPressedExpiry=m_ctx.hagemi_shelf_expires;
@@ -1193,7 +1195,7 @@ index 53f0301..4eaab2f 100644
    auto padx = DPI_SCALE(m_style.hilite_padding_x);
    auto pady = DPI_SCALE(m_style.hilite_padding_y);
    // capture
-@@ -1266,6 +1524,24 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
+@@ -1266,6 +1526,24 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
        Refresh();
        return 0;
      case WM_TIMER:

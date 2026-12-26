@@ -186,6 +186,10 @@ patch:
         if (!$ready) { throw 'Synthetic local server never reached Rime readiness' }
         $e2eResult = Run-Bounded $testHost @('--e2e-smoke') 45
         Require-Code $e2eResult 'Synthetic actual TSF/Rime/Worker/D2D data path'
+        # Fresh process/text store: do not conflate password cancellation
+        # with the separate explicit AI selection transaction.
+        $selectionResult = Run-Bounded $testHost @('--selection-smoke') 45
+        Require-Code $selectionResult 'Synthetic explicit AI candidate and subsequent native selection'
     } finally {
         foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {
             $file = Join-Path $output $name

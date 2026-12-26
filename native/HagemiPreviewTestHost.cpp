@@ -17,6 +17,7 @@ namespace {
 HWND chat{}, password{};
 bool smoke_mode = false;
 bool e2e_mode = false;
+bool selection_mode = false;
 void trace(const char* stage) {
     if (!smoke_mode) return;
     HANDLE file = CreateFileW(e2e_mode ? L"hagemi_e2e_host.trace" : L"hagemi_scope_smoke.trace", FILE_APPEND_DATA, FILE_SHARE_READ,
@@ -281,6 +282,11 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         if(SendInput(1,&event,sizeof(INPUT))!=1) {trace("synthetic OS key release unavailable"); return false;}
         return held && pump_keys(70);
     };
+    const auto run_start=bridge_trace().size();
+    if (selection_mode && GetWindowTextLengthW(chat)!=0) {
+        trace("fresh selection fixture unexpectedly nonempty");
+        keys->Release(); cleanup(); return 19;
+    }
     BOOL tsfFocus=FALSE;
     const HRESULT focusHr=manager->IsThreadFocus(&tsfFocus);
     std::snprintf(log,sizeof(log),"IsThreadFocus HRESULT=0x%08lx focused=%d",static_cast<unsigned long>(focusHr),tsfFocus);
@@ -290,13 +296,13 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     if (!result && !press('I',170)) result=16;
     if (!result) {
         const auto observed=bridge_trace();
-        const auto specific=observed.find("worker expected ni result");
+        const auto specific=observed.find("worker expected ni result",run_start);
         if(specific==std::string::npos ||
             observed.find("TSF async shelf published without keyboard event",specific)==std::string::npos ||
             observed.find("TSF candidate shelf actually presented",specific)==std::string::npos) result=17;
         else trace("native Rime ni -> real mock worker -> TSF candidate D2D PASS");
     }
-    if (!result) {
+    if (!result && !selection_mode) {
         const auto prior=bridge_trace().size();
         SetFocus(password);
         if(!pump(50,password) || hagemi::native::focused_window_allows()) result=18;
@@ -306,16 +312,13 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
            after.find("TSF candidate shelf no longer visible",prior)==std::string::npos) result=18;
         if (!result) trace("synthetic password focus invalidated visible result PASS");
     }
-    if (!result) {
-        // First preserve the earlier password cancellation test; then open a
-        // fresh chat composition and select the explicitly visible mock row.
-        if(!pump_and_probe(manager,client,chat,IS_CHAT,true) || !own_foreground()) result=19;
-        wchar_t before[32]{};
-        if(!result && GetWindowTextW(chat,before,32)!=0) result=19;
+    if (!result && selection_mode) {
+        // Selection runs in a separate fresh process and fresh TSF text store.
+        // The password focus cancellation is tested in the first process.
+        // The initial ni result has already been validated above; no stale
+        // traces from earlier processes count as selection evidence.
         const auto prior=bridge_trace().size();
-        if(!result && (!press('N',70) || !press('I',150))) result=19;
-        if(!result && bridge_trace().find("TSF candidate shelf actually presented",prior)==std::string::npos)
-            result=19;
+        if(!own_foreground()) { trace("selection fixture lost chat focus before click"); result=19; }
         if(!result) {
             struct OwnedPanel { HWND hwnd=nullptr; unsigned count=0; } found;
             EnumThreadWindows(GetCurrentThreadId(),[](HWND hwnd,LPARAM opaque)->BOOL {
@@ -327,7 +330,9 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
                 return TRUE;
             },reinterpret_cast<LPARAM>(&found));
             RECT rect{};
-            if(found.count!=1 || !GetClientRect(found.hwnd,&rect) || !own_foreground()) result=20;
+            if(found.count!=1 || !GetClientRect(found.hwnd,&rect) || !own_foreground()) {
+                trace("selection fixture did not find exactly one visible owned panel"); result=20;
+            }
             if(!result) {
                 const UINT dpi=GetDpiForWindow(found.hwnd);
                 const auto scale=[dpi](int p){return (p*static_cast<int>(dpi)+48)/96;};
@@ -336,21 +341,27 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
                 const int x=(rect.right-rect.left)/2;
                 const int y=rect.bottom-scale(6)-scale(28)-scale(4)-scale(28)/2;
                 if(dpi<96 || dpi>288 || x<0 || y<0 || x>=rect.right || y>=rect.bottom)
-                    result=20;
+                    { trace("selection fixture row geometry unavailable"); result=20; }
                 else {
+                    trace("selection fixture sending explicit click to owned panel");
                     const LPARAM point=MAKELPARAM(x,y);
                     // Only the fixture's own in-process HWND; no global cursor
                     // movement or other application is ever targeted.
                     SendMessageW(found.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,point);
-                    if(!IsWindow(found.hwnd) || !own_foreground()) result=20;
+                    if(!IsWindow(found.hwnd) || !own_foreground()) {
+                        trace("selection fixture panel/focus changed before release"); result=20;
+                    }
                     else SendMessageW(found.hwnd,WM_LBUTTONUP,0,point);
                     if(!result && !pump(50,chat)) result=21;
                     wchar_t after[32]{};
                     const auto evidence=bridge_trace();
                     const auto commit=evidence.find("TSF explicit AI row committed in one write lock",prior);
-                    if(!result && (commit==std::string::npos ||
-                         GetWindowTextW(chat,after,32)!=3 || wcscmp(after,L"\u4f60\u597d\u5440")!=0))
-                        result=21;
+                    if(!result && commit==std::string::npos) {
+                        trace("selection fixture write lock commit evidence absent"); result=21;
+                    }
+                    if(!result && (GetWindowTextW(chat,after,32)!=3 || wcscmp(after,L"\u4f60\u597d\u5440")!=0)) {
+                        trace("selection fixture actual chat text did not match expected"); result=21;
+                    }
                     if(!result) trace("explicit native AI row actual text commit PASS");
                     // Test a subsequent native composition with Space. The
                     // prior explicit AI commit must not leave Rime preedit or
@@ -377,13 +388,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, INT show) {
     int argc = 0;
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 64;
-    e2e_mode = argc == 2 && std::wcscmp(argv[1], L"--e2e-smoke") == 0;
+    selection_mode = argc==2 && std::wcscmp(argv[1],L"--selection-smoke")==0;
+    e2e_mode = selection_mode || (argc == 2 && std::wcscmp(argv[1], L"--e2e-smoke") == 0);
     smoke_mode = e2e_mode || (argc == 2 && std::wcscmp(argv[1], L"--scope-smoke") == 0);
     const bool unexpected = argc != 1 && !smoke_mode;
     LocalFree(argv);
     if (unexpected || (e2e_mode && !hosted_e2e())) return 64;
     if (smoke_mode) SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    trace(e2e_mode ? "e2e-smoke entered" : "scope-smoke entered");
+    trace(selection_mode ? "selection-smoke entered" : (e2e_mode ? "e2e-smoke entered" : "scope-smoke entered"));
 
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     trace("CoInitializeEx returned");
