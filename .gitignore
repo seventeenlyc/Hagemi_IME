@@ -13,3 +13,6 @@ test_settings_mock.cfg
 
 /build-shelf-ui/
 /src/ai_shelf_ui/build/
+
+/build-provider-wire/
+/build-provider-wire-release/

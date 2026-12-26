@@ -56,6 +56,20 @@ jobs:
         run: cmake --build build-shelf-ui --config Release --parallel 2
       - name: Shelf layout and Windows offscreen GDI regression
         run: ctest --test-dir build-shelf-ui -C Release --output-on-failure
+      - name: Obtain explicitly pinned provider JSON build dependency
+        run: python scripts/fetch_provider_json.py --output-dir build/provider-json
+      - name: Configure standalone provider wire tests (no model calls)
+        run: cmake -S src/provider_wire -B build-provider-wire -DCMAKE_BUILD_TYPE=Debug -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Provider wire Debug build and tests
+        run: |
+          cmake --build build-provider-wire --config Debug --parallel 2
+          ctest --test-dir build-provider-wire -C Debug --output-on-failure --no-tests=error
+      - name: Configure provider wire Release build
+        run: cmake -S src/provider_wire -B build-provider-wire-release -DCMAKE_BUILD_TYPE=Release -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Provider wire Release build and tests
+        run: |
+          cmake --build build-provider-wire-release --config Release --parallel 2
+          ctest --test-dir build-provider-wire-release -C Release --output-on-failure --no-tests=error
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5

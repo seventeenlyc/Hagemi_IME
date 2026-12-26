@@ -27,3 +27,6 @@
 ## 资产合规说明
 - Phase 1 不包含任何未授权的本机或外网参考原图；UI 主题仅使用原创十六进制色板占位。
 - 不包含任何真实 API Key、云端 SDK 凭据或付费调用依赖。
+
+## 离线 Provider 适配器依赖
+- nlohmann/json v3.12.0（MIT，固定单头 SHA-256 `aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63`），来源 https://github.com/nlohmann/json/tree/v3.12.0；原许可见 `src/provider_wire/LICENSE-nlohmann-json.MIT`。显式依赖获取脚本只下载并校验开源构建依赖，CMake 无隐式下载。当前模块不链接网络/凭据、不调用模型。

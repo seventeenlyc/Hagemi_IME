@@ -11,6 +11,8 @@
 - Revision `a22e9595`, [PR run 51939221615](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51939221615): native build, same-window D2D, registration/privacy/cleanup passed. Rime initialized and selected the fixture schema, foreground keystroke sink matched the exact service CLSID and service activated and connected. The fabricated TestKeyDown N returned S_OK/eaten=0 without reaching the service key callback. No worker submission evidence; actual data path failed.
 - Next test uses the actual Windows keyboard-message route in the explicitly allowed GitHub-hosted disposable Windows desktop. Only synthetic N/I keys are generated, with strict repository/runner and owned foreground checks; no keyboard hooks, real input, credentials or owner-PC changes. The normal TSF message loop observes actual events, requiring the expected native Rime/worker/UTF-8 result and rendered D2D shelf followed by new password-focus cancellation and visual clearance. New CI pending. Explicit atomic AI selection and production provider remain separate.
 
+- Provider wire r1 received; QA found escaped-string fixture test failure, fixed by reading decoded actual Gemini prompt. Verified official JSON v3.12.0 pinned SHA256, added full-response metadata tests, stricter pinyin/model/context limits and 3,000 deterministic response perturbations. Offline only; build CI pending.
+
 ## Earlier historical development records (not current status)
 
 - Small Hagemi delivered Weasel 0.18.0 route, source stubs and palette. Independent review highlighted fail-closed privacy, exact response matching, native build and provenance.
