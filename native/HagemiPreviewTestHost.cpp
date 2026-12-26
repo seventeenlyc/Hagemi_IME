@@ -206,22 +206,41 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     if(FAILED(manager->QueryInterface(__uuidof(ITfKeystrokeMgr),reinterpret_cast<void**>(&keys))) || !keys) {
         cleanup(); return 13;
     }
-    if (!pump(300,chat)) { keys->Release(); cleanup(); return 14; }
+    if (!pump_and_probe(manager,client,chat,IS_CHAT,true)) {
+        trace("post-activation chat read-lock unproven"); keys->Release(); cleanup(); return 14;
+    }
+    bool foreground=false;
+    for (int i=0;i<20;++i) {
+        CLSID fg{};
+        if (!pump(50,chat)) break;
+        const HRESULT hr=keys->GetForeground(&fg);
+        if(hr==S_OK && IsEqualCLSID(fg,kWeaselClsid)) {foreground=true;break;}
+    }
+    trace(foreground ? "expected TSF keystroke sink is foreground" : "expected TSF keystroke sink not foreground");
+    if (!foreground) { keys->Release(); cleanup(); return 14; }
     // Key operations are directed to our own TSF manager; no SendInput,
     // keyboard hooks, clipboard, real documents, or other app input.
     const auto down=[&](WPARAM vk) {
-        if(GetFocus()!=chat || GetForegroundWindow()!=window) return false;
+        if(GetFocus()!=chat || GetForegroundWindow()!=window) {trace("down own foreground unavailable");return false;}
         const LPARAM lp=1 | (MapVirtualKeyW(static_cast<UINT>(vk),MAPVK_VK_TO_VSC)<<16);
         BOOL eaten=FALSE;
-        if(keys->TestKeyDown(vk,lp,&eaten)!=S_OK || !eaten) return false;
+        HRESULT hr=keys->TestKeyDown(vk,lp,&eaten);
+        std::snprintf(log,sizeof(log),"TestKeyDown %c HRESULT=0x%08lx eaten=%d",static_cast<char>(vk),static_cast<unsigned long>(hr),eaten);
+        trace(log);
+        if(hr!=S_OK || !eaten) return false;
         eaten=FALSE;
-        return keys->KeyDown(vk,lp,&eaten)==S_OK && eaten;
+        hr=keys->KeyDown(vk,lp,&eaten);
+        std::snprintf(log,sizeof(log),"KeyDown %c HRESULT=0x%08lx eaten=%d",static_cast<char>(vk),static_cast<unsigned long>(hr),eaten);
+        trace(log);
+        return hr==S_OK && eaten;
     };
     const auto up=[&](WPARAM vk) {
         if(GetFocus()!=chat || GetForegroundWindow()!=window) return false;
         const LPARAM lp=static_cast<LPARAM>(0xc0000001u | (MapVirtualKeyW(static_cast<UINT>(vk),MAPVK_VK_TO_VSC)<<16));
         BOOL eaten=FALSE;
         const HRESULT hr=keys->TestKeyUp(vk,lp,&eaten);
+        std::snprintf(log,sizeof(log),"TestKeyUp %c HRESULT=0x%08lx eaten=%d",static_cast<char>(vk),static_cast<unsigned long>(hr),eaten);
+        trace(log);
         return hr==S_OK && (!eaten || keys->KeyUp(vk,lp,&eaten)==S_OK);
     };
     int result=0;
@@ -235,10 +254,13 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         else trace("native Rime ni -> real mock worker -> TSF candidate D2D PASS");
     }
     if (!result) {
+        const auto prior=bridge_trace().size();
         SetFocus(password);
-        if(!pump(50,password) || hagemi::native::focused_window_allows() ||
-           bridge_trace().find("bridge cancelled visible result")==std::string::npos) result=18;
-        else trace("synthetic password focus invalidated visible result PASS");
+        if(!pump(50,password) || hagemi::native::focused_window_allows()) result=18;
+        const auto after=bridge_trace();
+        if(after.find("bridge cancelled visible result",prior)==std::string::npos ||
+           after.find("TSF candidate shelf cleared",prior)==std::string::npos) result=18;
+        if (!result) trace("synthetic password focus invalidated visible result PASS");
     }
     keys->Release();
     cleanup();

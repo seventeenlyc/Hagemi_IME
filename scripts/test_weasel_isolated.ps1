@@ -107,21 +107,23 @@ try {
     # Separate end-to-end stage. Only generated pinyin and local dictionary
     # entries are used; the server uses a dedicated disposable user directory.
     $fixture = Join-Path $output 'hagemi-test-user'
+    $fixtureShared = Join-Path $output 'hagemi-test-shared'
     $serverPath = Join-Path $output 'WeaselServer.exe'
-    if ((Test-Path $fixture) -or (Get-Process WeaselServer -ErrorAction SilentlyContinue)) {
+    if ((Test-Path $fixture) -or (Test-Path $fixtureShared) -or (Get-Process WeaselServer -ErrorAction SilentlyContinue)) {
         throw 'Existing E2E fixture or server; refusing to alter it.'
     }
-    foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace')) {
+    foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {
         if (Test-Path (Join-Path $output $name)) { throw 'Existing E2E trace' }
     }
-    New-Item -ItemType Directory -Path $fixture | Out-Null
+    New-Item -ItemType Directory -Path $fixture,$fixtureShared | Out-Null
+    Copy-Item -LiteralPath (Join-Path $output 'data\weasel.yaml') -Destination (Join-Path $fixtureShared 'weasel.yaml')
     @'
 config_version: '1'
 schema_list:
   - schema: hagemi_smoke
 menu:
   page_size: 5
-'@ | Set-Content -LiteralPath (Join-Path $fixture 'default.yaml') -Encoding utf8
+'@ | Set-Content -LiteralPath (Join-Path $fixtureShared 'default.yaml') -Encoding utf8
     @'
 patch:
   schema_list:
@@ -146,16 +148,17 @@ translator:
   dictionary: hagemi_smoke
   enable_user_dict: false
   enable_sentence: false
-'@ | Set-Content -LiteralPath (Join-Path $fixture 'hagemi_smoke.schema.yaml') -Encoding utf8
+'@ | Set-Content -LiteralPath (Join-Path $fixtureShared 'hagemi_smoke.schema.yaml') -Encoding utf8
     @'
 ---
 name: hagemi_smoke
 version: "1"
 sort: original
 ...
+嗯	n	80
 你	ni	100
 尼	ni	90
-'@ | Set-Content -LiteralPath (Join-Path $fixture 'hagemi_smoke.dict.yaml') -Encoding utf8
+'@ | Set-Content -LiteralPath (Join-Path $fixtureShared 'hagemi_smoke.dict.yaml') -Encoding utf8
     @'
 patch:
   style/inline_preedit: true
@@ -170,12 +173,18 @@ patch:
     $server = $null
     try {
         $server = Start-Process -FilePath $serverPath -WorkingDirectory $output -PassThru
-        Start-Sleep -Seconds 6
-        if ($server.HasExited) { throw "Synthetic local server exited: $($server.ExitCode)" }
+        $readyFile = Join-Path $output 'hagemi_e2e_server.trace'
+        $ready = $false
+        for ($i = 0; $i -lt 60; $i++) {
+            if ($server.HasExited) { throw "Synthetic local server exited: $($server.ExitCode)" }
+            if ((Test-Path $readyFile) -and ((Get-Content -LiteralPath $readyFile -Raw) -match 'server Rime initialized')) { $ready = $true; break }
+            Start-Sleep -Milliseconds 250
+        }
+        if (!$ready) { throw 'Synthetic local server never reached Rime readiness' }
         $e2eResult = Run-Bounded $testHost @('--e2e-smoke') 45
         Require-Code $e2eResult 'Synthetic actual TSF/Rime/Worker/D2D data path'
     } finally {
-        foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace')) {
+        foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {
             $file = Join-Path $output $name
             if (Test-Path $file) { Get-Content -LiteralPath $file | Write-Host }
         }

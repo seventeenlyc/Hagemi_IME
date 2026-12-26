@@ -1,5 +1,80 @@
+diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
+index 4a104ab..28a515d 100644
+--- a/RimeWithWeasel/RimeWithWeasel.cpp
++++ b/RimeWithWeasel/RimeWithWeasel.cpp
+@@ -10,6 +10,7 @@
+ #include <array>
+ #include <vector>
+ #include <regex>
++#include <cstring>
+ #include <rime_api.h>
+ 
+ #define TRANSPARENT_COLOR 0x00000000
+@@ -17,6 +18,26 @@
+ using namespace weasel;
+ 
+ static RimeApi* rime_api;
++static bool HagemiFixtureMode() {
++  wchar_t hosted[32]{};
++  return GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",hosted,32)==1 && hosted[0]==L'1' &&
++      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13 &&
++      wcscmp(hosted,L"github-hosted")==0;
++}
++static void HagemiServerTrace(const char* stage) {
++  if (!HagemiFixtureMode()) return;
++  wchar_t exe[MAX_PATH]{};
++  if (!GetModuleFileNameW(nullptr,exe,MAX_PATH)) return;
++  const auto path=std::filesystem::path(exe).parent_path()/L"hagemi_e2e_server.trace";
++  HANDLE f=CreateFileW(path.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,
++      OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
++  if(f==INVALID_HANDLE_VALUE) return;
++  DWORD written=0;
++  WriteFile(f,stage,static_cast<DWORD>(std::strlen(stage)),&written,nullptr);
++  WriteFile(f,"\n",1,&written,nullptr);
++  CloseHandle(f);
++}
++
+ WeaselSessionId _GenerateNewWeaselSessionId(SessionStatusMap sm, DWORD pid) {
+   if (sm.empty())
+     return (WeaselSessionId)(pid + 1);
+@@ -146,6 +167,7 @@ void RimeWithWeaselHandler::Initialize() {
+     rime_api->config_close(&config);
+   }
+   m_last_schema_id.clear();
++  HagemiServerTrace("server Rime initialized");
+ }
+ 
+ void RimeWithWeaselHandler::Finalize() {
+@@ -173,6 +195,15 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
+       return 0;
+   }
+   RimeSessionId session_id = (RimeSessionId)rime_api->create_session();
++  if (HagemiFixtureMode()) {
++    if (!session_id) { HagemiServerTrace("server Rime session creation FAILED"); return 0; }
++    if (!rime_api->select_schema(session_id,"hagemi_smoke")) {
++      HagemiServerTrace("server synthetic schema selection FAILED");
++      rime_api->destroy_session(session_id); return 0;
++    }
++    rime_api->set_option(session_id,"ascii_mode",False);
++    HagemiServerTrace("server synthetic schema selected");
++  }
+   if (m_global_ascii_mode) {
+     for (const auto& pair : m_session_status_map) {
+       if (pair.first) {
+@@ -273,6 +304,11 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
+   RimeSessionId session_id = to_session_id(ipc_id);
+   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
+                                        expand_ibus_modifier(keyEvent.mask));
++  if (HagemiFixtureMode()) {
++    if (keyEvent.keycode==L'n' || keyEvent.keycode==L'i')
++      HagemiServerTrace(handled ? "server Rime accepted fixture key" : "server Rime refused fixture key");
++    else HagemiServerTrace("server Rime received other key event");
++  }
+   // vim_mode when keydown only
+   if (!handled && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
+     bool isVimBackInCommandMode =
 diff --git a/RimeWithWeasel/WeaselUtility.cpp b/RimeWithWeasel/WeaselUtility.cpp
-index 9a07343..a721d3b 100644
+index 9a07343..293b00c 100644
 --- a/RimeWithWeasel/WeaselUtility.cpp
 +++ b/RimeWithWeasel/WeaselUtility.cpp
 @@ -4,6 +4,15 @@
@@ -18,6 +93,17 @@ index 9a07343..a721d3b 100644
    WCHAR _path[MAX_PATH] = {0};
    const WCHAR KEY[] = L"Software\\Rime\\Weasel";
    HKEY hKey;
+@@ -27,6 +36,10 @@ fs::path WeaselUserDataPath() {
+ fs::path WeaselSharedDataPath() {
+   wchar_t _path[MAX_PATH] = {0};
+   GetModuleFileNameW(NULL, _path, _countof(_path));
++  wchar_t hosted[32]{};
++  if (GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",hosted,32)==1 && hosted[0]==L'1' &&
++      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13 && wcscmp(hosted,L"github-hosted")==0)
++    return fs::path(_path).parent_path()/L"hagemi-test-shared";
+   return fs::path(_path).remove_filename().append("data");
+ }
+ 
 diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.cpp
 index 882f44d..b159aa9 100644
 --- a/WeaselDeployer/WeaselDeployer.cpp
@@ -159,10 +245,10 @@ index 66136fb..255a1e2 100644
    return ret;
  }
 diff --git a/WeaselTSF/CandidateList.cpp b/WeaselTSF/CandidateList.cpp
-index 0f763c8..ca46d3d 100644
+index 0f763c8..faec270 100644
 --- a/WeaselTSF/CandidateList.cpp
 +++ b/WeaselTSF/CandidateList.cpp
-@@ -216,6 +216,15 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+@@ -216,6 +216,17 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
      Show(_pbShow);
    else
      Show(FALSE);
@@ -175,6 +261,8 @@ index 0f763c8..ca46d3d 100644
 +  _ui->ctx().hagemi_shelf.clear();
 +  _ui->ctx().hagemi_shelf_expires = 0;
 +  _ui->Refresh();
++  if (_ui->ctx().hagemi_shelf.empty() && !_ui->HagemiShelfPresented())
++    HagemiE2eTrace("TSF candidate shelf cleared");
  }
  
  void CCandidateList::UpdateStyle(const UIStyle& sty) {
@@ -203,23 +291,61 @@ index 5f4bfdb..e22c825 100644
    if (_IsComposing()) {
      _EndComposition(_pEditSessionContext, clear);
 diff --git a/WeaselTSF/EditSession.cpp b/WeaselTSF/EditSession.cpp
-index 4e31c70..bbdc159 100644
+index 4e31c70..a11d3ca 100644
 --- a/WeaselTSF/EditSession.cpp
 +++ b/WeaselTSF/EditSession.cpp
-@@ -12,6 +12,8 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
+@@ -12,6 +12,9 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
                                  &_cand->style());
  
    bool ok = m_client.GetResponseData(std::ref(parser));
++  HagemiE2eTrace(ok ? (_status.composing ? "TSF composing response" : "TSF non-composing response") : "TSF response unavailable");
 +  _hagemi_preview.update(_pEditSessionContext, _pThreadMgr, ec, *context,
 +                         ok && _status.composing, !commit.empty());
  
    _UpdateLanguageBar(_status);
  
 diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
-index 6a18c13..2a0369c 100644
+index 6a18c13..127c594 100644
 --- a/WeaselTSF/KeyEventSink.cpp
 +++ b/WeaselTSF/KeyEventSink.cpp
-@@ -63,6 +63,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+@@ -12,12 +12,14 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+   // when _IsKeyboardDisabled don't eat the key,
+   // when keyboard closable and keyboard closed, don't eat the key
+   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
++    HagemiE2eTrace("TSF keyboard disabled or closed");
+     *pfEaten = FALSE;
+     return;
+   }
+ 
+   // if server connection is Not OK, don't eat it.
+   if (!_EnsureServerConnected()) {
++    HagemiE2eTrace("TSF server connection unavailable");
+     *pfEaten = FALSE;
+     return;
+   }
+@@ -25,6 +27,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+   GetKeyboardState(_lpbKeyState);
+   if (!ConvertKeyEvent(static_cast<UINT>(wParam), lParam, _lpbKeyState, ke)) {
+     /* Unknown key event */
++    HagemiE2eTrace("TSF key translation failed");
+     *pfEaten = FALSE;
+   } else {
+     // cheet key code when vertical auto reverse happened, swap up and down
+@@ -34,8 +37,12 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+       else if (ke.keycode == ibus::Down)
+         ke.keycode = ibus::Up;
+     }
+-    if (!keyCountToSimulate)
++    if (!keyCountToSimulate) {
+       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
++      if (ke.keycode==L'n' || ke.keycode==L'i')
++        HagemiE2eTrace(*pfEaten ? "TSF server accepted synthetic alphabet key" : "TSF server refused synthetic alphabet key");
++      else HagemiE2eTrace("TSF translated non-fixture key");
++    }
+ 
+     if (ke.keycode == ibus::Caps_Lock) {
+       if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
+@@ -63,6 +70,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
  }
  
  STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
@@ -253,7 +379,7 @@ index cc49a0f..9927767 100644
  }
  
 diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
-index 51a9688..f577504 100644
+index 51a9688..61efcf4 100644
 --- a/WeaselTSF/WeaselTSF.cpp
 +++ b/WeaselTSF/WeaselTSF.cpp
 @@ -38,6 +38,7 @@ WeaselTSF::WeaselTSF() {
@@ -281,7 +407,18 @@ index 51a9688..f577504 100644
  
    if (!_InitThreadMgrEventSink())
      goto ExitError;
-@@ -171,6 +175,15 @@ ExitError:
+@@ -162,15 +166,25 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
+   if (!_InitThreadFocusSink())
+     goto ExitError;
+ 
+-  _EnsureServerConnected();
++  HagemiE2eTrace(_EnsureServerConnected() ? "TSF activated and connected" : "TSF activated without server connection");
+ 
+   return S_OK;
+ 
+ ExitError:
++  HagemiE2eTrace("TSF activation initialization failed");
+   Deactivate();
    return E_FAIL;
  }
  
