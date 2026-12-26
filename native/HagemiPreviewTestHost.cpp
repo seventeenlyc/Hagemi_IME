@@ -223,7 +223,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     if (!foreground) { keys->Release(); cleanup(); return 14; }
     // The former fabricated LPARAM TestKeyDown call returned S_OK/eaten=0
     // before reaching the real service. Now test the Windows message path with
-    // ONLY N/I in the explicitly authorized disposable hosted test desktop.
+    // ONLY N/I and later Space in the explicitly authorized disposable hosted test desktop.
     // No user machine, clipboard, real text, or global hook is involved.
     auto own_foreground=[&]() {
         DWORD pid=0;
@@ -238,7 +238,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
             while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
                 if(msg.message==WM_QUIT) return false;
                 if(msg.message==WM_KEYDOWN || msg.message==WM_KEYUP) {
-                    if(msg.hwnd!=chat || (msg.wParam!='N' && msg.wParam!='I' && msg.wParam!=VK_PROCESSKEY)) {
+                    if(msg.hwnd!=chat || (msg.wParam!='N' && msg.wParam!='I' && msg.wParam!=VK_SPACE && msg.wParam!=VK_PROCESSKEY)) {
                         trace("unexpected keyboard message in synthetic fixture"); return false;
                     }
                     // Normal TSF application message loop: dispatch the key
@@ -267,7 +267,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         return own_foreground();
     };
     const auto press=[&](WORD vk,DWORD hold) {
-        if(!own_foreground() || (vk!='N' && vk!='I')) return false;
+        if(!own_foreground() || (vk!='N' && vk!='I' && vk!=VK_SPACE)) return false;
         // Abort rather than modify any modifier or toggle state. Release the
         // exact synthetic key even if focus is lost after its down event.
         if ((GetAsyncKeyState(VK_SHIFT)&0x8000) || (GetAsyncKeyState(VK_CONTROL)&0x8000) ||
@@ -305,6 +305,64 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
            after.find("TSF candidate shelf cleared",prior)==std::string::npos ||
            after.find("TSF candidate shelf no longer visible",prior)==std::string::npos) result=18;
         if (!result) trace("synthetic password focus invalidated visible result PASS");
+    }
+    if (!result) {
+        // First preserve the earlier password cancellation test; then open a
+        // fresh chat composition and select the explicitly visible mock row.
+        if(!pump_and_probe(manager,client,chat,IS_CHAT,true) || !own_foreground()) result=19;
+        wchar_t before[32]{};
+        if(!result && GetWindowTextW(chat,before,32)!=0) result=19;
+        const auto prior=bridge_trace().size();
+        if(!result && (!press('N',70) || !press('I',150))) result=19;
+        if(!result && bridge_trace().find("TSF candidate shelf actually presented",prior)==std::string::npos)
+            result=19;
+        if(!result) {
+            struct OwnedPanel { HWND hwnd=nullptr; unsigned count=0; } found;
+            EnumThreadWindows(GetCurrentThreadId(),[](HWND hwnd,LPARAM opaque)->BOOL {
+                auto& out=*reinterpret_cast<OwnedPanel*>(opaque);
+                wchar_t cls[40]{}; DWORD pid=0;
+                if(::IsWindowVisible(hwnd) && GetClassNameW(hwnd,cls,40) &&
+                   wcscmp(cls,L"WeaselPanel")==0 && GetWindowThreadProcessId(hwnd,&pid) &&
+                   pid==GetCurrentProcessId()) { out.hwnd=hwnd; ++out.count; }
+                return TRUE;
+            },reinterpret_cast<LPARAM>(&found));
+            RECT rect{};
+            if(found.count!=1 || !GetClientRect(found.hwnd,&rect) || !own_foreground()) result=20;
+            if(!result) {
+                const UINT dpi=GetDpiForWindow(found.hwnd);
+                const auto scale=[dpi](int p){return (p*static_cast<int>(dpi)+48)/96;};
+                // The synthetic ni result has two fixed-size rows. Target
+                // the center of the FIRST visible shelf row, not the native list.
+                const int x=(rect.right-rect.left)/2;
+                const int y=rect.bottom-scale(6)-scale(28)-scale(4)-scale(28)/2;
+                if(dpi<96 || dpi>288 || x<0 || y<0 || x>=rect.right || y>=rect.bottom)
+                    result=20;
+                else {
+                    const LPARAM point=MAKELPARAM(x,y);
+                    // Only the fixture's own in-process HWND; no global cursor
+                    // movement or other application is ever targeted.
+                    SendMessageW(found.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,point);
+                    if(!IsWindow(found.hwnd) || !own_foreground()) result=20;
+                    else SendMessageW(found.hwnd,WM_LBUTTONUP,0,point);
+                    if(!result && !pump(50,chat)) result=21;
+                    wchar_t after[32]{};
+                    const auto evidence=bridge_trace();
+                    const auto commit=evidence.find("TSF explicit AI row committed in one write lock",prior);
+                    if(!result && (commit==std::string::npos ||
+                         GetWindowTextW(chat,after,32)!=3 || wcscmp(after,L"\u4f60\u597d\u5440")!=0))
+                        result=21;
+                    if(!result) trace("explicit native AI row actual text commit PASS");
+                    // Test a subsequent native composition with Space. The
+                    // prior explicit AI commit must not leave Rime preedit or
+                    // native numbered candidate selection in a stale state.
+                    if(!result && (!press('N',70) || !press('I',80) || !press(VK_SPACE,50))) result=22;
+                    wchar_t nativeAfter[32]{};
+                    if(!result && (GetWindowTextW(chat,nativeAfter,32)!=4 ||
+                        wcscmp(nativeAfter,L"\u4f60\u597d\u5440\u4f60")!=0)) result=22;
+                    if(!result) trace("native Space selection after explicit AI row PASS");
+                }
+            }
+        }
     }
     keys->Release();
     cleanup();

@@ -183,3 +183,33 @@ bool HagemiNativePreview::poll(ITfContext* context, ITfThreadMgr* manager,
         return true;
     } catch (...) { cancel(); return false; }
 }
+
+
+bool HagemiNativePreview::take_selection(ITfContext* context,ITfThreadMgr* manager,TfEditCookie cookie,
+    const weasel::Context& displayed,std::size_t index,const std::string& expected,
+    std::uint64_t expiry,std::wstring& text) noexcept {
+    text.clear();
+    try {
+        // Explicit mock shelf action only; never convert a native candidate or
+        // accept an expired, differently displayed or unauthorized row.
+        if (!worker_ || !test_host_enabled() ||
+            !hagemi::native::current_chat_context(context,manager,cookie) ||
+            displayed.cinfo.candies.empty() || expiry!=expires_ ||
+            expiry!=displayed.hagemi_shelf_expires || GetTickCount64()>=expiry ||
+            displayed.preedit.str.size()!=preedit_.size() ||
+            !std::equal(displayed.preedit.str.begin(),displayed.preedit.str.end(),preedit_.begin()) ||
+            displayed.hagemi_shelf!=preview_ || index>=preview_.size() ||
+            preview_[index]!=expected || !hagemi::shelf::safe_candidate(expected)) return false;
+        int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,expected.data(),
+                                  static_cast<int>(expected.size()),nullptr,0);
+        if(n<=0 || n>256) return false;
+        std::wstring converted(n,L' ');
+        if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,expected.data(),
+              static_cast<int>(expected.size()),converted.data(),n)!=n) return false;
+        // Consume before any document mutation. No retry/replay even if a
+        // later native operation fails.
+        cancel();
+        text=std::move(converted);
+        return true;
+    } catch (...) { cancel(); return false; }
+}

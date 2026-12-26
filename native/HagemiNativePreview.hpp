@@ -22,6 +22,10 @@ public:
     bool pending() const noexcept;
     bool poll(ITfContext* context, ITfThreadMgr* manager, TfEditCookie cookie,
               weasel::Context& response) noexcept;
+    bool take_selection(ITfContext* context,ITfThreadMgr* manager,TfEditCookie cookie,
+                        const weasel::Context& displayed,std::size_t index,
+                        const std::string& expected,std::uint64_t expiry,
+                        std::wstring& text) noexcept;
 private:
     std::unique_ptr<hagemi::ipc::WindowsWorkerClient> worker_;
     std::string preedit_;
