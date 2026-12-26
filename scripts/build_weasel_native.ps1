@@ -43,6 +43,7 @@ try {
     Run-Native 'cmd.exe' @('/c','build.bat','weasel')
     Copy-Item (Join-Path $NativeComponents 'Release\hagemi_worker.exe') output\
     Copy-Item (Join-Path $NativeComponents 'Release\HagemiPreviewTestHost.exe') output\
+    Copy-Item (Join-Path $NativeComponents 'Release\HagemiTsfRegistrationSmoke.exe') output\
     foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe','output\hagemi_worker.exe','output\HagemiPreviewTestHost.exe')) {
         if (!(Test-Path $file -PathType Leaf)) { throw "Expected native artifact missing: $file" }
         $info = Get-Item $file

@@ -1,0 +1,100 @@
+# Disposable GitHub-hosted Windows runner only. Never run on a developer PC.
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'seventeenlyc/Hagemi_IME') {
+    throw 'Refusing TSF registration outside the designated hosted Windows CI.'
+}
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ($root -ne (Resolve-Path $env:GITHUB_WORKSPACE).Path) { throw 'Incorrect CI workspace' }
+$output = Join-Path $root 'vendor\weasel\output'
+$clsid = '{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}'
+$checks = @(
+    @{ Hive = 'ClassesRoot'; Key = "CLSID\$clsid" },
+    @{ Hive = 'CurrentUser'; Key = "Software\Microsoft\CTF\TIP\$clsid" },
+    @{ Hive = 'LocalMachine'; Key = "Software\Microsoft\CTF\TIP\$clsid" }
+)
+function Assert-CleanRegistration {
+    foreach ($view in @('Registry64','Registry32')) {
+        foreach ($key in $checks) {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+                [Microsoft.Win32.RegistryHive]($key.Hive), [Microsoft.Win32.RegistryView]($view))
+            try {
+                $existing = $base.OpenSubKey($key.Key)
+                if ($null -ne $existing) {
+                    $existing.Dispose()
+                    throw "Existing TSF registration in ${view}: $($key.Key); refusing to overwrite"
+                }
+            } finally { $base.Dispose() }
+        }
+    }
+}
+function Run-Bounded {
+    param([string]$File, [string[]]$Arguments = @(), [int]$Timeout = 45)
+    if (!(Test-Path -LiteralPath $File -PathType Leaf)) { throw "Missing $File" }
+    $argLine = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $p = Start-Process -FilePath $File -ArgumentList $argLine -WorkingDirectory $output -PassThru
+    try {
+        if (!$p.WaitForExit($Timeout * 1000)) {
+            $p.Kill()
+            $p.WaitForExit()
+            throw "$([IO.Path]::GetFileName($File)) timed out"
+        }
+        return [int]$p.ExitCode
+    } finally { $p.Dispose() }
+}
+function Require-Code {
+    param([int]$Code, [string]$Label)
+    if ($Code -ne 0) { throw "$Label failed with exit code $Code" }
+    Write-Host "$Label PASS"
+}
+Assert-CleanRegistration
+$reg64 = Join-Path $env:WINDIR 'System32\regsvr32.exe'
+$reg32 = Join-Path $env:WINDIR 'SysWOW64\regsvr32.exe'
+$dll64 = Join-Path $output 'weaselx64.dll'
+$dll32 = Join-Path $output 'weasel.dll'
+$smoke = Join-Path $output 'HagemiTsfRegistrationSmoke.exe'
+$testHost = Join-Path $output 'HagemiPreviewTestHost.exe'
+$attempt64 = $false
+$attempt32 = $false
+# This phase only tests registration and the scope predicate, does not enable
+# the preview Worker or launch WeaselServer/WinSparkle/network providers.
+$env:TEXTSERVICE_PROFILE = 'hans'
+$env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+try {
+    $attempt64 = $true
+    Require-Code (Run-Bounded $reg64 @('/s', $dll64)) 'x64 regsvr32 registration'
+    $attempt32 = $true
+    Require-Code (Run-Bounded $reg32 @('/s', $dll32)) 'x86 regsvr32 registration'
+    & $smoke
+    Require-Code $LASTEXITCODE 'Native registered class and profile (x64 COM)'
+    # The test host uses two empty owned edit controls and the same compiled
+    # predicate as the bridge; it does not inject or read any real input.
+    if (![Environment]::UserInteractive) {
+        throw 'Scope test unavailable: hosted Windows session is not interactive; registration alone is not runtime acceptance.'
+    }
+    $scopeResult = Run-Bounded $testHost @('--scope-smoke')
+    switch ($scopeResult) {
+        0 { Write-Host 'Synthetic real TSF scope probe PASS: chat allows; password and default refuse.' }
+        1 { throw 'Synthetic host InputScope/window setup failed.' }
+        2 { throw 'Synthetic host TSF ThreadMgr activation failed.' }
+        3 { throw 'Synthetic host did not establish positive chat context; scope acceptance not proven.' }
+        4 { throw 'Synthetic host did not establish password rejection.' }
+        5 { throw 'Synthetic host did not establish default/unknown rejection.' }
+        default { throw "Synthetic scope probe failed with $scopeResult." }
+    }
+} finally {
+    # Always attempt both reversals if registration was attempted, even on a
+    # test failure. Never remove unrelated registry paths.
+    $cleanupFailed = $false
+    if ($attempt32) {
+        try { Require-Code (Run-Bounded $reg32 @('/u','/s',$dll32)) 'x86 unregister' }
+        catch { Write-Warning $_; $cleanupFailed = $true }
+    }
+    if ($attempt64) {
+        try { Require-Code (Run-Bounded $reg64 @('/u','/s',$dll64)) 'x64 unregister' }
+        catch { Write-Warning $_; $cleanupFailed = $true }
+    }
+    & $smoke --absent
+    if ($LASTEXITCODE -ne 0) { $cleanupFailed = $true }
+    if ($cleanupFailed) { throw 'TSF cleanup validation failed; runner remains disposable.' }
+}

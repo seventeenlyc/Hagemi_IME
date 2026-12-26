@@ -93,3 +93,6 @@ jobs:
       - name: Build pinned upstream native preview bridge (no installation)
         shell: pwsh
         run: ./scripts/build_weasel_native.ps1
+      - name: Isolated native registration and TSF scope test
+        shell: pwsh
+        run: ./scripts/test_weasel_isolated.ps1

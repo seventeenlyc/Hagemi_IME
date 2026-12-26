@@ -16,6 +16,6 @@ patch = root / "patches" / "weasel-native-preview.patch"
 subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(patch)], check=True)
 subprocess.run(["git", "-C", str(vendor), "apply", str(patch)], check=True)
 shutil.copytree(root / "src", vendor / "hagemi" / "src")
-for name in ("HagemiNativePreview.hpp", "HagemiNativePreview.cpp"):
+for name in ("HagemiNativePreview.hpp", "HagemiNativePreview.cpp", "HagemiTsfScopeGuard.hpp"):
     shutil.copyfile(root / "native" / name, vendor / "WeaselTSF" / name)
 print("Native experimental bridge sources prepared; no registration performed.")

@@ -4,9 +4,12 @@
 #include <windows.h>
 #include <inputscope.h>
 #include <objbase.h>
+#include <cwchar>
+#include "HagemiTsfScopeGuard.hpp"
 
 namespace {
 HWND chat{}, password{};
+bool smoke_mode = false;
 // The Windows SDK does not ship msctf.lib on every runner. Resolve the
 // documented API from the system DLL, never from the application search path.
 using SetInputScopeFn = HRESULT (WINAPI*)(HWND, InputScope);
@@ -29,7 +32,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                   12, 108, 450, 26, hwnd, nullptr, nullptr, nullptr);
         if (!chat || !password) return -1;
         if (FAILED(set_input_scope(chat, IS_CHAT)) || FAILED(set_input_scope(password, IS_PASSWORD))) {
-            MessageBoxW(hwnd, L"InputScope setup failed; preview must stay disabled.",
+            if (!smoke_mode) MessageBoxW(hwnd, L"InputScope setup failed; preview must stay disabled.",
                         L"Hagemi test only", MB_ICONWARNING);
             clear_scopes();
             return -1;
@@ -49,9 +52,74 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
+
+// A real sync read-lock probe on the focused Windows TSF context. No typing,
+// no clipboard, no global key injection. A missing context is NOT a pass.
+class ScopeProbe final : public ITfEditSession {
+public:
+    ScopeProbe(ITfContext* context, ITfThreadMgr* manager)
+        : context_(context), manager_(manager) { context_->AddRef(); manager_->AddRef(); }
+    ~ScopeProbe() { context_->Release(); manager_->Release(); }
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (!IsEqualIID(iid, IID_IUnknown) && !IsEqualIID(iid, __uuidof(ITfEditSession))) return E_NOINTERFACE;
+        *out = static_cast<ITfEditSession*>(this);
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override { const ULONG n = --refs_; if (!n) delete this; return n; }
+    STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
+        allowed = hagemi::native::current_chat_context(context_, manager_, cookie);
+        ran = true;
+        return S_OK;
+    }
+    bool ran = false, allowed = false;
+private:
+    ULONG refs_ = 1;
+    ITfContext* context_;
+    ITfThreadMgr* manager_;
+};
+
+bool pump_and_probe(ITfThreadMgr* manager, TfClientId client, HWND target,
+                    InputScope scope, bool expected) {
+    SetFocus(target);
+    if (GetFocus() != target || FAILED(set_input_scope(target, scope))) return false;
+    for (unsigned attempt = 0; attempt < 20; ++attempt) {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) return false;
+            TranslateMessage(&message); DispatchMessageW(&message);
+        }
+        if (GetFocus() != target) return false;
+        ITfDocumentMgr* document = nullptr;
+        ITfContext* context = nullptr;
+        if (manager->GetFocus(&document) == S_OK && document) {
+            if (document->GetTop(&context) == S_OK && context) {
+                auto* probe = new ScopeProbe(context, manager);
+                HRESULT session = E_FAIL;
+                const HRESULT hr = context->RequestEditSession(client, probe,
+                    TF_ES_SYNC | TF_ES_READ, &session);
+                const bool ran = hr == S_OK && session == S_OK && probe->ran;
+                const bool allowed = probe->allowed;
+                probe->Release();
+                context->Release();
+                document->Release();
+                if (ran && allowed == expected) return true;
+            } else {
+                if (context) context->Release();
+                document->Release();
+            }
+        } else if (document) document->Release();
+        Sleep(50);
+    }
+    return false;
+}
 }
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, INT show) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd, INT show) {
+    smoke_mode = cmd && std::wcscmp(cmd, L"--scope-smoke") == 0;
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(init)) return 1;
     struct Module {
@@ -62,30 +130,58 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, INT show) {
         set_input_scope = reinterpret_cast<SetInputScopeFn>(
             GetProcAddress(msctf.handle, "SetInputScope"));
     if (!set_input_scope) {
-        MessageBoxW(nullptr, L"System SetInputScope unavailable; test cannot proceed.",
+        if (!smoke_mode) MessageBoxW(nullptr, L"System SetInputScope unavailable; test cannot proceed.",
                     L"Hagemi test only", MB_ICONERROR);
         CoUninitialize();
         return 1;
     }
+    ITfThreadMgr* manager = nullptr;
+    TfClientId client = TF_CLIENTID_NULL;
+    if (smoke_mode) {
+        if (FAILED(CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
+                __uuidof(ITfThreadMgr), reinterpret_cast<void**>(&manager))) || !manager) {
+            CoUninitialize(); return 2;
+        }
+        if (FAILED(manager->Activate(&client))) { manager->Release(); CoUninitialize(); return 2; }
+    }
+    auto clean = [&]() {
+        if (manager) { manager->Deactivate(); manager->Release(); }
+        CoUninitialize();
+    };
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = L"HagemiSyntheticPreviewTestHost";
-    if (!RegisterClassW(&wc)) { if (SUCCEEDED(init)) CoUninitialize(); return 1; }
+    if (!RegisterClassW(&wc)) { clean(); return 1; }
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"Hagemi synthetic TSF preview test",
                               WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 500, 210,
                               nullptr, nullptr, instance, nullptr);
-    if (!hwnd) { if (SUCCEEDED(init)) CoUninitialize(); return 1; }
+    if (!hwnd) { clean(); return 1; }
     ShowWindow(hwnd, show);
     SetFocus(chat);
+    if (smoke_mode) {
+        // Focus only our own synthetic controls; do not send any keystrokes.
+        SetForegroundWindow(hwnd);
+        const bool positive = pump_and_probe(manager, client, chat, IS_CHAT, true);
+        const bool denied_password = positive && pump_and_probe(manager, client, password, IS_PASSWORD, false);
+        const bool denied_unknown = denied_password && pump_and_probe(manager, client, chat, IS_DEFAULT, false);
+        clear_scopes();
+        DestroyWindow(hwnd);
+        clean();
+        if (!positive) return 3;
+        if (!denied_password) return 4;
+        if (!denied_unknown) return 5;
+        return 0;
+    }
     MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    BOOL next = 0;
+    while ((next = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB)
             SetFocus(GetFocus() == chat ? password : chat);
         else { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
-    if (SUCCEEDED(init)) CoUninitialize();
-    return 0;
+    clean();
+    return next < 0 ? 1 : 0;
 }
