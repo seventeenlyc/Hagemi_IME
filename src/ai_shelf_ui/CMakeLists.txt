@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.16)
+project(HagemiAiShelfUI VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+enable_testing()
+
+add_executable(test_ai_shelf_layout tests/test_ai_shelf_layout.cpp)
+target_include_directories(test_ai_shelf_layout PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(MSVC)
+  target_compile_options(test_ai_shelf_layout PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(test_ai_shelf_layout PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_test(NAME ai_shelf_layout COMMAND test_ai_shelf_layout)
+
+if(WIN32)
+  add_executable(ai_shelf_win32_preview WIN32 ai_shelf_win32_preview.cpp)
+  target_link_libraries(ai_shelf_win32_preview PRIVATE user32 gdi32)
+  add_executable(test_ai_shelf_gdi tests/test_ai_shelf_gdi.cpp)
+  target_include_directories(test_ai_shelf_gdi PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(test_ai_shelf_gdi PRIVATE user32 gdi32)
+  add_test(NAME ai_shelf_gdi COMMAND test_ai_shelf_gdi)
+  option(HAGEMI_TEST_SYNTHETIC_PREVIEW "Run a timed synthetic no-focus window on isolated CI" OFF)
+  if(HAGEMI_TEST_SYNTHETIC_PREVIEW)
+    add_test(NAME ai_shelf_preview_timer COMMAND ai_shelf_win32_preview --auto-exit-ms=350)
+    set_tests_properties(ai_shelf_preview_timer PROPERTIES TIMEOUT 10)
+  endif()
+  target_include_directories(ai_shelf_win32_preview PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  if(MSVC)
+    target_compile_options(ai_shelf_win32_preview PRIVATE /W4 /utf-8)
+    target_compile_options(test_ai_shelf_gdi PRIVATE /W4 /utf-8)
+  endif()
+endif()

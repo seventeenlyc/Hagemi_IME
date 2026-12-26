@@ -1,0 +1,2 @@
+# Unified diffs include upstream CRLF context; preserve bytes exactly.
+patches/*.patch -text

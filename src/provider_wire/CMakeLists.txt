@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.16)
+project(HagemiProviderWire VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+enable_testing()
+
+# Always-buildable pure core validation & safe_candidate test (zero external deps).
+add_executable(test_provider_wire_core tests/test_provider_wire_core.cpp)
+target_include_directories(test_provider_wire_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+  target_compile_options(test_provider_wire_core PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(test_provider_wire_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME provider_wire_core COMMAND test_provider_wire_core)
+
+# Full JSON wire adapter test requires pinned offline nlohmann/json v3.12.0 (MIT License).
+# NO implicit network download / FetchContent allowed.
+option(HAGEMI_ENABLE_PROVIDER_WIRE_JSON_TESTS "Build full wire adapter tests with pinned nlohmann_json 3.12.0" ON)
+if(HAGEMI_ENABLE_PROVIDER_WIRE_JSON_TESTS)
+  set(HAGEMI_PROVIDER_JSON_INCLUDE "" CACHE PATH "Explicit verified nlohmann/json v3.12.0 include directory")
+  if(NOT EXISTS "${HAGEMI_PROVIDER_JSON_INCLUDE}/nlohmann/json.hpp")
+    message(FATAL_ERROR "Supply a pinned header via -DHAGEMI_PROVIDER_JSON_INCLUDE=<directory>. No implicit downloads.")
+  endif()
+  file(SHA256 "${HAGEMI_PROVIDER_JSON_INCLUDE}/nlohmann/json.hpp" HAGEMI_JSON_SHA256)
+  if(NOT HAGEMI_JSON_SHA256 STREQUAL "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63")
+    message(FATAL_ERROR "Pinned nlohmann/json SHA-256 mismatch")
+  endif()
+  add_executable(test_provider_wire tests/test_provider_wire.cpp)
+  target_include_directories(test_provider_wire PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(test_provider_wire SYSTEM PRIVATE "${HAGEMI_PROVIDER_JSON_INCLUDE}")
+  if(MSVC)
+    target_compile_options(test_provider_wire PRIVATE /W4 /utf-8)
+  else()
+    target_compile_options(test_provider_wire PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+  add_test(NAME provider_wire_json COMMAND test_provider_wire)
+endif()

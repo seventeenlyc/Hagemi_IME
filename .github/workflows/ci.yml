@@ -1,0 +1,208 @@
+name: Foundation CI
+on:
+  push:
+    branches: ["ai/**"]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  prototype:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Configure offline prototype
+        run: cmake -S . -B build -DHAGEMI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build --config Debug --parallel 2
+      - name: Unit and local worker-process tests
+        run: ctest --test-dir build -C Debug --output-on-failure
+      - name: Configure independent settings UI (Release, offline)
+        run: cmake -S settings_ui -B build-settings -DCMAKE_BUILD_TYPE=Release
+      - name: Build settings UI and model
+        run: cmake --build build-settings --config Release --parallel 2
+      - name: Settings config regression (Release)
+        run: ctest --test-dir build-settings -C Release --output-on-failure
+      - name: Configure standalone shelf regression (Release)
+        run: cmake -S . -B build-shelf-release -DHAGEMI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Build shelf regression (Release)
+        run: cmake --build build-shelf-release --config Release --target test_ai_shelf
+      - name: AI shelf regression (Release)
+        run: ctest --test-dir build-shelf-release -C Release -R "^ai_shelf$" --output-on-failure
+      - name: Configure independent shelf UI (Release)
+        run: cmake -S src/ai_shelf_ui -B build-shelf-ui -DCMAKE_BUILD_TYPE=Release -DHAGEMI_TEST_SYNTHETIC_PREVIEW=ON
+      - name: Build shelf UI and rendering tests
+        run: cmake --build build-shelf-ui --config Release --parallel 2
+      - name: Shelf layout and Windows offscreen GDI regression
+        run: ctest --test-dir build-shelf-ui -C Release --output-on-failure
+      - name: Obtain explicitly pinned provider JSON build dependency
+        run: python scripts/fetch_provider_json.py --output-dir build/provider-json
+      - name: Configure standalone provider wire tests (no model calls)
+        run: cmake -S src/provider_wire -B build-provider-wire -DCMAKE_BUILD_TYPE=Debug -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Provider wire Debug build and tests
+        run: |
+          cmake --build build-provider-wire --config Debug --parallel 2
+          ctest --test-dir build-provider-wire -C Debug --output-on-failure --no-tests=error
+      - name: Configure provider wire Release build
+        run: cmake -S src/provider_wire -B build-provider-wire-release -DCMAKE_BUILD_TYPE=Release -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Provider wire Release build and tests
+        run: |
+          cmake --build build-provider-wire-release --config Release --parallel 2
+          ctest --test-dir build-provider-wire-release -C Release --output-on-failure --no-tests=error
+      - name: Configure independent configuration-store Debug tests
+        run: cmake -S src/config_store -B build-config-store -DCMAKE_BUILD_TYPE=Debug
+      - name: Config store Debug build
+        run: cmake --build build-config-store --config Debug --parallel 2
+      - name: Config store Debug memory and gate tests
+        run: ctest --test-dir build-config-store -C Debug --output-on-failure --no-tests=error
+      - name: Configure independent configuration-store Release tests
+        run: cmake -S src/config_store -B build-config-store-release -DCMAKE_BUILD_TYPE=Release
+      - name: Config store Release build
+        run: cmake --build build-config-store-release --config Release --parallel 2
+      - name: Config store Release memory and gate tests
+        run: ctest --test-dir build-config-store-release -C Release --output-on-failure --no-tests=error
+      - name: Hosted disposable Windows synthetic configuration vault test
+        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted' && runner.os == 'Windows'
+        env:
+          HAGEMI_ALLOW_ISOLATED_WIN_CRED_TEST: "1"
+        run: ctest --test-dir build-config-store-release -C Release -V --no-tests=error
+      - name: Configure Agent consent model Debug tests
+        run: cmake -S src/agent_consent -B build-agent-consent -DCMAKE_BUILD_TYPE=Debug
+      - name: Agent consent Debug build and tests
+        run: |
+          cmake --build build-agent-consent --config Debug --parallel 2
+          ctest --test-dir build-agent-consent -C Debug --output-on-failure --no-tests=error
+      - name: Configure Agent consent model Release tests
+        run: cmake -S src/agent_consent -B build-agent-consent-release -DCMAKE_BUILD_TYPE=Release
+      - name: Agent consent Release build and tests
+        run: |
+          cmake --build build-agent-consent-release --config Release --parallel 2
+          ctest --test-dir build-agent-consent-release -C Release --output-on-failure --no-tests=error
+      - name: Configure Voice session model Debug tests
+        run: cmake -S src/voice_session -B build-voice-session -DCMAKE_BUILD_TYPE=Debug
+      - name: Voice session Debug build and tests
+        run: |
+          cmake --build build-voice-session --config Debug --parallel 2
+          ctest --test-dir build-voice-session -C Debug --output-on-failure --no-tests=error
+      - name: Configure Voice session model Release tests
+        run: cmake -S src/voice_session -B build-voice-session-release -DCMAKE_BUILD_TYPE=Release
+      - name: Voice session Release build and tests
+        run: |
+          cmake --build build-voice-session-release --config Release --parallel 2
+          ctest --test-dir build-voice-session-release -C Release --output-on-failure --no-tests=error
+      - name: Configure Provider HTTP transport Debug tests (no network)
+        run: cmake -S src/provider_http -B build-provider-http -DCMAKE_BUILD_TYPE=Debug
+      - name: Provider HTTP Debug build and tests
+        run: |
+          cmake --build build-provider-http --config Debug --parallel 2
+          ctest --test-dir build-provider-http -C Debug --output-on-failure --no-tests=error
+      - name: Configure Provider HTTP transport Release tests (no network)
+        run: cmake -S src/provider_http -B build-provider-http-release -DCMAKE_BUILD_TYPE=Release
+      - name: Provider HTTP Release build and tests
+        run: |
+          cmake --build build-provider-http-release --config Release --parallel 2
+          ctest --test-dir build-provider-http-release -C Release --output-on-failure --no-tests=error
+      - name: Configure Provider runtime Debug tests (real wire, fake transport)
+        run: cmake -S src/provider_runtime -B build-provider-runtime -DCMAKE_BUILD_TYPE=Debug -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Provider runtime Debug build and tests
+        run: |
+          cmake --build build-provider-runtime --config Debug --parallel 2
+          ctest --test-dir build-provider-runtime -C Debug --output-on-failure --no-tests=error
+      - name: Configure Provider runtime Release tests (real wire, fake transport)
+        run: cmake -S src/provider_runtime -B build-provider-runtime-release -DCMAKE_BUILD_TYPE=Release -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Provider runtime Release build and tests
+        run: |
+          cmake --build build-provider-runtime-release --config Release --parallel 2
+          ctest --test-dir build-provider-runtime-release -C Release --output-on-failure --no-tests=error
+      - name: Configure actual offline provider runtime Worker fixture
+        run: cmake -S . -B build-provider-fixture-worker -DHAGEMI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Build and test actual offline provider fixture Worker
+        run: |
+          cmake --build build-provider-fixture-worker --config Release --parallel 2 --target hagemi_provider_fixture_worker
+          ctest --test-dir build-provider-fixture-worker -C Release -R "^provider_fixture_worker$" --output-on-failure --no-tests=error
+  upstream-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify upstream source identity
+        run: python3 scripts/fetch_weasel.py
+      - name: Validate theme YAML
+        run: |
+          python3 -m pip install PyYAML==6.0.2
+          python3 tests/test_theme_config.py
+  native-baseline:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build pinned upstream native preview bridge (no installation)
+        id: native_build
+        shell: pwsh
+        env:
+          HAGEMI_NATIVE_PROVIDER_FIXTURE: "1"
+        run: ./scripts/build_weasel_native.ps1
+      - name: Synthetic native D2D same-window shelf smoke
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 2
+        env:
+          HAGEMI_SYNTHETIC_PANEL_TEST: "1"
+        run: |
+          & ./vendor/weasel/output/WeaselDeployer.exe --hagemi-panel-smoke
+          if ($LASTEXITCODE -ne 0) { throw "Native panel smoke failed: $LASTEXITCODE" }
+      - name: Isolated native registration and TSF scope test
+        if: ${{ !cancelled() && steps.native_build.conclusion == 'success' }}
+        shell: pwsh
+        run: ./scripts/test_weasel_isolated.ps1

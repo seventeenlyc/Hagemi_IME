@@ -1,0 +1,234 @@
+# Disposable GitHub-hosted Windows runner only. Never run on a developer PC.
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'seventeenlyc/Hagemi_IME') {
+    throw 'Refusing TSF registration outside the designated hosted Windows CI.'
+}
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ($root -ne (Resolve-Path $env:GITHUB_WORKSPACE).Path) { throw 'Incorrect CI workspace' }
+$output = Join-Path $root 'vendor\weasel\output'
+# Verify the exact executable the TSF DLL will launch, before registration.
+& python (Join-Path $root 'tests/test_provider_fixture_worker.py') (Join-Path $output 'hagemi_worker.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Expected real-wire offline fixture Worker was not verified' }
+$clsid = '{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}'
+$checks = @(
+    @{ Hive = 'ClassesRoot'; Key = "CLSID\$clsid" },
+    @{ Hive = 'CurrentUser'; Key = "Software\Microsoft\CTF\TIP\$clsid" },
+    @{ Hive = 'LocalMachine'; Key = "Software\Microsoft\CTF\TIP\$clsid" }
+)
+function Assert-CleanRegistration {
+    foreach ($view in @('Registry64','Registry32')) {
+        foreach ($key in $checks) {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+                [Microsoft.Win32.RegistryHive]($key.Hive), [Microsoft.Win32.RegistryView]($view))
+            try {
+                $existing = $base.OpenSubKey($key.Key)
+                if ($null -ne $existing) {
+                    $existing.Dispose()
+                    throw "Existing TSF registration in ${view}: $($key.Key); refusing to overwrite"
+                }
+            } finally { $base.Dispose() }
+        }
+    }
+}
+function Run-Bounded {
+    param([string]$File, [string[]]$Arguments = @(), [int]$Timeout = 45)
+    if (!(Test-Path -LiteralPath $File -PathType Leaf)) { throw "Missing $File" }
+    $argLine = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $p = Start-Process -FilePath $File -ArgumentList $argLine -WorkingDirectory $output -PassThru
+    try {
+        if (!$p.WaitForExit($Timeout * 1000)) {
+            $p.Kill()
+            $p.WaitForExit()
+            throw "$([IO.Path]::GetFileName($File)) timed out"
+        }
+        return [int]$p.ExitCode
+    } finally { $p.Dispose() }
+}
+function Require-Code {
+    param([int]$Code, [string]$Label)
+    if ($Code -ne 0) { throw "$Label failed with exit code $Code" }
+    Write-Host "$Label PASS"
+}
+Assert-CleanRegistration
+$reg64 = Join-Path $env:WINDIR 'System32\regsvr32.exe'
+$reg32 = Join-Path $env:WINDIR 'SysWOW64\regsvr32.exe'
+$dll64 = Join-Path $output 'weaselx64.dll'
+$dll32 = Join-Path $output 'weasel.dll'
+$smoke = Join-Path $output 'HagemiTsfRegistrationSmoke.exe'
+$testHost = Join-Path $output 'HagemiPreviewTestHost.exe'
+$attempt64 = $false
+$attempt32 = $false
+# This phase only tests registration and the scope predicate, does not enable
+# the preview Worker or launch WeaselServer/WinSparkle/network providers.
+$env:TEXTSERVICE_PROFILE = 'hans'
+$env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+try {
+    $attempt64 = $true
+    Require-Code (Run-Bounded $reg64 @('/s', $dll64)) 'x64 regsvr32 registration'
+    $attempt32 = $true
+    Require-Code (Run-Bounded $reg32 @('/s', $dll32)) 'x86 regsvr32 registration'
+    # Profile catalog convergence may lag the registration process. Read back
+    # from fresh processes with a bounded retry; never accept mere regsvr32 exit.
+    $profileCode = -1
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        & $smoke
+        $profileCode = $LASTEXITCODE
+        if ($profileCode -eq 0) { break }
+        if ($profileCode -ne 3) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($profileCode -eq 0) {
+        Write-Host 'Native registered class and profile (x64 COM) PASS'
+    } else {
+        Write-Warning "Native class/profile probe failed with $profileCode; running independent scope probe for diagnosis."
+    }
+    # The test host uses two empty owned edit controls and the same compiled
+    # predicate as the bridge; it does not inject or read any real input.
+    if (![Environment]::UserInteractive) {
+        throw 'Scope test unavailable: hosted Windows session is not interactive; registration alone is not runtime acceptance.'
+    }
+    $tracePath = Join-Path $output 'hagemi_scope_smoke.trace'
+    if (Test-Path $tracePath) { throw 'Unexpected pre-existing test trace' }
+    try {
+        $scopeResult = Run-Bounded $testHost @('--scope-smoke')
+    } finally {
+        if (Test-Path $tracePath) { Get-Content -LiteralPath $tracePath | Write-Host }
+    }
+    switch ($scopeResult) {
+        0 { Write-Host 'Synthetic real TSF scope probe PASS: chat allows; password Edit pre-context gate, password InputScope read-lock and default refuse.' }
+        1 { throw 'Synthetic host InputScope/window setup failed.' }
+        2 { throw 'Synthetic host TSF ThreadMgr activation failed.' }
+        3 { throw 'Synthetic host did not establish positive chat context; scope acceptance not proven.' }
+        4 { throw 'Synthetic host did not establish password Edit style rejection.' }
+        5 { throw 'Synthetic host did not establish default/unknown rejection.' }
+        6 { throw 'Synthetic host did not establish password InputScope read-lock rejection.' }
+        default { throw "Synthetic scope probe failed with $scopeResult." }
+    }
+    Require-Code $profileCode 'Native registered class and profile (x64 COM)'
+    # Separate end-to-end stage. Only generated pinyin and local dictionary
+    # entries are used; the server uses a dedicated disposable user directory.
+    $fixture = Join-Path $output 'hagemi-test-user'
+    $fixtureShared = Join-Path $output 'hagemi-test-shared'
+    $serverPath = Join-Path $output 'WeaselServer.exe'
+    if ((Test-Path $fixture) -or (Test-Path $fixtureShared) -or (Get-Process WeaselServer -ErrorAction SilentlyContinue)) {
+        throw 'Existing E2E fixture or server; refusing to alter it.'
+    }
+    foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {
+        if (Test-Path (Join-Path $output $name)) { throw 'Existing E2E trace' }
+    }
+    New-Item -ItemType Directory -Path $fixture,$fixtureShared | Out-Null
+    Copy-Item -LiteralPath (Join-Path $output 'data\weasel.yaml') -Destination (Join-Path $fixtureShared 'weasel.yaml')
+    @'
+config_version: '1'
+schema_list:
+  - schema: hagemi_smoke
+menu:
+  page_size: 5
+'@ | Set-Content -LiteralPath (Join-Path $fixtureShared 'default.yaml') -Encoding utf8
+    @'
+patch:
+  schema_list:
+    - schema: hagemi_smoke
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'default.custom.yaml') -Encoding utf8
+    @'
+schema:
+  schema_id: hagemi_smoke
+  name: Hagemi synthetic acceptance
+  version: "1"
+style:
+  inline_preedit: true
+  preedit_type: composition
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ Chinese, ASCII ]
+engine:
+  processors: [ ascii_composer, recognizer, key_binder, speller, selector, navigator, express_editor ]
+  segmentors: [ ascii_segmentor, abc_segmentor, fallback_segmentor ]
+  translators: [ table_translator ]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+translator:
+  dictionary: hagemi_smoke
+  enable_user_dict: false
+  enable_sentence: false
+'@ | Set-Content -LiteralPath (Join-Path $fixtureShared 'hagemi_smoke.schema.yaml') -Encoding utf8
+    @'
+---
+name: hagemi_smoke
+version: "1"
+sort: original
+...
+嗯	n	80
+你	ni	100
+尼	ni	90
+'@ | Set-Content -LiteralPath (Join-Path $fixtureShared 'hagemi_smoke.dict.yaml') -Encoding utf8
+    @'
+patch:
+  style/inline_preedit: true
+  style/preedit_type: composition
+  style/vertical_auto_reverse: false
+  style/click_to_capture: false
+  style/layout/min_width: 260
+'@ | Set-Content -LiteralPath (Join-Path $fixture 'weasel.custom.yaml') -Encoding utf8
+    # Prevent updater initialization entirely in this hosted-only server mode.
+    $env:HAGEMI_SYNTHETIC_E2E = '1'
+    $env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
+    $server = $null
+    try {
+        $server = Start-Process -FilePath $serverPath -WorkingDirectory $output -PassThru
+        $readyFile = Join-Path $output 'hagemi_e2e_server.trace'
+        $ready = $false
+        for ($i = 0; $i -lt 60; $i++) {
+            if ($server.HasExited) { throw "Synthetic local server exited: $($server.ExitCode)" }
+            if ((Test-Path $readyFile) -and ((Get-Content -LiteralPath $readyFile -Raw) -match 'server Rime initialized')) { $ready = $true; break }
+            Start-Sleep -Milliseconds 250
+        }
+        if (!$ready) { throw 'Synthetic local server never reached Rime readiness' }
+        $e2eResult = Run-Bounded $testHost @('--e2e-smoke') 45
+        Require-Code $e2eResult 'Synthetic actual TSF/Rime/Worker/D2D data path'
+        # Fresh process/text store: do not conflate password cancellation
+        # with the separate explicit AI selection transaction.
+        $selectionResult = Run-Bounded $testHost @('--selection-smoke') 45
+        Require-Code $selectionResult 'Synthetic explicit AI candidate and subsequent native selection'
+        $hotkeyResult = Run-Bounded $testHost @('--hotkey-smoke') 45
+        Require-Code $hotkeyResult 'Synthetic TSF preserved Alt+1 command and no replay'
+    } finally {
+        foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {
+            $file = Join-Path $output $name
+            if (Test-Path $file) { Get-Content -LiteralPath $file | Write-Host }
+        }
+        if ($null -ne $server) {
+            try {
+                if (!$server.HasExited) {
+                    # The process is an exclusively owned disposable server.
+                    # Do not start a second copy to shut it down; a quoted /q
+                    # could be misparsed by the upstream raw WinMain parser.
+                    $server.Kill(); $server.WaitForExit()
+                }
+            } finally {
+                if (!$server.HasExited) { $server.Kill(); $server.WaitForExit() }
+                $server.Dispose()
+            }
+        }
+        $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+        $env:HAGEMI_SYNTHETIC_E2E = '0'
+    }
+} finally {
+    # Always attempt both reversals if registration was attempted, even on a
+    # test failure. Never remove unrelated registry paths.
+    $cleanupFailed = $false
+    if ($attempt32) {
+        try { Require-Code (Run-Bounded $reg32 @('/u','/s',$dll32)) 'x86 unregister' }
+        catch { Write-Warning $_; $cleanupFailed = $true }
+    }
+    if ($attempt64) {
+        try { Require-Code (Run-Bounded $reg64 @('/u','/s',$dll64)) 'x64 unregister' }
+        catch { Write-Warning $_; $cleanupFailed = $true }
+    }
+    & $smoke --absent
+    if ($LASTEXITCODE -ne 0) { $cleanupFailed = $true }
+    if ($cleanupFailed) { throw 'TSF cleanup validation failed; runner remains disposable.' }
+}
