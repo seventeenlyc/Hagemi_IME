@@ -6,6 +6,8 @@
 #include <sstream>
 #include <string>
 #include <cstdint>
+#include <charconv>
+#include <string_view>
 
 namespace {
 constexpr std::size_t max_line = 256;
@@ -14,13 +16,27 @@ bool token_ok(const std::string& s, std::size_t max) {
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
     });
 }
+bool parse_u64(const std::string& token, std::uint64_t& value) {
+    if (token.empty() || token.size() > 20 ||
+        !std::all_of(token.begin(), token.end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
+    const auto out = std::from_chars(token.data(), token.data() + token.size(), value);
+    return out.ec == std::errc{} && out.ptr == token.data() + token.size();
+}
+std::string hex_bytes(const std::string& text) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(text.size() * 2);
+    for (unsigned char c : text) { out += hex[c >> 4]; out += hex[c & 15]; }
+    return out;
+}
 void handle(const std::string& line, hagemi::ai::MockProvider& provider) {
     std::istringstream in(line);
-    std::string verb, id, classification, preedit, extra;
+    std::string verb, id, seq_text, epoch_text, classification, preedit, extra;
     std::uint64_t seq = 0, epoch = 0;
     if (line == "PING") { std::cout << "PONG\n" << std::flush; return; }
-    if (!(in >> verb >> id >> seq >> epoch >> classification >> preedit) ||
+    if (!(in >> verb >> id >> seq_text >> epoch_text >> classification >> preedit) ||
         in >> extra || verb != "S" || !token_ok(id, 64) ||
+        !parse_u64(seq_text, seq) || !parse_u64(epoch_text, epoch) ||
         !token_ok(preedit, 64)) {
         std::cout << "ERR\n" << std::flush; return;
     }
@@ -31,7 +47,7 @@ void handle(const std::string& line, hagemi::ai::MockProvider& provider) {
     hagemi::ai::SuggestRequest req{id, seq, preedit, "", {false, false, false, true}, {}};
     auto result = provider.suggest(req);
     std::cout << "OK " << id << " " << seq << " " << epoch << " " << result.candidates.size();
-    for (const auto& candidate : result.candidates) std::cout << "\t" << candidate;
+    for (const auto& candidate : result.candidates) std::cout << "\t" << hex_bytes(candidate);
     std::cout << "\n" << std::flush;
 }
 }

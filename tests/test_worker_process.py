@@ -4,13 +4,14 @@ import sys
 from pathlib import Path
 
 worker = str(Path(sys.argv[1]).resolve())
-payload = b"PING\nS r1 1 1 unknown secret\nS r2 2 1 public ni\n" + b"x" * 400 + b"\n"
+payload = b"PING\nS r1 1 1 unknown secret\nS r2 2 1 public ni\nS r3 -1 1 public ni\nS r4 1 18446744073709551616 public ni\n" + b"x" * 400 + b"\n"
 r = subprocess.run([worker], input=payload, capture_output=True, timeout=5, check=True)
 lines = r.stdout.decode("utf-8").splitlines()
 assert lines[0] == "PONG", lines
 assert lines[1] == "BLOCKED r1 1 1", lines
 assert lines[2].startswith("OK r2 2 1 2\t"), lines
-assert lines[3] == "ERR", lines
+assert bytes.fromhex(lines[2].split("\t")[1]).decode("utf-8") == "你好呀", lines
+assert lines[3:] == ["ERR", "ERR", "ERR"], lines
 assert b"secret" not in r.stdout + r.stderr
 assert not r.stderr
 # A killed worker does not prevent starting a new process.

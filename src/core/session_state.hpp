@@ -22,7 +22,6 @@ struct SessionState {
     std::size_t page_index = 0;
     std::uint64_t seq = 0;
     std::uint64_t cancel_epoch = 0;
-    std::string last_committed;
 
     std::size_t page_count() const {
         if (candidates.empty() || page_size == 0) {

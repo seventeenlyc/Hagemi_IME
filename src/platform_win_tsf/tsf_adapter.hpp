@@ -30,6 +30,9 @@ public:
     // Mirrors ITfKeyEventSink::OnKeyDown for ASCII letters.
     // Returns immediately using offline PinyinEngine; AI suggestion IPC is best-effort.
     bool on_key_char(char ch) {
+        // Unknown or sensitive contexts are not captured even by this mock
+        // composing adapter. Real TSF will pass through ordinary keys.
+        if (privacy_ctx_.should_block_ai()) return false;
         const bool handled = engine_.handle_char(ch);
         if (!handled) {
             return false;

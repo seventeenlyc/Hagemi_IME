@@ -10,6 +10,7 @@ int main() {
 
     // 1. Worker offline never blocks typing in TSF adapter.
     hagemi::platform_win_tsf::TsfAdapter adapter(/*worker_online=*/false);
+    adapter.set_privacy_context({false, false, false, true});
     assert(adapter.on_key_char('n'));
     assert(adapter.on_key_char('i'));
     assert(adapter.engine().state().preedit == "ni");
@@ -68,14 +69,16 @@ int main() {
     assert(client.inflight_count() == 0);
     assert(SuggestFrameRequest::escape_json(std::string(1, '\x01')) == "\\u0001");
     hagemi::platform_win_tsf::TsfAdapter privacy_adapter(true);
-    assert(privacy_adapter.on_key_char('n'));
+    assert(!privacy_adapter.on_key_char('n'));
+    assert(privacy_adapter.engine().state().preedit.empty());
     assert(privacy_adapter.ipc_client().inflight_count() == 0); // unknown context
     privacy_adapter.set_privacy_context({false, false, false, true});
     assert(privacy_adapter.on_key_char('n'));
     assert(privacy_adapter.ipc_client().inflight_count() == 1);
     privacy_adapter.set_privacy_context({true, false, false, true});
     assert(privacy_adapter.ipc_client().inflight_count() == 0);
-    assert(privacy_adapter.on_key_char('n'));
+    assert(!privacy_adapter.on_key_char('n'));
+    assert(privacy_adapter.engine().state().preedit.empty());
     assert(privacy_adapter.ipc_client().inflight_count() == 0);
 
     std::cout << "test_ipc_cancellation: ALL ASSERTIONS PASSED\n";

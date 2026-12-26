@@ -6,7 +6,7 @@
 - **proposed_branch**: `ai/HAGEMI-IME-001`
 - **rework_count**: `0`（拾柒 14:24 UTC+8 路线修订，非 QA 返工）
 - **upstream**: `https://github.com/rime/weasel` tag `0.18.0` / commit `4a21139` (`GPL-3.0`)
-- **status**: 待 QA 验证与豆龙整合
+- **status**: Draft PR #1，基础 CI 通过；原生构建与实际接入未验收
 
 ## 1. 本次修订产物
 - `WEASEL_INTEGRATION.md` — 上游锁定、模块复用边界、Windows VS2022 构建步骤与修改记录

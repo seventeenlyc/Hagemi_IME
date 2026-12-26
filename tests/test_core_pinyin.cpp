@@ -33,7 +33,6 @@ int main() {
     const std::string committed = engine.commit_candidate(0);
     assert(committed == "你好");
     assert(engine.state().preedit.empty());
-    assert(engine.state().last_committed == "你好");
 
     // 5. Paging works when candidates exceed page_size (7 candidates for "a").
     assert(engine.handle_char('a'));
@@ -64,6 +63,11 @@ int main() {
     assert(engine.state().candidates.back().from_ai);
     assert(engine.state().candidates.back().text == "AI助手");
 
+    std::vector<hagemi::core::Candidate> flood(1000, {"词", "ai", 0, true});
+    assert(engine.merge_ai_suggestions(seq_now, epoch_now, flood));
+    std::size_t ai_count = 0;
+    for (const auto& c : engine.state().candidates) if (c.from_ai) ++ai_count;
+    assert(ai_count == 8);
     std::cout << "test_core_pinyin: ALL ASSERTIONS PASSED\n";
     return 0;
 }

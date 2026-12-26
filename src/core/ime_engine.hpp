@@ -73,7 +73,6 @@ public:
             return "";
         }
         std::string committed = page[index_in_page].text;
-        state_.last_committed = committed;
         state_.preedit.clear();
         state_.cursor = 0;
         state_.candidates.clear();
@@ -89,10 +88,16 @@ public:
         if (response_epoch != state_.cancel_epoch || response_seq != state_.seq) {
             return false;
         }
+        constexpr std::size_t max_ai = 8;
+        std::size_t present = 0;
+        for (const auto& cand : state_.candidates) if (cand.from_ai) ++present;
         for (const auto& cand : ai_candidates) {
+            if (present >= max_ai) break;
+            if (cand.text.empty() || cand.text.size() > 256) continue;
             Candidate tagged = cand;
             tagged.from_ai = true;
             state_.candidates.push_back(std::move(tagged));
+            ++present;
         }
         return true;
     }
