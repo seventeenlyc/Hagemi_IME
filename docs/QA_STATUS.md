@@ -55,3 +55,8 @@ PR 51952499044 native job 160627295748 passed actual Rime/Worker/D2D, independen
 ## Provider HTTP transport model QA
 
 R1 original Debug/Release/UBSan passed. Independent QA found runtime-enable could activate an unreviewed synchronous transport, requests missing body/JSON Content-Type reached the fake, and mismatched response byte counts were accepted. Doulong took over, hard-disabled live transport at compile-time capability, required the JSON content type and body, rejected inconsistent returned byte counts and eliminated copied validated-request credentials; no actual service call. Final local Debug/Release/UBSan passed, Windows/Linux dual CI pending.
+
+
+## Provider runtime coordinator QA
+
+Authenticated r1 corrected route and generation rollback; true JSON wire integration initially failed compilation because parse_response parameter order did not match the pinned adapter. Doulong took over without a second rework, fixed the interface and pinned header SHA-256, added final validated transport handoff checks, current-context/request scoped failure counters, exact candidate/expiry publication checks and regressions. Both real protocol shapes are exercised only with synthetic responses and memory credentials. Local tests are separate from hosted Windows/Linux CI. This is not integrated into actual Worker/settings/TSF and no real model or personal credential was used. The synchronous offline handoff is not a guarantee of interruptible real network execution.

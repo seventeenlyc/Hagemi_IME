@@ -123,6 +123,18 @@ jobs:
         run: |
           cmake --build build-provider-http-release --config Release --parallel 2
           ctest --test-dir build-provider-http-release -C Release --output-on-failure --no-tests=error
+      - name: Configure Provider runtime Debug tests (real wire, fake transport)
+        run: cmake -S src/provider_runtime -B build-provider-runtime -DCMAKE_BUILD_TYPE=Debug -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Provider runtime Debug build and tests
+        run: |
+          cmake --build build-provider-runtime --config Debug --parallel 2
+          ctest --test-dir build-provider-runtime -C Debug --output-on-failure --no-tests=error
+      - name: Configure Provider runtime Release tests (real wire, fake transport)
+        run: cmake -S src/provider_runtime -B build-provider-runtime-release -DCMAKE_BUILD_TYPE=Release -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Provider runtime Release build and tests
+        run: |
+          cmake --build build-provider-runtime-release --config Release --parallel 2
+          ctest --test-dir build-provider-runtime-release -C Release --output-on-failure --no-tests=error
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5
