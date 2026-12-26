@@ -34,6 +34,8 @@ jobs:
           python-version: "3.12"
       - name: Build archive tests (offline)
         run: python tests/test_prepare_native_workspace.py
+      - name: Provider dependency transient retry tests (offline)
+        run: python tests/test_fetch_provider_json.py
       - uses: microsoft/setup-msbuild@v2
         if: runner.os == 'Windows'
       - name: Windows native tool preflight (no build)
