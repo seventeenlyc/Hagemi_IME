@@ -1,39 +1,61 @@
-# Hagemi IME - Weasel 0.18.0 原创紫色猫娘占位主题（仅色板，无外部原图）
-# 颜色格式遵循 Weasel 小端 BGR（0xBBGGRR）约定：
-#   #1F1830 -> 0x30181F (深紫背景)
-#   #8B5CF6 -> 0xF65C8B (亮紫边框)
-#   #A855F7 -> 0xF755A8 (高亮选中背景)
-#   #F5F3FF -> 0xFFF3F5 (主文字)
-#   #C4B5FD -> 0xFDB5C4 (次级/预编辑文字)
-#   #EC4899 -> 0x9948EC (AI 提示/注释粉紫)
+# Hagemi IME - Weasel 0.18.0 (commit 4a21139c6cbd7157da36e404369e9ab596b931e6)
+# 原创紫色猫娘占位主题配置（仅色板，无未授权外部原图）
+# 颜色格式：显式声明 color_format: abgr（Weasel 默认小端 BGR 0xBBGGRR）
 
 patch:
-  style/color_scheme: hagemi_purple_placeholder
+  style/color_scheme: hagemi_purple_light_placeholder
   style/color_scheme_dark: hagemi_purple_placeholder
-  style/horizontal: true
+  style/font_face: "Microsoft YaHei"
   style/font_point: 14
   style/label_font_point: 12
+  style/comment_font_point: 12
+  style/layout/type: horizontal
   style/layout/corner_radius: 10
+  style/layout/round_corner: 6
   style/layout/border_width: 2
   style/layout/margin_x: 12
   style/layout/margin_y: 8
   style/layout/candidate_spacing: 10
+  style/layout/hilite_spacing: 4
   style/layout/hilite_padding: 6
-  style/layout/round_corner: 6
+  style/layout/shadow_radius: 0
 
   preset_color_schemes/hagemi_purple_placeholder:
-    name: "Hagemi 紫色占位 / Hagemi Purple"
+    name: "Hagemi 紫色暗色占位 / Hagemi Purple Dark"
     author: "Hagemi_IME (Original Palette Placeholder)"
+    color_format: abgr
+    # #1F1830 -> 0x30181F | #8B5CF6 -> 0xF65C8B | #A855F7 -> 0xF755A8
+    # #F5F3FF -> 0xFFF3F5 | #C4B5FD -> 0xFDB5C4 | #EC4899 -> 0x9948EC
     back_color: 0x30181F
     border_color: 0xF65C8B
     text_color: 0xFFF3F5
     hilited_text_color: 0xFFF3F5
     hilited_back_color: 0x30181F
     hilited_candidate_text_color: 0xFFF3F5
-    hilited_candidate_back_color: 0xF755A8
+    hilited_candidate_back_color: 0xED3A7C  # #7C3AED; 5.19:1 text contrast
     hilited_candidate_border_color: 0x9948EC
     candidate_text_color: 0xFFF3F5
     comment_text_color: 0x9948EC
     hilited_comment_text_color: 0xFFF3F5
     label_color: 0xFDB5C4
+    hilited_label_color: 0xFFF3F5
+
+  preset_color_schemes/hagemi_purple_light_placeholder:
+    name: "Hagemi 紫色亮色占位 / Hagemi Purple Light"
+    author: "Hagemi_IME (Original Palette Placeholder)"
+    color_format: abgr
+    # #F5F3FF -> 0xFFF3F5 | #7C3AED -> 0xED3A7C | #EDE9FE -> 0xFEE9ED
+    # #A855F7 -> 0xF755A8 | #1F1830 -> 0x30181F | #5B21B6 -> 0xB6215B | #BE185D -> 0x5D18BE
+    back_color: 0xFFF3F5
+    border_color: 0xED3A7C
+    text_color: 0x30181F
+    hilited_text_color: 0x30181F
+    hilited_back_color: 0xFEE9ED
+    hilited_candidate_text_color: 0xFFF3F5
+    hilited_candidate_back_color: 0xED3A7C  # #7C3AED; 5.19:1 text contrast
+    hilited_candidate_border_color: 0xED3A7C
+    candidate_text_color: 0x30181F
+    comment_text_color: 0x5D18BE
+    hilited_comment_text_color: 0xFFF3F5
+    label_color: 0xB6215B
     hilited_label_color: 0xFFF3F5

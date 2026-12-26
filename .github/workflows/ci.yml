@@ -62,7 +62,7 @@ jobs:
       - name: Validate theme YAML
         run: |
           python3 -m pip install PyYAML==6.0.2
-          python3 -c "import yaml; p=yaml.safe_load(open('weasel_config/weasel.custom.yaml',encoding='utf-8')); assert p['patch']['style/color_scheme']=='hagemi_purple_placeholder'; assert 'preset_color_schemes/hagemi_purple_placeholder' in p['patch']"
+          python3 tests/test_theme_config.py
   native-baseline:
     if: github.event_name == 'pull_request'
     runs-on: windows-2022
