@@ -14,7 +14,21 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -28,7 +42,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Verify upstream source identity
         run: python3 scripts/fetch_weasel.py
       - name: Validate theme YAML
