@@ -223,6 +223,19 @@ index 882f44d..b159aa9 100644
    if (!IsDictionaryCli(argc, argv)) {
      // The GUI entry points are launched from the tray or Explorer. Detach
      // from the inherited or newly created console so those paths stay silent.
+diff --git a/WeaselIPC/Configurator.cpp b/WeaselIPC/Configurator.cpp
+index a16c4fa..7b1658a 100644
+--- a/WeaselIPC/Configurator.cpp
++++ b/WeaselIPC/Configurator.cpp
+@@ -14,7 +14,7 @@ Configurator::~Configurator() {}
+ 
+ void Configurator::Store(Deserializer::KeyType const& key,
+                          std::wstring const& value) {
+-  if (!m_pTarget->p_context || key.size() < 2)
++  if (!m_pTarget->p_config || key.size() < 2)
+     return;
+   bool bool_value = (!value.empty() && value != L"0");
+   if (key[1] == L"inline_preedit") {
 diff --git a/WeaselServer/WeaselServerApp.cpp b/WeaselServer/WeaselServerApp.cpp
 index 66136fb..255a1e2 100644
 --- a/WeaselServer/WeaselServerApp.cpp
@@ -365,7 +378,7 @@ index 5f4bfdb..ecf7486 100644
  }
  
 diff --git a/WeaselTSF/EditSession.cpp b/WeaselTSF/EditSession.cpp
-index 4e31c70..6205002 100644
+index 4e31c70..ffbec92 100644
 --- a/WeaselTSF/EditSession.cpp
 +++ b/WeaselTSF/EditSession.cpp
 @@ -2,6 +2,8 @@
@@ -392,7 +405,7 @@ index 4e31c70..6205002 100644
  
    _UpdateLanguageBar(_status);
  
-@@ -64,7 +74,168 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
+@@ -64,7 +74,182 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
    // candidates. This avoids one frame at the previous caret position.
    if (!(_status.composing && _IsComposing())) {
      _UpdateUI(*context, _status);
@@ -529,14 +542,28 @@ index 4e31c70..6205002 100644
 +    m_client.ClearComposition();
 +    m_client.ProcessKeyEvent(0);
 +    weasel::Status status;
++    // Unknown/missing status is denied; defaults must not accidentally prove
++    // an explicit false response. Use isolated parser targets for all actions.
++    status.composing=true;
++    status.disabled=true;
++    weasel::Config freshConfig;
++    weasel::UIStyle freshStyle;
 +    std::wstring nativeCommit;
 +    weasel::Context fresh;
-+    weasel::ResponseParser parser(&nativeCommit,&fresh,&status,nullptr,nullptr);
-+    if(!m_client.GetResponseData(std::ref(parser)) || status.composing ||
-+       status.disabled || !nativeCommit.empty() || !fresh.preedit.empty() ||
-+       generation!=_hagemi_poll_generation || !_pThreadMgr ||
++    weasel::ResponseParser parser(&nativeCommit,&fresh,&status,&freshConfig,&freshStyle);
++    if(!m_client.GetResponseData(std::ref(parser))) {
++      HagemiE2eTrace("TSF AI clear response unavailable"); return E_FAIL;
++    }
++    if(status.composing || status.disabled || status.schema_id.empty() ||
++       status.schema_id!=_status.schema_id || !nativeCommit.empty() ||
++       !fresh.preedit.empty() || !fresh.cinfo.candies.empty()) {
++      HagemiE2eTrace("TSF AI clear response not explicitly clean"); return E_FAIL;
++    }
++    if(generation!=_hagemi_poll_generation || !_pThreadMgr ||
 +       !_IsCurrentComposition(composition) ||
-+       !hagemi::native::current_chat_context(ctx,_pThreadMgr,cookie)) return E_FAIL;
++       !hagemi::native::current_chat_context(ctx,_pThreadMgr,cookie)) {
++      HagemiE2eTrace("TSF AI selection context changed before insertion"); return E_FAIL;
++    }
 +    HagemiE2eTrace("TSF native composition cleared prior to explicit AI insert");
 +    // One TSF write-lock transaction. Never ask Rime to select or learn an
 +    // AI row, never call clipboard or synthesize application text keys.

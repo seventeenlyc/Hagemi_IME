@@ -50,3 +50,8 @@ Two hosted Windows PR runs (51949181341 and 51950319574) demonstrated actual TSF
 ## 2026-12-26 independent native timer and Voice session model
 
 PR 51952499044 native job 160627295748 passed actual Rime/Worker/D2D, independent read-lock timer and explicit async shelf publication without a keyboard event, real chat scope, password focus cancellation/hiding and COM unregister. Voice session R1 original Debug/Release/UBSan passed but independent checks reproduced valid focus/permission change accepting old unpublished context, post-clock-rollback old host, and Unicode tag-only text. Doulong took over without a second rework: require new authoritative host publication after changes, strict latest-candidate validation, expired pending confirmation cleanup, invalid config revocation, extended text guard. All three local builds passed; Win/Linux Debug and Release CI pending. No device/network integration.
+
+
+## Provider HTTP transport model QA
+
+R1 original Debug/Release/UBSan passed. Independent QA found runtime-enable could activate an unreviewed synchronous transport, requests missing body/JSON Content-Type reached the fake, and mismatched response byte counts were accepted. Doulong took over, hard-disabled live transport at compile-time capability, required the JSON content type and body, rejected inconsistent returned byte counts and eliminated copied validated-request credentials; no actual service call. Final local Debug/Release/UBSan passed, Windows/Linux dual CI pending.

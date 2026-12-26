@@ -111,6 +111,18 @@ jobs:
         run: |
           cmake --build build-voice-session-release --config Release --parallel 2
           ctest --test-dir build-voice-session-release -C Release --output-on-failure --no-tests=error
+      - name: Configure Provider HTTP transport Debug tests (no network)
+        run: cmake -S src/provider_http -B build-provider-http -DCMAKE_BUILD_TYPE=Debug
+      - name: Provider HTTP Debug build and tests
+        run: |
+          cmake --build build-provider-http --config Debug --parallel 2
+          ctest --test-dir build-provider-http -C Debug --output-on-failure --no-tests=error
+      - name: Configure Provider HTTP transport Release tests (no network)
+        run: cmake -S src/provider_http -B build-provider-http-release -DCMAKE_BUILD_TYPE=Release
+      - name: Provider HTTP Release build and tests
+        run: |
+          cmake --build build-provider-http-release --config Release --parallel 2
+          ctest --test-dir build-provider-http-release -C Release --output-on-failure --no-tests=error
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5
