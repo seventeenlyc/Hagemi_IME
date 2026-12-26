@@ -19,3 +19,6 @@ test_settings_mock.cfg
 
 /build-config-store/
 /build-config-store-release/
+
+/.hagemi-build-backups/
+/vendor/weasel-backup-*/

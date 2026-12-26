@@ -13,6 +13,26 @@ Windows 中文 AI 输入法，Gemini 紫色猫娘主题；GPL-3.0 开源。阶�
 
 Linux: `make test`（C++20、Python 3）；Windows / Linux: `cmake -S . -B build`，`cmake --build build --config Debug`，`ctest --test-dir build -C Debug --output-on-failure`。
 
+### Windows 原生编译（开发预览，非安装包）
+
+打开 **Developer PowerShell for VS 2022**，确保已安装 Desktop development with C++、
+Windows SDK、CMake、Git、Python、NuGet CLI 与 PowerShell 7。先在仓库根目录执行：
+
+```powershell
+.\scripts\build_weasel_native.ps1 -PreflightOnly
+# 首次干净目录直接构建：
+.\scripts\build_weasel_native.ps1
+# 重复构建或上次中断后，明确归档旧源码与构建产物再构建：
+.\scripts\build_weasel_native.ps1 -Fresh
+```
+
+`-PreflightOnly` 仅检查命令是否存在并报告旧构建目录，不下载或修改文件；它不能保证
+所有 SDK/依赖都已齐全。缺 CMake 时通过 VS Installer 的 CMake 工具组件或官方 CMake
+安装包安装，并重开终端。旧 `vendor/weasel` 与 `build-native-components` 仅在显式
+`-Fresh` 时改名归档到独立的 `.hagemi-build-backups/native-*`，不会清理原有备份。
+请确保没有其他进程正在编辑或构建此 checkout。构建输出位于
+`vendor/weasel/output/`，脚本不会安装或注册输入法。
+
 此阶段无网络模型调用、真实凭据或麦克风访问；系统输入法注册仅在 GitHub 托管隔离测试中临时执行并回收。不提交 API key；默认拒绝未知/敏感输入状态；输出不得自动写入宿主应用。
 
 详见 [QA 状态](docs/QA_STATUS.md)、[集成](docs/WEASEL_INTEGRATION.md) 及 [第三方许可](THIRD_PARTY_LICENSES.md)。完整上游源码与原许可可由锁定版本获得；正式分发前必须核对最终二进制对应源码及全部依赖。

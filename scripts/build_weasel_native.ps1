@@ -1,75 +1,119 @@
-# Build-only baseline in an isolated Windows CI workspace. No install/registration.
+# Build-only for Windows. No install or system registration.
+# -Fresh archives prior native work instead of deleting it.
+[CmdletBinding()]
+param(
+    [switch]$Fresh,
+    [switch]$PreflightOnly
+)
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+
+# Check all commands before archiving, downloading or applying any patch.
+$Required = @('git', 'python', 'cmake', 'msbuild', 'nuget', 'pwsh', 'cmd.exe')
+$Missing = @()
+foreach ($Tool in $Required) {
+    if (-not (Get-Command $Tool -CommandType Application -ErrorAction SilentlyContinue)) {
+        $Missing += $Tool
+    }
+}
+if ($Missing.Count -ne 0) {
+    throw ("Missing native build tools: " + ($Missing -join ', ') + 
+        ". Open Developer PowerShell for VS 2022; install Desktop development with C++, Windows SDK, CMake, Python, Git, NuGet CLI and PowerShell 7 as needed. Nothing has been moved, downloaded or patched.")
+}
+Write-Host 'Native build command preflight passed (presence only).'
 function Run-Native {
     param([string]$Exe, [string[]]$Arguments)
     & $Exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
 }
-Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_weasel.py'))
-Run-Native 'python' @((Join-Path $PSScriptRoot 'prepare_weasel_bridge.py'))
-$NativeComponents = Join-Path $Root 'build-native-components'
-$fixtureMode = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
-    $env:RUNNER_OS -eq 'Windows' -and $env:GITHUB_REPOSITORY -eq 'seventeenlyc/Hagemi_IME' -and
-    $env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:HAGEMI_NATIVE_PROVIDER_FIXTURE -eq '1' -and
-    $env:GITHUB_WORKSPACE -and $Root -eq (Resolve-Path $env:GITHUB_WORKSPACE).Path
-if ($fixtureMode) {
-    $json = Join-Path $NativeComponents 'provider-json'
-    Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_provider_json.py'), '--output-dir', $json)
-    Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-DHAGEMI_BUILD_TESTS=OFF',
-        '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON', "-DHAGEMI_PROVIDER_JSON_INCLUDE=$json")
-} else {
-    Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-DHAGEMI_BUILD_TESTS=OFF',
-        '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF')
+$WorkspaceHelper = Join-Path $PSScriptRoot 'prepare_native_workspace.py'
+if ($PreflightOnly) {
+    Run-Native 'python' @($WorkspaceHelper, '--preflight-only')
+    return
 }
-Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
-$Weasel = Join-Path $Root 'vendor\weasel' 
-Push-Location $Weasel
+# Serialize builds in this Windows login session for this checkout. No lock
+# file is left behind after a crash; the next run still archives partial work.
+$Sha = [System.Security.Cryptography.SHA256]::Create()
 try {
-    Run-Native 'git' @('submodule','update','--init','--recursive')
-    Copy-Item env.vs2022.bat env.bat
-    $env:boost_version = '1.84.0'
-    $env:BOOST_ROOT = Join-Path $Weasel 'deps\boost_1_84_0'
-    $env:RELEASE_BUILD = '1'
-    Run-Native 'cmd.exe' @('/c','install_boost.bat')
-    # Stable WinSparkle source and pinned patch from the Weasel commit.
-    Run-Native 'git' @('clone','--depth','1','--branch','v0.9.2','https://github.com/vslavik/winsparkle.git','winsparkle')
-    Push-Location winsparkle
-    try {
-        $sha = (& git rev-parse HEAD).Trim()
-        if ($LASTEXITCODE -ne 0 -or $sha -ne '9f43e81c1dfcdacd4e8f24a2503d332870ae6ab8') { throw "WinSparkle pin mismatch: $sha" }
-        Run-Native 'git' @('submodule','update','--init','--recursive')
-        Run-Native 'git' @('apply','..\bundled_winsparkle.patch')
-        Run-Native 'nuget' @('restore')
-        Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=x64','WinSparkle.sln')
-        Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=Win32','WinSparkle.sln')
-    } finally { Pop-Location }
-    Copy-Item winsparkle\x64\Release\WinSparkle.dll output\
-    Copy-Item winsparkle\x64\Release\WinSparkle.lib lib64\
-    Copy-Item winsparkle\Release\WinSparkle.dll output\Win32\
-    Copy-Item winsparkle\Release\WinSparkle.lib lib\
-    # Stable binary dependency version, not the nightly alias. Final distribution
-    # still requires complete dependency hashes and corresponding-source review.
-    Run-Native 'pwsh' @('-NoProfile','-File','get-rime.ps1','-tag','1.19.0','-use','dev')
-    Run-Native 'cmd.exe' @('/c','build.bat','data')
-    Run-Native 'cmd.exe' @('/c','build.bat','weasel')
+    $Hash = [BitConverter]::ToString($Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Root.ToUpperInvariant()))).Replace('-', '')
+} finally { $Sha.Dispose() }
+$Mutex = [System.Threading.Mutex]::new($false, ('Local\HagemiNativeBuild-' + $Hash))
+$Acquired = $false
+try {
+    try { $Acquired = $Mutex.WaitOne(0) }
+    catch [System.Threading.AbandonedMutexException] { $Acquired = $true }
+    if (-not $Acquired) { throw 'Another native build is running in this checkout.' }
+    $WorkspaceArgs = @($WorkspaceHelper)
+    if ($Fresh) { $WorkspaceArgs += '--fresh' }
+    Run-Native 'python' $WorkspaceArgs
+    Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_weasel.py'))
+    Run-Native 'python' @((Join-Path $PSScriptRoot 'prepare_weasel_bridge.py'))
+    $NativeComponents = Join-Path $Root 'build-native-components'
+    $fixtureMode = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+        $env:RUNNER_OS -eq 'Windows' -and $env:GITHUB_REPOSITORY -eq 'seventeenlyc/Hagemi_IME' -and
+        $env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:HAGEMI_NATIVE_PROVIDER_FIXTURE -eq '1' -and
+        $env:GITHUB_WORKSPACE -and $Root -eq (Resolve-Path $env:GITHUB_WORKSPACE).Path
     if ($fixtureMode) {
-        $fixtureWorker = Join-Path $NativeComponents 'Release\hagemi_provider_fixture_worker.exe'
-        $destination = Join-Path $Weasel 'output\hagemi_worker.exe'
-        Copy-Item -LiteralPath $fixtureWorker -Destination $destination
-        if ((Get-FileHash $fixtureWorker).Hash -ne (Get-FileHash $destination).Hash) {
-            throw 'Fixture Worker copy digest mismatch'
-        }
-        Write-Host 'Hosted isolated provider runtime fixture Worker selected (no live transport)'
+        $json = Join-Path $NativeComponents 'provider-json'
+        Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_provider_json.py'), '--output-dir', $json)
+        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', 'Visual Studio 17 2022', '-A', 'x64', '-DHAGEMI_BUILD_TESTS=OFF',
+            '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON', "-DHAGEMI_PROVIDER_JSON_INCLUDE=$json")
     } else {
-        Copy-Item (Join-Path $NativeComponents 'Release\hagemi_worker.exe') output\
+        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', 'Visual Studio 17 2022', '-A', 'x64', '-DHAGEMI_BUILD_TESTS=OFF',
+            '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF')
     }
-    Copy-Item (Join-Path $NativeComponents 'Release\HagemiPreviewTestHost.exe') output\
-    Copy-Item (Join-Path $NativeComponents 'Release\HagemiTsfRegistrationSmoke.exe') output\
-    foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe','output\hagemi_worker.exe','output\HagemiPreviewTestHost.exe')) {
-        if (!(Test-Path $file -PathType Leaf)) { throw "Expected native artifact missing: $file" }
-        $info = Get-Item $file
-        Write-Host "Built $($info.Name), $($info.Length) bytes"
-    }
-    Write-Host 'Native Weasel x86/x64 experimental bridge build succeeded; no system registration performed.'
-} finally { Pop-Location }
+    Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
+    $Weasel = Join-Path $Root 'vendor\weasel' 
+    Push-Location $Weasel
+    try {
+        Run-Native 'git' @('submodule','update','--init','--recursive')
+        Copy-Item env.vs2022.bat env.bat
+        $env:boost_version = '1.84.0'
+        $env:BOOST_ROOT = Join-Path $Weasel 'deps\boost_1_84_0'
+        $env:RELEASE_BUILD = '1'
+        Run-Native 'cmd.exe' @('/c','install_boost.bat')
+        # Stable WinSparkle source and pinned patch from the Weasel commit.
+        Run-Native 'git' @('clone','--depth','1','--branch','v0.9.2','https://github.com/vslavik/winsparkle.git','winsparkle')
+        Push-Location winsparkle
+        try {
+            $sha = (& git rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $sha -ne '9f43e81c1dfcdacd4e8f24a2503d332870ae6ab8') { throw "WinSparkle pin mismatch: $sha" }
+            Run-Native 'git' @('submodule','update','--init','--recursive')
+            Run-Native 'git' @('apply','..\bundled_winsparkle.patch')
+            Run-Native 'nuget' @('restore')
+            Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=x64','WinSparkle.sln')
+            Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=Win32','WinSparkle.sln')
+        } finally { Pop-Location }
+        Copy-Item winsparkle\x64\Release\WinSparkle.dll output\
+        Copy-Item winsparkle\x64\Release\WinSparkle.lib lib64\
+        Copy-Item winsparkle\Release\WinSparkle.dll output\Win32\
+        Copy-Item winsparkle\Release\WinSparkle.lib lib\
+        # Stable binary dependency version, not the nightly alias. Final distribution
+        # still requires complete dependency hashes and corresponding-source review.
+        Run-Native 'pwsh' @('-NoProfile','-File','get-rime.ps1','-tag','1.19.0','-use','dev')
+        Run-Native 'cmd.exe' @('/c','build.bat','data')
+        Run-Native 'cmd.exe' @('/c','build.bat','weasel')
+        if ($fixtureMode) {
+            $fixtureWorker = Join-Path $NativeComponents 'Release\hagemi_provider_fixture_worker.exe'
+            $destination = Join-Path $Weasel 'output\hagemi_worker.exe'
+            Copy-Item -LiteralPath $fixtureWorker -Destination $destination
+            if ((Get-FileHash $fixtureWorker).Hash -ne (Get-FileHash $destination).Hash) {
+                throw 'Fixture Worker copy digest mismatch'
+            }
+            Write-Host 'Hosted isolated provider runtime fixture Worker selected (no live transport)'
+        } else {
+            Copy-Item (Join-Path $NativeComponents 'Release\hagemi_worker.exe') output\
+        }
+        Copy-Item (Join-Path $NativeComponents 'Release\HagemiPreviewTestHost.exe') output\
+        Copy-Item (Join-Path $NativeComponents 'Release\HagemiTsfRegistrationSmoke.exe') output\
+        foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe','output\hagemi_worker.exe','output\HagemiPreviewTestHost.exe')) {
+            if (!(Test-Path $file -PathType Leaf)) { throw "Expected native artifact missing: $file" }
+            $info = Get-Item $file
+            Write-Host "Built $($info.Name), $($info.Length) bytes"
+        }
+        Write-Host 'Native Weasel x86/x64 experimental bridge build succeeded; no system registration performed.'
+    } finally { Pop-Location }
+} finally {
+    if ($Acquired) { $Mutex.ReleaseMutex() }
+    $Mutex.Dispose()
+}
