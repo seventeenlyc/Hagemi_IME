@@ -271,10 +271,10 @@ index 66136fb..255a1e2 100644
    return ret;
  }
 diff --git a/WeaselTSF/CandidateList.cpp b/WeaselTSF/CandidateList.cpp
-index 0f763c8..2141dca 100644
+index 0f763c8..cad4e2e 100644
 --- a/WeaselTSF/CandidateList.cpp
 +++ b/WeaselTSF/CandidateList.cpp
-@@ -216,6 +216,36 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+@@ -216,6 +216,42 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
      Show(_pbShow);
    else
      Show(FALSE);
@@ -283,6 +283,12 @@ index 0f763c8..2141dca 100644
 +                                   "TSF shelf update queued but window hidden");
 +}
 +
++bool CCandidateList::SelectHagemiByIndex(std::size_t index) {
++  if (!_ui || !_ui->HagemiSelectableIndex(index) || !_ui->status().composing) return false;
++  const auto displayed=_ui->ctx();
++  return _tsf->_SelectHagemiCandidate(index,displayed.hagemi_shelf[index],
++                                      displayed.hagemi_shelf_expires,displayed);
++}
 +bool CCandidateList::StartHagemiPoll() {
 +  if (!_ui || !_ui->IsShown()) return false;
 +  return _ui->StartHagemiPoll([service=_tsf] { service->_PollHagemiPreview(); });
@@ -311,7 +317,7 @@ index 0f763c8..2141dca 100644
  }
  
  void CCandidateList::UpdateStyle(const UIStyle& sty) {
-@@ -306,6 +336,14 @@ void CCandidateList::StartUI() {
+@@ -306,6 +342,14 @@ void CCandidateList::StartUI() {
                                bool* const next, bool* const scroll_next) {
        _tsf->HandleUICallback(sel, hov, next, scroll_next);
      });
@@ -327,14 +333,15 @@ index 0f763c8..2141dca 100644
      return;
    _uiStarted = true;
 diff --git a/WeaselTSF/CandidateList.h b/WeaselTSF/CandidateList.h
-index cd3a0d2..800470f 100644
+index cd3a0d2..2c048a9 100644
 --- a/WeaselTSF/CandidateList.h
 +++ b/WeaselTSF/CandidateList.h
-@@ -48,6 +48,10 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
+@@ -48,6 +48,11 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
  
    /* Update */
    void UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
 +  void ClearHagemiShelf();
++  bool SelectHagemiByIndex(std::size_t index);
 +  bool StartHagemiPoll();
 +  void StopHagemiPoll();
 +  bool PublishHagemiShelf(const weasel::Context& snapshot,const weasel::Status& status);
@@ -378,7 +385,7 @@ index 5f4bfdb..ecf7486 100644
  }
  
 diff --git a/WeaselTSF/EditSession.cpp b/WeaselTSF/EditSession.cpp
-index 4e31c70..ffbec92 100644
+index 4e31c70..4619efc 100644
 --- a/WeaselTSF/EditSession.cpp
 +++ b/WeaselTSF/EditSession.cpp
 @@ -2,6 +2,8 @@
@@ -405,7 +412,7 @@ index 4e31c70..ffbec92 100644
  
    _UpdateLanguageBar(_status);
  
-@@ -64,7 +74,182 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
+@@ -64,7 +74,183 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
    // candidates. This avoids one frame at the previous caret position.
    if (!(_status.composing && _IsComposing())) {
      _UpdateUI(*context, _status);
@@ -503,12 +510,12 @@ index 4e31c70..ffbec92 100644
 +};
 +}
 +
-+void WeaselTSF::_SelectHagemiCandidate(std::size_t index,const std::string& expected,
++bool WeaselTSF::_SelectHagemiCandidate(std::size_t index,const std::string& expected,
 +       std::uint64_t expiry,const weasel::Context& displayed) noexcept {
 +  try {
 +    if (!_pEditSessionContext || !_pThreadMgr || !_IsComposing() ||
 +        !_status.composing || _committed || _hasPendingUI ||
-+        GetTickCount64()>=expiry) return;
++        GetTickCount64()>=expiry) return false;
 +    const auto generation=_hagemi_poll_generation;
 +    com_ptr<ITfContext> ctx=_pEditSessionContext;
 +    com_ptr<HagemiCommitEditSession> edit;
@@ -519,8 +526,9 @@ index 4e31c70..ffbec92 100644
 +    const HRESULT hr=ctx->RequestEditSession(_tfClientId,edit,TF_ES_SYNC|TF_ES_READWRITE,&result);
 +    HagemiE2eTrace(hr==S_OK && result==S_OK ? "TSF AI selection write lock completed" :
 +                                                   "TSF AI selection write lock not completed");
-+    if(hr!=S_OK || result!=S_OK) _CancelHagemiPreview();
-+  } catch (...) { _CancelHagemiPreview(); }
++    if(hr!=S_OK || result!=S_OK) { _CancelHagemiPreview(); return false; }
++    return true;
++  } catch (...) { _CancelHagemiPreview(); return false; }
 +}
 +HRESULT WeaselTSF::_CommitHagemiInReadWriteLock(ITfContext* ctx,TfEditCookie cookie,
 +       std::size_t index,const std::string& expected,std::uint64_t expiry,
@@ -589,10 +597,18 @@ index 4e31c70..ffbec92 100644
 +  } catch (...) { _CancelHagemiPreview(); return E_FAIL; }
 +}
 diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
-index 6a18c13..127c594 100644
+index 6a18c13..0904602 100644
 --- a/WeaselTSF/KeyEventSink.cpp
 +++ b/WeaselTSF/KeyEventSink.cpp
-@@ -12,12 +12,14 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+@@ -3,6 +3,7 @@
+ #include "WeaselTSF.h"
+ #include <KeyEvent.h>
+ #include "CandidateList.h"
++#include "HagemiTsfScopeGuard.hpp"
+ 
+ static weasel::KeyEvent prevKeyEvent;
+ static BOOL prevfEaten = FALSE;
+@@ -12,12 +13,14 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
    // when _IsKeyboardDisabled don't eat the key,
    // when keyboard closable and keyboard closed, don't eat the key
    if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
@@ -607,7 +623,7 @@ index 6a18c13..127c594 100644
      *pfEaten = FALSE;
      return;
    }
-@@ -25,6 +27,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+@@ -25,6 +28,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
    GetKeyboardState(_lpbKeyState);
    if (!ConvertKeyEvent(static_cast<UINT>(wParam), lParam, _lpbKeyState, ke)) {
      /* Unknown key event */
@@ -615,7 +631,7 @@ index 6a18c13..127c594 100644
      *pfEaten = FALSE;
    } else {
      // cheet key code when vertical auto reverse happened, swap up and down
-@@ -34,8 +37,12 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+@@ -34,8 +38,12 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
        else if (ke.keycode == ibus::Down)
          ke.keycode = ibus::Up;
      }
@@ -629,7 +645,7 @@ index 6a18c13..127c594 100644
  
      if (ke.keycode == ibus::Caps_Lock) {
        if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
-@@ -63,6 +70,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+@@ -63,6 +71,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
  }
  
  STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
@@ -637,6 +653,79 @@ index 6a18c13..127c594 100644
    if (fForeground)
      m_client.FocusIn();
    else {
+@@ -149,7 +158,21 @@ STDMETHODIMP WeaselTSF::OnKeyUp(ITfContext* pContext,
+ STDMETHODIMP WeaselTSF::OnPreservedKey(ITfContext* pContext,
+                                        REFGUID rguid,
+                                        BOOL* pfEaten) {
++  if (!pfEaten) return E_INVALIDARG;
+   *pfEaten = FALSE;
++  if (!_hagemi_preview.active() || !_cand ||
++      !hagemi::native::same_context_identity(pContext,_pEditSessionContext)) return S_OK;
++  for(std::size_t i=0;i<3;++i) {
++    if(_hagemi_keys_registered[i] &&
++       IsEqualGUID(rguid,hagemi::native::kHagemiSelectKeyGuids[i])) {
++      try {
++        *pfEaten=_cand->SelectHagemiByIndex(i) ? TRUE : FALSE;
++        HagemiE2eTrace(*pfEaten ? "TSF preserved AI key committed current shelf" :
++                                 "TSF preserved AI key not consumed");
++      } catch (...) { _CancelHagemiPreview(); }
++      return S_OK;
++    }
++  }
+   return S_OK;
+ }
+ 
+@@ -176,26 +199,29 @@ void WeaselTSF::_UninitKeyEventSink() {
+ }
+ 
+ BOOL WeaselTSF::_InitPreservedKey() {
++  // Never register these shortcuts in a normal application or before the
++  // dedicated synthetic bridge activates. Registration failure cannot break IME.
++  if (!_hagemi_preview.active()) return TRUE;
++  com_ptr<ITfKeystrokeMgr> mgr;
++  if (!_pThreadMgr || _pThreadMgr->QueryInterface(&mgr)!=S_OK) return TRUE;
++  for(std::size_t i=0;i<3;++i) {
++    const auto key=hagemi::native::hagemi_select_key(i);
++    const HRESULT hr=mgr->PreserveKey(_tfClientId,hagemi::native::kHagemiSelectKeyGuids[i],
++                                      &key,L"Hagemi synthetic AI selection",29);
++    // Do not claim or remove a preexisting conflicting binding.
++    _hagemi_keys_registered[i]=hr==S_OK;
++    HagemiE2eTrace(hr==S_OK ? "TSF synthetic AI key registered" :
++                            "TSF synthetic AI key registration unavailable");
++  }
+   return TRUE;
+-#if 0
+-	com_ptr<ITfKeystrokeMgr> pKeystrokeMgr;
+-	if (_pThreadMgr->QueryInterface(pKeystrokeMgr.GetAddressOf()) != S_OK)
+-	{
+-		return FALSE;
+-	}
+-	TF_PRESERVEDKEY preservedKeyImeMode;
+-
+-	/* Define SHIFT ONLY for now */
+-	preservedKeyImeMode.uVKey = VK_SHIFT;
+-	preservedKeyImeMode.uModifiers = TF_MOD_ON_KEYUP;
+-
+-	auto hr = pKeystrokeMgr->PreserveKey(
+-		_tfClientId,
+-		GUID_IME_MODE_PRESERVED_KEY,
+-		&preservedKeyImeMode, L"", 0);
+-	
+-	return SUCCEEDED(hr);
+-#endif
+ }
+-
+-void WeaselTSF::_UninitPreservedKey() {}
++void WeaselTSF::_UninitPreservedKey() {
++  com_ptr<ITfKeystrokeMgr> mgr;
++  if (!_pThreadMgr || _pThreadMgr->QueryInterface(&mgr)!=S_OK) return;
++  for(std::size_t i=0;i<3;++i) {
++    if(!_hagemi_keys_registered[i]) continue;
++    const auto key=hagemi::native::hagemi_select_key(i);
++    mgr->UnpreserveKey(hagemi::native::kHagemiSelectKeyGuids[i],&key);
++    _hagemi_keys_registered[i]=false;
++  }
++}
 diff --git a/WeaselTSF/ThreadMgrEventSink.cpp b/WeaselTSF/ThreadMgrEventSink.cpp
 index cc49a0f..9927767 100644
 --- a/WeaselTSF/ThreadMgrEventSink.cpp
@@ -720,7 +809,7 @@ index 51a9688..091b11a 100644
    std::wstring _ToggleImeOnOpenClose{};
    RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
 diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
-index 69cb578..25862d2 100644
+index 69cb578..c5d3d83 100644
 --- a/WeaselTSF/WeaselTSF.h
 +++ b/WeaselTSF/WeaselTSF.h
 @@ -3,6 +3,7 @@
@@ -736,7 +825,7 @@ index 69cb578..25862d2 100644
    void _UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
    void _StartUI();
 +  void _PollHagemiPreview() noexcept;
-+  void _SelectHagemiCandidate(std::size_t index,const std::string& expected,
++  bool _SelectHagemiCandidate(std::size_t index,const std::string& expected,
 +                             std::uint64_t expiry,const weasel::Context& displayed) noexcept;
 +  HRESULT _CommitHagemiInReadWriteLock(ITfContext* context,TfEditCookie cookie,
 +        std::size_t index,const std::string& expected,std::uint64_t expiry,
@@ -745,7 +834,15 @@ index 69cb578..25862d2 100644
    void _EndUI();
    void _ShowUI();
    void _HideUI();
-@@ -232,6 +240,14 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+@@ -178,6 +186,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+ 
+   BOOL _InitPreservedKey();
+   void _UninitPreservedKey();
++  bool _hagemi_keys_registered[3]{};
+ 
+   BOOL _InitLanguageBar();
+   void _UninitLanguageBar();
+@@ -232,6 +241,14 @@ class WeaselTSF : public ITfTextInputProcessorEx,
  
    /* IME status */
    weasel::Status _status;
@@ -851,7 +948,7 @@ index 3ed8045..990becf 100644
    <ItemGroup>
      <ClInclude Include="CandidateList.h" />
 diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
-index 53f0301..38d6c86 100644
+index 53f0301..a83b1ea 100644
 --- a/WeaselUI/WeaselPanel.cpp
 +++ b/WeaselUI/WeaselPanel.cpp
 @@ -1,4 +1,7 @@
@@ -1020,7 +1117,7 @@ index 53f0301..38d6c86 100644
    if (m_pD2D) {
      if (nCmdShow != SW_HIDE) {
        // ensure window resources exist when showing
-@@ -235,9 +366,85 @@ void WeaselPanel::MoveTo(RECT rc) {
+@@ -235,9 +366,92 @@ void WeaselPanel::MoveTo(RECT rc) {
    }
  }
  
@@ -1080,6 +1177,13 @@ index 53f0301..38d6c86 100644
 +         point.x < rc.right() && point.y < rc.bottom();
 +}
 +
++bool WeaselPanel::HagemiSelectableIndex(std::size_t index) const {
++  return m_hagemiSelectCallback && m_hagemiShelfPresented && m_hagemiShelf.visible &&
++      m_hWnd && ::IsWindowVisible(m_hWnd) && GetTickCount64()<m_ctx.hagemi_shelf_expires &&
++      index<m_hagemiShelf.items.size() && index<m_ctx.hagemi_shelf.size() &&
++      !m_hagemiShelf.items[index].truncated &&
++      m_hagemiShelf.items[index].display_text==m_ctx.hagemi_shelf[index];
++}
 +int WeaselPanel::_SelectableHagemiRow(POINT point) const {
 +  if (!m_hagemiSelectCallback || !m_hagemiShelfPresented || !m_hagemiShelf.visible ||
 +      !m_hWnd || !::IsWindowVisible(m_hWnd) ||
@@ -1107,7 +1211,7 @@ index 53f0301..38d6c86 100644
    const unsigned generation = m_layoutGeneration;
    const HWND hwnd = m_hWnd;
    // Reject invalid signed dimensions before OnResize converts them to UINT.
-@@ -351,6 +558,7 @@ void WeaselPanel::Refresh() {
+@@ -351,6 +565,7 @@ void WeaselPanel::Refresh() {
    }
    _CreateLayout();
    m_layout->DoLayout();
@@ -1115,7 +1219,7 @@ index 53f0301..38d6c86 100644
    if (!_ResizeWindow())
      return;
    if (m_preview_mode) {
-@@ -528,6 +736,8 @@ void WeaselPanel::DoPaint() {
+@@ -528,6 +743,8 @@ void WeaselPanel::DoPaint() {
      }
    }
  
@@ -1124,7 +1228,7 @@ index 53f0301..38d6c86 100644
    auto hrEnd = m_pD2D->dc->EndDraw();
    if (FAILED(hrEnd)) {
      DEBUG << "EndDraw failed: " << HRESULTToString(hrEnd);
-@@ -537,6 +747,21 @@ void WeaselPanel::DoPaint() {
+@@ -537,6 +754,21 @@ void WeaselPanel::DoPaint() {
    }
    // Make the swap chain available to the composition engine
    HRESULT hrPresent = m_pD2D->swapChain->Present(1, 0);  // sync
@@ -1146,7 +1250,7 @@ index 53f0301..38d6c86 100644
    if (hrPresent == DXGI_ERROR_DEVICE_REMOVED ||
        hrPresent == DXGI_ERROR_DEVICE_RESET) {
      DEBUG << "Device lost during Present: " << HRESULTToString(hrPresent);
-@@ -980,6 +1205,11 @@ void WeaselPanel::OnDestroy() {
+@@ -980,6 +1212,11 @@ void WeaselPanel::OnDestroy() {
  
    m_hoverIndex = -1;
    m_layout.reset();
@@ -1158,7 +1262,7 @@ index 53f0301..38d6c86 100644
    ++m_layoutGeneration;
    // The next HWND starts with a small placeholder size.
    m_refreshPending = false;
-@@ -992,6 +1222,8 @@ void WeaselPanel::OnDestroy() {
+@@ -992,6 +1229,8 @@ void WeaselPanel::OnDestroy() {
  HRESULT WeaselPanel::OnScroll(UINT uMsg, WPARAM wParam, LPARAM lParam) {
    if (m_preview_mode)
      return 0;
@@ -1167,7 +1271,7 @@ index 53f0301..38d6c86 100644
    int delta = GET_WHEEL_DELTA_WPARAM(wParam);
    if (m_uiCallback && delta != 0) {
      bool scroll_down = delta < 0;
-@@ -1076,15 +1308,30 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+@@ -1076,15 +1315,30 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
      }
      return 0;
    }
@@ -1202,7 +1306,7 @@ index 53f0301..38d6c86 100644
  
    ::KillTimer(m_hWnd, AUTOREV_TIMER);
    m_bar_scale = 1.0;
-@@ -1120,6 +1367,19 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
+@@ -1120,6 +1374,19 @@ LRESULT WeaselPanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                                ? m_ctx.cinfo.highlighted
                                : -1;
    CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
@@ -1222,7 +1326,7 @@ index 53f0301..38d6c86 100644
    auto padx = DPI_SCALE(m_style.hilite_padding_x);
    auto pady = DPI_SCALE(m_style.hilite_padding_y);
    // capture
-@@ -1266,6 +1526,24 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
+@@ -1266,6 +1533,24 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
        Refresh();
        return 0;
      case WM_TIMER:
@@ -1248,7 +1352,7 @@ index 53f0301..38d6c86 100644
          ::KillTimer(m_hWnd, AUTOREV_TIMER);
          m_clickTimer = 0;
 diff --git a/WeaselUI/WeaselPanel.h b/WeaselUI/WeaselPanel.h
-index a3ca259..b6204f8 100644
+index a3ca259..e7edb55 100644
 --- a/WeaselUI/WeaselPanel.h
 +++ b/WeaselUI/WeaselPanel.h
 @@ -1,3 +1,7 @@
@@ -1259,17 +1363,18 @@ index a3ca259..b6204f8 100644
  #include <WeaselUI.h>
  
  #include "Layout.h"
-@@ -32,6 +36,9 @@ class WeaselPanel {
+@@ -32,6 +36,10 @@ class WeaselPanel {
    BOOL Create(HWND parent, bool preview_mode = false);
    void SetPreviewMode(bool enabled) { m_preview_mode = enabled; }
    bool GetIsReposition() { return m_istorepos; }
 +  bool HagemiShelfPresented() const { return m_hagemiShelfPresented; }
++  bool HagemiSelectableIndex(std::size_t index) const;
 +  bool StartHagemiPoll(std::function<void()> callback);
 +  void StopHagemiPoll();
  
    static const int AUTOREV_TIMER = 20241209;
    static const int AUTOHIDE_TIMER = 20241107;
-@@ -44,6 +51,12 @@ class WeaselPanel {
+@@ -44,6 +52,12 @@ class WeaselPanel {
    bool _DrawPreedit(const Text& text, bool isPreedit);
    bool _DrawCandidates();
    bool _ResizeWindow();
@@ -1282,7 +1387,7 @@ index a3ca259..b6204f8 100644
    void _Reposition(bool adj = false);
    void _TextOut(CRect& rc,
                  const wstring& text,
-@@ -116,6 +129,7 @@ class WeaselPanel {
+@@ -116,6 +130,7 @@ class WeaselPanel {
    wstring m_current_half_icon;
    wstring m_current_full_icon;
    UICallbackFunc& m_uiCallback;
@@ -1290,7 +1395,7 @@ index a3ca259..b6204f8 100644
    // window handle and per-instance click timer
    HWND m_hWnd;
    HWND m_parent = nullptr;
-@@ -127,6 +141,19 @@ class WeaselPanel {
+@@ -127,6 +142,19 @@ class WeaselPanel {
    RECT m_drag_window{0, 0, 0, 0};
    UINT_PTR m_clickTimer = 0;
    UINT_PTR m_autoHideTimer = 0;
@@ -1311,10 +1416,10 @@ index a3ca259..b6204f8 100644
    int m_lastWindowHeight = -1;
    unsigned m_layoutGeneration = 0;
 diff --git a/WeaselUI/WeaselUI.cpp b/WeaselUI/WeaselUI.cpp
-index f4e0995..325a5c0 100644
+index f4e0995..a2e8328 100644
 --- a/WeaselUI/WeaselUI.cpp
 +++ b/WeaselUI/WeaselUI.cpp
-@@ -114,6 +114,15 @@ bool UI::Create(HWND parent, bool preview_mode) {
+@@ -114,6 +114,18 @@ bool UI::Create(HWND parent, bool preview_mode) {
      return false;
    return pimpl_->panel.Create(parent, preview_mode);
  }
@@ -1323,6 +1428,9 @@ index f4e0995..325a5c0 100644
 +}
 +void UI::StopHagemiPoll() {
 +  if (pimpl_) pimpl_->panel.StopHagemiPoll();
++}
++bool UI::HagemiSelectableIndex(std::size_t index) const {
++  return pimpl_ && pimpl_->panel.HagemiSelectableIndex(index);
 +}
 +bool UI::HagemiShelfPresented() const {
 +  return pimpl_ && pimpl_->panel.HagemiShelfPresented();
@@ -1368,14 +1476,15 @@ index 7efd462..45f918d 100644
  // for icon type in tip
  enum IconType { SCHEMA, FULL_SHAPE };
 diff --git a/include/WeaselUI.h b/include/WeaselUI.h
-index 215b054..ee8943c 100755
+index 215b054..d8a9149 100755
 --- a/include/WeaselUI.h
 +++ b/include/WeaselUI.h
-@@ -49,7 +49,12 @@ class UI {
+@@ -49,7 +49,13 @@ class UI {
    UIStyle& style() { return style_; }
    UIStyle& ostyle() { return ostyle_; }
    bool GetIsReposition();
 +  bool HagemiShelfPresented() const;
++  bool HagemiSelectableIndex(std::size_t index) const;
 +  bool StartHagemiPoll(std::function<void()> callback);
 +  void StopHagemiPoll();
    UICallbackFunc& uiCallback() { return _uiCallback; }
@@ -1384,7 +1493,7 @@ index 215b054..ee8943c 100755
    // compatibility shim for existing call sites
    void SetUICallBack(const UICallbackFunc& func) { _uiCallback = func; }
    void SetCallback(const UICallbackFunc& func) { _uiCallback = func; }
-@@ -64,5 +69,6 @@ class UI {
+@@ -64,5 +70,6 @@ class UI {
    UIStyle ostyle_;
    bool in_server_;
    UICallbackFunc _uiCallback;

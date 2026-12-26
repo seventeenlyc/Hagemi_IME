@@ -20,6 +20,7 @@ public:
     void update(ITfContext* context, ITfThreadMgr* manager, TfEditCookie cookie,
                 weasel::Context& response, bool composing, bool committed) noexcept;
     bool pending() const noexcept;
+    bool active() const noexcept { return static_cast<bool>(worker_); }
     bool poll(ITfContext* context, ITfThreadMgr* manager, TfEditCookie cookie,
               weasel::Context& response) noexcept;
     bool take_selection(ITfContext* context,ITfThreadMgr* manager,TfEditCookie cookie,

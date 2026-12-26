@@ -18,6 +18,7 @@ HWND chat{}, password{};
 bool smoke_mode = false;
 bool e2e_mode = false;
 bool selection_mode = false;
+bool hotkey_mode = false;
 void trace(const char* stage) {
     if (!smoke_mode) return;
     HANDLE file = CreateFileW(e2e_mode ? L"hagemi_e2e_host.trace" : L"hagemi_scope_smoke.trace", FILE_APPEND_DATA, FILE_SHARE_READ,
@@ -283,7 +284,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         return held && pump_keys(70);
     };
     const auto run_start=bridge_trace().size();
-    if (selection_mode && GetWindowTextLengthW(chat)!=0) {
+    if ((selection_mode || hotkey_mode) && GetWindowTextLengthW(chat)!=0) {
         trace("fresh selection fixture unexpectedly nonempty");
         keys->Release(); cleanup(); return 19;
     }
@@ -302,7 +303,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
             observed.find("TSF candidate shelf actually presented",specific)==std::string::npos) result=17;
         else trace("native Rime ni -> real mock worker -> TSF candidate D2D PASS");
     }
-    if (!result && !selection_mode) {
+    if (!result && !selection_mode && !hotkey_mode) {
         const auto prior=bridge_trace().size();
         SetFocus(password);
         if(!pump(50,password) || hagemi::native::focused_window_allows()) result=18;
@@ -375,6 +376,50 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
             }
         }
     }
+    if(!result && hotkey_mode) {
+        // Exercise the actual TSF preserved command API on the owned focused
+        // chat context, without global key hooks or synthetic Alt sequences.
+        const auto prior=bridge_trace().size();
+        ITfDocumentMgr* doc=nullptr;
+        ITfContext* context=nullptr;
+        if(!own_foreground() || manager->GetFocus(&doc)!=S_OK || !doc ||
+           doc->GetTop(&context)!=S_OK || !context) result=23;
+        if(!result) {
+            for(std::size_t i=0;i<3;++i) {
+                BOOL registered=FALSE;
+                const auto key=hagemi::native::hagemi_select_key(i);
+                if(keys->IsPreservedKey(hagemi::native::kHagemiSelectKeyGuids[i],&key,&registered)!=S_OK ||
+                   !registered) { trace("hotkey fixture Alt+1..3 binding unavailable"); result=23; break; }
+            }
+            if(!result) {
+                // Fixture ni has two results; Alt+3 must not fall through to
+                // an unrelated native candidate or authorize a missing row.
+                BOOL eaten=FALSE;
+                const HRESULT hr=keys->SimulatePreservedKey(context,hagemi::native::kHagemiSelectKeyGuids[2],&eaten);
+                if(hr!=S_OK || eaten) result=23;
+                else trace("TSF nonexistent AI row preserved-command refused PASS");
+            }
+        }
+        if(!result) {
+            BOOL eaten=FALSE;
+            const HRESULT hr=keys->SimulatePreservedKey(context,hagemi::native::kHagemiSelectKeyGuids[0],&eaten);
+            if(hr!=S_OK || !eaten || !pump(50,chat)) result=24;
+            wchar_t actual[32]{};
+            if(!result && (GetWindowTextW(chat,actual,32)!=3 || wcscmp(actual,L"\u4f60\u597d\u5440")!=0 ||
+                bridge_trace().find("TSF preserved AI key committed current shelf",prior)==std::string::npos)) result=24;
+            if(!result) trace("TSF Alt+1 preserved-command actual AI text commit PASS");
+            eaten=FALSE;
+            // No active AI shelf after commit; replay cannot insert again.
+            if(!result) {
+                keys->SimulatePreservedKey(context,hagemi::native::kHagemiSelectKeyGuids[0],&eaten);
+                if(eaten || GetWindowTextW(chat,actual,32)!=3 ||
+                   wcscmp(actual,L"\u4f60\u597d\u5440")!=0) result=25;
+                else trace("TSF inactive preserved-command replay refused PASS");
+            }
+        }
+        if(context) context->Release();
+        if(doc) doc->Release();
+    }
     keys->Release();
     cleanup();
     return result;
@@ -389,13 +434,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, INT show) {
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 64;
     selection_mode = argc==2 && std::wcscmp(argv[1],L"--selection-smoke")==0;
-    e2e_mode = selection_mode || (argc == 2 && std::wcscmp(argv[1], L"--e2e-smoke") == 0);
+    hotkey_mode = argc==2 && std::wcscmp(argv[1],L"--hotkey-smoke")==0;
+    e2e_mode = selection_mode || hotkey_mode || (argc == 2 && std::wcscmp(argv[1], L"--e2e-smoke") == 0);
     smoke_mode = e2e_mode || (argc == 2 && std::wcscmp(argv[1], L"--scope-smoke") == 0);
     const bool unexpected = argc != 1 && !smoke_mode;
     LocalFree(argv);
     if (unexpected || (e2e_mode && !hosted_e2e())) return 64;
     if (smoke_mode) SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    trace(selection_mode ? "selection-smoke entered" : (e2e_mode ? "e2e-smoke entered" : "scope-smoke entered"));
+    trace(hotkey_mode ? "hotkey-smoke entered" : (selection_mode ? "selection-smoke entered" : (e2e_mode ? "e2e-smoke entered" : "scope-smoke entered")));
 
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     trace("CoInitializeEx returned");

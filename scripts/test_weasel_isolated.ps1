@@ -190,6 +190,8 @@ patch:
         # with the separate explicit AI selection transaction.
         $selectionResult = Run-Bounded $testHost @('--selection-smoke') 45
         Require-Code $selectionResult 'Synthetic explicit AI candidate and subsequent native selection'
+        $hotkeyResult = Run-Bounded $testHost @('--hotkey-smoke') 45
+        Require-Code $hotkeyResult 'Synthetic TSF preserved Alt+1 command and no replay'
     } finally {
         foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {
             $file = Join-Path $output $name

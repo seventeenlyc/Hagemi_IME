@@ -1,11 +1,26 @@
 #pragma once
 // Shared by the production bridge and isolated synthetic scope probe.
 #include <windows.h>
+#include <cstddef>
 #include <msctf.h>
 #include <inputscope.h>
 #include <oleauto.h>
 
 namespace hagemi::native {
+// Experimental TSF Alt+1..3 commands, registered only in the dedicated
+// opted-in synthetic test host; ordinary applications remain unaffected.
+inline constexpr GUID kHagemiSelectKeyGuids[3] = {
+    {0x7cd140a1,0x2471,0x4d6b,{0x8d,0xf3,0x57,0x49,0x35,0x24,0xb8,0x01}},
+    {0x7cd140a1,0x2471,0x4d6b,{0x8d,0xf3,0x57,0x49,0x35,0x24,0xb8,0x02}},
+    {0x7cd140a1,0x2471,0x4d6b,{0x8d,0xf3,0x57,0x49,0x35,0x24,0xb8,0x03}}
+};
+inline TF_PRESERVEDKEY hagemi_select_key(std::size_t index) {
+    TF_PRESERVEDKEY key{};
+    key.uVKey=static_cast<UINT>('1'+index);
+    key.uModifiers=TF_MOD_ALT;
+    return key;
+}
+
 // Windows inputscope.h declares this property identifier; some SDKs omit its
 // import-library definition. The identifier is a value, not a DLL function.
 constexpr GUID kInputScopeProperty{0x1713dd5a, 0x68e7, 0x4a5b,
