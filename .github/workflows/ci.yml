@@ -87,6 +87,18 @@ jobs:
         env:
           HAGEMI_ALLOW_ISOLATED_WIN_CRED_TEST: "1"
         run: ctest --test-dir build-config-store-release -C Release -V --no-tests=error
+      - name: Configure Agent consent model Debug tests
+        run: cmake -S src/agent_consent -B build-agent-consent -DCMAKE_BUILD_TYPE=Debug
+      - name: Agent consent Debug build and tests
+        run: |
+          cmake --build build-agent-consent --config Debug --parallel 2
+          ctest --test-dir build-agent-consent -C Debug --output-on-failure --no-tests=error
+      - name: Configure Agent consent model Release tests
+        run: cmake -S src/agent_consent -B build-agent-consent-release -DCMAKE_BUILD_TYPE=Release
+      - name: Agent consent Release build and tests
+        run: |
+          cmake --build build-agent-consent-release --config Release --parallel 2
+          ctest --test-dir build-agent-consent-release -C Release --output-on-failure --no-tests=error
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5

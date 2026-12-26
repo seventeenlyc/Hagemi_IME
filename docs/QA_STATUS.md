@@ -35,3 +35,8 @@
 - Independent second review: staged/atomic source pin check (negative mismatch leaves no checkout), strict unsigned decimal request IDs (no wraparound), hex-framed candidates and count/size cap, no retained last_committed, unknown/sensitive mock composing pass-through, bounded AI candidates. Linux 4 tests and negative pin test passed. Added Windows-only asynchronous private-child STDIO client with handle inheritance restricted to its three pipes, latest-wins/cancel and bounded response/deadline; actual Windows compilation/process smoke pending. No actual Weasel TSF integration yet; never pass unknown/ambiguous privacy classification.
 
 - Original native baseline and Windows worker transport both passed; latest pre-bridge head 9493c87775190a8bbe0b5f89009306f18476e1a5e0f33531ea526061241c5d5e ran PR CI 51915351642 all 4 jobs success. This commit adds a tracked native TSF preview patch, dedicated synthetic test host, and build-only automated patched DLL/worker compilation. Patch apply checked locally against official source; Windows native CI and actual isolated desktop typing/rendering remain pending. Preview is not selectable and cannot access other applications.
+
+
+## 2026-12-26 Agent consent model QA
+
+R1 original offline Debug/Release/UBSan passed. Independent checks identified missing authoritative host, invalid context retention, stale-context submission after invalidation, cross-instance ID collisions on edited instance marker, and invisible summaries. Doulong took over (no second rework), made host context mandatory, bound the full shown plan and qualified IDs, revoked on invalid context/focus loss, hardened Unicode and checked all three local builds. Windows/Linux Debug and Release CI pending. No actual external tool execution.
