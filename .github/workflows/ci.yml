@@ -70,6 +70,23 @@ jobs:
         run: |
           cmake --build build-provider-wire-release --config Release --parallel 2
           ctest --test-dir build-provider-wire-release -C Release --output-on-failure --no-tests=error
+      - name: Configure independent configuration-store Debug tests
+        run: cmake -S src/config_store -B build-config-store -DCMAKE_BUILD_TYPE=Debug
+      - name: Config store Debug build
+        run: cmake --build build-config-store --config Debug --parallel 2
+      - name: Config store Debug memory and gate tests
+        run: ctest --test-dir build-config-store -C Debug --output-on-failure --no-tests=error
+      - name: Configure independent configuration-store Release tests
+        run: cmake -S src/config_store -B build-config-store-release -DCMAKE_BUILD_TYPE=Release
+      - name: Config store Release build
+        run: cmake --build build-config-store-release --config Release --parallel 2
+      - name: Config store Release memory and gate tests
+        run: ctest --test-dir build-config-store-release -C Release --output-on-failure --no-tests=error
+      - name: Hosted disposable Windows synthetic configuration vault test
+        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted' && runner.os == 'Windows'
+        env:
+          HAGEMI_ALLOW_ISOLATED_WIN_CRED_TEST: "1"
+        run: ctest --test-dir build-config-store-release -C Release -V --no-tests=error
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5

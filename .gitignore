@@ -16,3 +16,6 @@ test_settings_mock.cfg
 
 /build-provider-wire/
 /build-provider-wire-release/
+
+/build-config-store/
+/build-config-store-release/

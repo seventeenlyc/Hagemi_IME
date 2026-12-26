@@ -16,6 +16,8 @@
 - Revisions `f7995ca1` and `d28ffb5f`: actual hosted synthetic Windows N/I events now reach native TSF and the real Rime server. Both alphabet keydowns were accepted and actual composing responses were observed. Worker submission or rendering is still unproven (exit 17); repeat scope and D2D independent tests and cleanup passed. The next revision adds canonical COM identity comparison and fixed gate / actual response stage diagnostics, plus explicit synthetic inline-preedit schema style. No privacy gate relaxed.
 - `d28ffb5f` provider wire Windows/Linux Debug and Release CTest 2/2 in all four configurations (PR run [51943279132](https://github.com/seventeenlyc/Hagemi_IME/actions/runs/51943279132)), offline adapter QA complete. No HTTP model call.
 
+- CONFIG-STORE r1: authenticated complete delivery, independent three configurations passed; added alias-safe bounded buffer replacement, strict printable-token format and stronger isolated actual Windows read/write/overwrite/malformed/status/cleanup fixture. Integrated module is not yet connected to Worker/settings, hosted Windows actual fixture pending.
+
 ## Earlier historical development records (not current status)
 
 - Small Hagemi delivered Weasel 0.18.0 route, source stubs and palette. Independent review highlighted fail-closed privacy, exact response matching, native build and provenance.
