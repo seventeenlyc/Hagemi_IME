@@ -72,7 +72,13 @@ try {
     if (![Environment]::UserInteractive) {
         throw 'Scope test unavailable: hosted Windows session is not interactive; registration alone is not runtime acceptance.'
     }
-    $scopeResult = Run-Bounded $testHost @('--scope-smoke')
+    $tracePath = Join-Path $output 'hagemi_scope_smoke.trace'
+    if (Test-Path $tracePath) { throw 'Unexpected pre-existing test trace' }
+    try {
+        $scopeResult = Run-Bounded $testHost @('--scope-smoke')
+    } finally {
+        if (Test-Path $tracePath) { Get-Content -LiteralPath $tracePath | Write-Host }
+    }
     switch ($scopeResult) {
         0 { Write-Host 'Synthetic real TSF scope probe PASS: chat allows; password and default refuse.' }
         1 { throw 'Synthetic host InputScope/window setup failed.' }

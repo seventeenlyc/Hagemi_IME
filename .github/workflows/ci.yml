@@ -44,6 +44,12 @@ jobs:
         run: cmake --build build-settings --config Release --parallel 2
       - name: Settings config regression (Release)
         run: ctest --test-dir build-settings -C Release --output-on-failure
+      - name: Configure standalone shelf regression (Release)
+        run: cmake -S . -B build-shelf-release -DHAGEMI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Build shelf regression (Release)
+        run: cmake --build build-shelf-release --config Release --target test_ai_shelf
+      - name: AI shelf regression (Release)
+        run: ctest --test-dir build-shelf-release -C Release -R "^ai_shelf$" --output-on-failure
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5
