@@ -15,8 +15,7 @@ Linux: `make test`（C++20、Python 3）；Windows / Linux: `cmake -S . -B build
 
 ### Windows 原生编译（开发预览，非安装包）
 
-打开 **Developer PowerShell for VS 2022**，确保已安装 Desktop development with C++、
-Windows SDK、CMake、Git、Python、NuGet CLI 与 PowerShell 7。先在仓库根目录执行：
+打开 **Developer PowerShell for VS 2022 或 VS 2026**。项目固定使用 **MSVC v143**（x86/x64）、对应 v143 的 **ATL 与 MFC**，以及 Windows SDK、支持所选 VS 版本的 CMake、Git for Windows（含 bash）、Python、独立 NuGet CLI、PowerShell 7、aria2 与 7-Zip。VS 2026 默认 v145 不可替代 v143，也不要混用两个版本的 ATL/MFC。VS Installer 可在单个组件中补装 v143 C++ x64/x86、v143 ATL、v143 MFC；脚本不会自动安装组件。先在仓库根目录执行：
 
 ```powershell
 .\scripts\build_weasel_native.ps1 -PreflightOnly
@@ -26,8 +25,7 @@ Windows SDK、CMake、Git、Python、NuGet CLI 与 PowerShell 7。先在仓库�
 .\scripts\build_weasel_native.ps1 -Fresh
 ```
 
-`-PreflightOnly` 仅检查命令是否存在并报告旧构建目录，不下载或修改文件；它不能保证
-所有 SDK/依赖都已齐全。缺 CMake 时通过 VS Installer 的 CMake 工具组件或官方 CMake
+`-PreflightOnly` 检查命令、CMake generator、实际 v143 编译器与 ATL/MFC 文件，并报告旧构建目录，不下载或改动仓库；仍不能保证全部 SDK/依赖。VS 2026 下 Boost 1.84.0 使用显式 v143 双架构 setup，而非依赖旧版本自动发现 Visual Studio；VS 2026 这条构建路径需使用 ASCII 安装与 checkout 路径。缺 CMake 时通过 VS Installer 的 CMake 工具组件或官方 CMake
 安装包安装，并重开终端。旧 `vendor/weasel` 与 `build-native-components` 仅在显式
 `-Fresh` 时改名归档到独立的 `.hagemi-build-backups/native-*`，不会清理原有备份。
 请确保没有其他进程正在编辑或构建此 checkout。构建输出位于

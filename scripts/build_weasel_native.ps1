@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # Check all commands before archiving, downloading or applying any patch.
-$Required = @('git', 'python', 'cmake', 'msbuild', 'nuget', 'pwsh', 'cmd.exe')
+$Required = @('git', 'python', 'cmake', 'msbuild', 'nuget', 'pwsh', 'cmd.exe', 'aria2c', '7z', 'bash', 'cscript.exe')
 $Missing = @()
 foreach ($Tool in $Required) {
     if (-not (Get-Command $Tool -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -18,9 +18,14 @@ foreach ($Tool in $Required) {
 }
 if ($Missing.Count -ne 0) {
     throw ("Missing native build tools: " + ($Missing -join ', ') + 
-        ". Open Developer PowerShell for VS 2022; install Desktop development with C++, Windows SDK, CMake, Python, Git, NuGet CLI and PowerShell 7 as needed. Nothing has been moved, downloaded or patched.")
+        ". Open Developer PowerShell for VS 2022 or VS 2026; install MSVC v143, Windows SDK, CMake, Python, Git for Windows, NuGet CLI, PowerShell 7, aria2 and 7-Zip as needed. Nothing has been moved, downloaded or patched.")
 }
-Write-Host 'Native build command preflight passed (presence only).'
+. (Join-Path $PSScriptRoot 'native_build_environment.ps1')
+$Toolchain = Get-HagemiNativeToolchain
+if ($Toolchain.Major -eq 18 -and ($Root -match '[^\x20-\x7e]' -or $Toolchain.Root -match '[^\x20-\x7e]')) {
+    throw 'Boost 1.84 VS 2026 setup wrappers require ASCII checkout and VS installation paths.'
+}
+Write-Host "Native build preflight passed: $($Toolchain.Generator), v143 $($Toolchain.Version), ATL/MFC headers and libraries."
 function Run-Native {
     param([string]$Exe, [string[]]$Arguments)
     & $Exe @Arguments
@@ -31,6 +36,7 @@ if ($PreflightOnly) {
     Run-Native 'python' @($WorkspaceHelper, '--preflight-only')
     return
 }
+Enter-HagemiNativeToolchain $Toolchain
 # Serialize builds in this Windows login session for this checkout. No lock
 # file is left behind after a crash; the next run still archives partial work.
 $Sha = [System.Security.Cryptography.SHA256]::Create()
@@ -56,10 +62,10 @@ try {
     if ($fixtureMode) {
         $json = Join-Path $NativeComponents 'provider-json'
         Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_provider_json.py'), '--output-dir', $json)
-        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', 'Visual Studio 17 2022', '-A', 'x64', '-DHAGEMI_BUILD_TESTS=OFF',
+        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', $Toolchain.Generator, '-A', 'x64', '-T', 'v143', '-DHAGEMI_BUILD_TESTS=OFF',
             '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON', "-DHAGEMI_PROVIDER_JSON_INCLUDE=$json")
     } else {
-        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', 'Visual Studio 17 2022', '-A', 'x64', '-DHAGEMI_BUILD_TESTS=OFF',
+        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', $Toolchain.Generator, '-A', 'x64', '-T', 'v143', '-DHAGEMI_BUILD_TESTS=OFF',
             '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF')
     }
     Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
@@ -71,7 +77,12 @@ try {
         $env:boost_version = '1.84.0'
         $env:BOOST_ROOT = Join-Path $Weasel 'deps\boost_1_84_0'
         $env:RELEASE_BUILD = '1'
-        Run-Native 'cmd.exe' @('/c','install_boost.bat')
+        if ($Toolchain.Major -eq 18) {
+            Build-HagemiBoostOnVs2026 $Toolchain $env:BOOST_ROOT
+        } else {
+            Run-Native 'cmd.exe' @('/c','install_boost.bat')
+        }
+        Assert-HagemiBoostReleaseLibraries $env:BOOST_ROOT
         # Stable WinSparkle source and pinned patch from the Weasel commit.
         Run-Native 'git' @('clone','--depth','1','--branch','v0.9.2','https://github.com/vslavik/winsparkle.git','winsparkle')
         Push-Location winsparkle
@@ -81,8 +92,8 @@ try {
             Run-Native 'git' @('submodule','update','--init','--recursive')
             Run-Native 'git' @('apply','..\bundled_winsparkle.patch')
             Run-Native 'nuget' @('restore')
-            Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=x64','WinSparkle.sln')
-            Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=Win32','WinSparkle.sln')
+            Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=x64','-p:PlatformToolset=v143','WinSparkle.sln')
+            Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=Win32','-p:PlatformToolset=v143','WinSparkle.sln')
         } finally { Pop-Location }
         Copy-Item winsparkle\x64\Release\WinSparkle.dll output\
         Copy-Item winsparkle\x64\Release\WinSparkle.lib lib64\
@@ -109,6 +120,7 @@ try {
         foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe','output\hagemi_worker.exe','output\HagemiPreviewTestHost.exe')) {
             if (!(Test-Path $file -PathType Leaf)) { throw "Expected native artifact missing: $file" }
             $info = Get-Item $file
+            if ($info.Length -le 0) { throw "Empty native artifact: $file" }
             Write-Host "Built $($info.Name), $($info.Length) bytes"
         }
         Write-Host 'Native Weasel x86/x64 experimental bridge build succeeded; no system registration performed.'
