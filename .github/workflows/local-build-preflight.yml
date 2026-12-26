@@ -1,0 +1,68 @@
+name: Local build workspace safety
+on:
+  push:
+    branches: ["ai/**"]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  workspace:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build archive tests (offline)
+        run: python tests/test_prepare_native_workspace.py
+      - name: Provider dependency transient retry tests (offline)
+        run: python tests/test_fetch_provider_json.py
+      - uses: microsoft/setup-msbuild@v2
+        if: runner.os == 'Windows'
+      - name: Windows native tool preflight (no build)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/build_weasel_native.ps1 -PreflightOnly
+          if (Test-Path vendor/weasel) { throw 'Preflight unexpectedly created vendor source' }
+          if (Test-Path build-native-components) { throw 'Preflight unexpectedly created build output' }
+          if (Test-Path .hagemi-build-backups) { throw 'Preflight unexpectedly created archive' }
+      - name: VS 2026 Boost configuration and artifact checks (offline fixtures)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/test_native_build_environment.ps1
+      - name: Missing tool fails before archive or source writes
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path vendor/weasel -Force | Out-Null
+          Set-Content -LiteralPath vendor/weasel/sentinel.txt -Value 'keep'
+          $old = $env:PATH
+          $failure = $null
+          try {
+            $env:PATH = ''
+            try { ./scripts/build_weasel_native.ps1 -Fresh }
+            catch { $failure = $_.Exception.Message }
+          } finally { $env:PATH = $old }
+          if (!$failure -or $failure -notlike '*Missing native build tools*') { throw 'Expected missing-tool error' }
+          if ((Get-Content -LiteralPath vendor/weasel/sentinel.txt) -ne 'keep') { throw 'Preflight changed prior source' }
+          if (Test-Path .hagemi-build-backups) { throw 'Missing-tool check created archive' }

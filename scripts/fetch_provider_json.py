@@ -3,6 +3,8 @@ import argparse
 import hashlib
 import os
 import pathlib
+import time
+import urllib.error
 import urllib.request
 
 BASE = "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/"
@@ -16,6 +18,24 @@ FILES = (
 def verified(data, expected):
     return hashlib.sha256(data).hexdigest() == expected
 
+# Retry only explicitly transient HTTP responses from the same pinned URL.
+_RETRYABLE_HTTP_STATUS = frozenset((429, 500, 502, 503, 504))
+_RETRY_DELAYS_SECONDS = (1, 2, 4)
+
+def fetch_bounded(url, limit):
+    for attempt in range(len(_RETRY_DELAYS_SECONDS) + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return response.read(limit + 1)
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            exc.close()
+            if status not in _RETRYABLE_HTTP_STATUS or attempt == len(_RETRY_DELAYS_SECONDS):
+                raise
+            delay = _RETRY_DELAYS_SECONDS[attempt]
+            print(f"Transient dependency HTTP {status}; retrying in {delay}s")
+            time.sleep(delay)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=pathlib.Path, required=True)
@@ -27,8 +47,7 @@ def main():
                 print(f"Verified existing {local_name}")
                 continue
             raise SystemExit(f"Refusing mismatched existing dependency: {local_name}")
-        with urllib.request.urlopen(BASE + rel, timeout=30) as response:
-            data = response.read(limit+1)
+        data = fetch_bounded(BASE + rel, limit)
         if len(data) > limit or not verified(data, expected):
             raise SystemExit(f"Pinned dependency content mismatch: {local_name}")
         target.parent.mkdir(parents=True, exist_ok=True)
