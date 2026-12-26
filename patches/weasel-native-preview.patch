@@ -109,7 +109,7 @@ index 69cb578..a7b6b26 100644
    // guidatom for the display attibute.
    TfGuidAtom _gaDisplayAttributeInput;
 diff --git a/WeaselTSF/WeaselTSF.vcxproj b/WeaselTSF/WeaselTSF.vcxproj
-index 3ed8045..e3dcc84 100644
+index 3ed8045..990becf 100644
 --- a/WeaselTSF/WeaselTSF.vcxproj
 +++ b/WeaselTSF/WeaselTSF.vcxproj
 @@ -164,7 +164,7 @@
@@ -121,15 +121,6 @@ index 3ed8045..e3dcc84 100644
        <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
        <MinimalRebuild>true</MinimalRebuild>
        <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
-@@ -182,7 +182,7 @@
-       <SubSystem>Windows</SubSystem>
-       <TargetMachine>MachineX86</TargetMachine>
-       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
--      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-+      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;msctf.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-     </Link>
-     <ResourceCompile>
-       <AdditionalIncludeDirectories>$(SolutionDir)\include</AdditionalIncludeDirectories>
 @@ -194,7 +194,7 @@
    <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
      <ClCompile>
@@ -139,15 +130,6 @@ index 3ed8045..e3dcc84 100644
        <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
        <MinimalRebuild>true</MinimalRebuild>
        <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
-@@ -211,7 +211,7 @@
-       <GenerateDebugInformation>true</GenerateDebugInformation>
-       <SubSystem>Windows</SubSystem>
-       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
--      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-+      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;msctf.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-     </Link>
-     <ResourceCompile>
-       <AdditionalIncludeDirectories>$(SolutionDir)\include</AdditionalIncludeDirectories>
 @@ -222,7 +222,7 @@
      <ClCompile>
        <Optimization>MaxSpeed</Optimization>
@@ -157,15 +139,6 @@ index 3ed8045..e3dcc84 100644
        <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
        <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
        <FunctionLevelLinking>true</FunctionLevelLinking>
-@@ -242,7 +242,7 @@
-       <EnableCOMDATFolding>true</EnableCOMDATFolding>
-       <TargetMachine>MachineX86</TargetMachine>
-       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
--      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-+      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;msctf.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-     </Link>
-     <ResourceCompile>
-       <AdditionalIncludeDirectories>$(SolutionDir)\include</AdditionalIncludeDirectories>
 @@ -256,7 +256,7 @@
      <ClCompile>
        <Optimization>MaxSpeed</Optimization>
@@ -175,15 +148,6 @@ index 3ed8045..e3dcc84 100644
        <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
        <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
        <FunctionLevelLinking>true</FunctionLevelLinking>
-@@ -275,7 +275,7 @@
-       <OptimizeReferences>true</OptimizeReferences>
-       <EnableCOMDATFolding>true</EnableCOMDATFolding>
-       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
--      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-+      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;msctf.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-     </Link>
-     <ResourceCompile>
-       <AdditionalIncludeDirectories>$(SolutionDir)\include</AdditionalIncludeDirectories>
 @@ -291,7 +291,7 @@
      </Midl>
      <ClCompile>
@@ -193,15 +157,6 @@ index 3ed8045..e3dcc84 100644
        <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
        <MinimalRebuild>true</MinimalRebuild>
        <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
-@@ -310,7 +310,7 @@
-       <TargetMachine>MachineX64</TargetMachine>
-       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
-       <ProgramDatabaseFile>$(OutDir)weaselx64.pdb</ProgramDatabaseFile>
--      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-+      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;msctf.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-     </Link>
-     <ResourceCompile>
-       <AdditionalIncludeDirectories>$(SolutionDir)\include</AdditionalIncludeDirectories>
 @@ -324,7 +324,7 @@
      <Midl />
      <ClCompile>
@@ -211,15 +166,6 @@ index 3ed8045..e3dcc84 100644
        <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
        <MinimalRebuild>true</MinimalRebuild>
        <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
-@@ -342,7 +342,7 @@
-       <SubSystem>Windows</SubSystem>
-       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
-       <ProgramDatabaseFile>$(OutDir)weaselx64.pdb</ProgramDatabaseFile>
--      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-+      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;msctf.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-     </Link>
-     <ResourceCompile>
-       <AdditionalIncludeDirectories>$(SolutionDir)\include</AdditionalIncludeDirectories>
 @@ -359,7 +359,7 @@
      <ClCompile>
        <Optimization>MaxSpeed</Optimization>
@@ -229,15 +175,6 @@ index 3ed8045..e3dcc84 100644
        <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
        <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
        <FunctionLevelLinking>true</FunctionLevelLinking>
-@@ -379,7 +379,7 @@
-       <EnableCOMDATFolding>true</EnableCOMDATFolding>
-       <TargetMachine>MachineX64</TargetMachine>
-       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
--      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-+      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;msctf.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-     </Link>
-     <ResourceCompile>
-       <AdditionalIncludeDirectories>$(SolutionDir)\include</AdditionalIncludeDirectories>
 @@ -394,7 +394,7 @@
      <ClCompile>
        <Optimization>MaxSpeed</Optimization>
@@ -247,15 +184,6 @@ index 3ed8045..e3dcc84 100644
        <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
        <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
        <FunctionLevelLinking>true</FunctionLevelLinking>
-@@ -413,7 +413,7 @@
-       <OptimizeReferences>true</OptimizeReferences>
-       <EnableCOMDATFolding>true</EnableCOMDATFolding>
-       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
--      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-+      <AdditionalDependencies>Usp10.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dcomp.lib;shcore.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;msctf.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
-     </Link>
-     <ResourceCompile>
-       <AdditionalIncludeDirectories>$(SolutionDir)\include</AdditionalIncludeDirectories>
 @@ -477,6 +477,13 @@
      <ClCompile Include="TextEditSink.cpp" />
      <ClCompile Include="ThreadMgrEventSink.cpp" />
