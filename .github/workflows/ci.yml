@@ -38,6 +38,12 @@ jobs:
         run: cmake --build build --config Debug --parallel 2
       - name: Unit and local worker-process tests
         run: ctest --test-dir build -C Debug --output-on-failure
+      - name: Configure independent settings UI (Release, offline)
+        run: cmake -S settings_ui -B build-settings -DCMAKE_BUILD_TYPE=Release
+      - name: Build settings UI and model
+        run: cmake --build build-settings --config Release --parallel 2
+      - name: Settings config regression (Release)
+        run: ctest --test-dir build-settings -C Release --output-on-failure
   upstream-pin:
     runs-on: ubuntu-latest
     timeout-minutes: 5

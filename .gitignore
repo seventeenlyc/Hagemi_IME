@@ -3,3 +3,8 @@
 /vendor/weasel/
 __pycache__/
 /build-native-components/
+
+/build-settings/
+/settings_ui/build/
+settings_mock.cfg
+test_settings_mock.cfg
