@@ -18,11 +18,12 @@ side-by-side production acceptance result.
 - Both automatic/manual upstream updating and the legacy automatic server
   launcher are disabled. Manual isolated startup is still used for CI.
 - Original setup exe has a no-side-effect unsupported entry point;
-  legacy install/uninstall batches fail immediately; compiling the original
+  legacy install/uninstall, start/stop and schema-config batches fail immediately; compiling the original
   NSIS script errors. No installed system directory files are touched by the patch.
+- The schema-download button is disabled and its handler is a no-op; build-time recipe fetch is separate. Upstream help/wiki hyperlinks and nonfunctional tray update entry remain for later branding removal. The original WinSparkle binary may still be present in the developer ZIP but is not initialized or called.
 - Hosted smoke checks new COM registration paths separately for x86/x64,
-  absence of the prior COM/TIP keys before, during and after the isolated test,
-  and existing synthetic input path. A static guard checks actual patched source.
+  Apartment threading, absence of the prior COM/TIP keys before, during and after the isolated test, verifies the retired setup executable returns unsupported,
+  and existing synthetic input path. TSF unregister uses its API rather than guessing registry hives. A static guard checks actual patched source.
 
 Remaining before installer: independent executable/DLL filenames and registered
 installation paths, independent ARP/autostart and upgrade/rollback/uninstall,

@@ -110,24 +110,70 @@ index ecefe6e..21ac462 100644
      LOG(ERROR) << "Error creating WeaselDeployerMutex.";
      return 1;
 diff --git a/WeaselDeployer/SwitcherSettingsDialog.cpp b/WeaselDeployer/SwitcherSettingsDialog.cpp
-index 5a30179..ed9c803 100644
+index 5a30179..d38e175 100644
 --- a/WeaselDeployer/SwitcherSettingsDialog.cpp
 +++ b/WeaselDeployer/SwitcherSettingsDialog.cpp
-@@ -113,12 +113,8 @@ LRESULT SwitcherSettingsDialog::OnClose(UINT, WPARAM, LPARAM, BOOL&) {
+@@ -96,7 +96,7 @@ LRESULT SwitcherSettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
+   hotkeys_.EnableWindow(FALSE);
  
- LRESULT SwitcherSettingsDialog::OnGetSchemata(WORD, WORD, HWND hWndCtl, BOOL&) {
-   HKEY hKey;
+   get_schemata_.Attach(GetDlgItem(IDC_GET_SCHEMATA));
+-  get_schemata_.EnableWindow(TRUE);
++  get_schemata_.EnableWindow(FALSE);
+ 
+   Populate();
+   InitCtrlRects();
+@@ -111,49 +111,8 @@ LRESULT SwitcherSettingsDialog::OnClose(UINT, WPARAM, LPARAM, BOOL&) {
+   return 0;
+ }
+ 
+-LRESULT SwitcherSettingsDialog::OnGetSchemata(WORD, WORD, HWND hWndCtl, BOOL&) {
+-  HKEY hKey;
 -  std::wstring hPath;
 -  if (is_wow64())
 -    hPath = _T("Software\\WOW6432Node\\Rime\\Weasel");
 -  else
 -    hPath = _T("Software\\Rime\\Weasel");
 -  LSTATUS ret = RegOpenKey(HKEY_LOCAL_MACHINE, hPath.c_str(), &hKey);
-+  LSTATUS ret = RegOpenKeyExW(HKEY_LOCAL_MACHINE, HAGEMI_REG_INPUT_W, 0,
-+                              KEY_READ | KEY_WOW64_64KEY, &hKey);
-   if (ret == ERROR_SUCCESS) {
-     WCHAR value[MAX_PATH];
-     DWORD len = sizeof(value);
+-  if (ret == ERROR_SUCCESS) {
+-    WCHAR value[MAX_PATH];
+-    DWORD len = sizeof(value);
+-    DWORD type = 0;
+-    DWORD data = 0;
+-    ret =
+-        RegQueryValueExW(hKey, L"WeaselRoot", NULL, &type, (LPBYTE)value, &len);
+-    if (ret == ERROR_SUCCESS && type == REG_SZ) {
+-      WCHAR parameters[MAX_PATH + 37];
+-      wcscpy_s<_countof(parameters)>(
+-          parameters,
+-          (std::wstring(L"/k \"") + value + L"\\rime-install.bat\"").c_str());
+-      SHELLEXECUTEINFOW cmd = {sizeof(SHELLEXECUTEINFO),
+-                               SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+-                               hWndCtl,
+-                               L"open",
+-                               L"cmd",
+-                               parameters,
+-                               NULL,
+-                               SW_SHOW,
+-                               NULL,
+-                               NULL,
+-                               NULL,
+-                               NULL,
+-                               NULL,
+-                               NULL,
+-                               NULL};
+-      ShellExecuteExW(&cmd);
+-      WaitForSingleObject(cmd.hProcess, INFINITE);
+-      CloseHandle(cmd.hProcess);
+-      api_->load_settings(reinterpret_cast<RimeCustomSettings*>(settings_));
+-      Populate();
+-    }
+-  }
+-  RegCloseKey(hKey);
++LRESULT SwitcherSettingsDialog::OnGetSchemata(WORD, WORD, HWND, BOOL&) {
++  // Preview accepts only its bundled offline schemas.
+   return 0;
+ }
+ 
 diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.cpp
 index b159aa9..ab2516a 100644
 --- a/WeaselDeployer/WeaselDeployer.cpp
@@ -493,10 +539,19 @@ index c5d28b9..b8a3f2e 100644
 -    {0xa9, 0x6d, 0xce, 0xc7, 0xc5, 0x0e, 0x0e, 0xae}};
 +const GUID GUID_IME_MODE_PRESERVED_KEY = hagemi::identity::kPreservedMode;
 diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
-index 41d8f0d..430db13 100644
+index 41d8f0d..c9cc6a7 100644
 --- a/WeaselTSF/LanguageBar.cpp
 +++ b/WeaselTSF/LanguageBar.cpp
-@@ -34,15 +34,7 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
+@@ -19,6 +19,8 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
+     mii.dwTypeData = NULL;
+     if (GetMenuItemInfo(hMenu, i, TRUE, &mii)) {
+       UINT id = mii.wID;
++      if (id == ID_WEASELTRAY_RERUN_SERVICE || id == ID_WEASELTRAY_CHECKUPDATE)
++        continue;
+       if (mii.fType == MFT_SEPARATOR)
+         pTfMenu->AddMenuItem(id, TF_LBMENUF_SEPARATOR, NULL, NULL, NULL, 0,
+                              NULL);
+@@ -34,15 +36,7 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
    }
  }
  
@@ -513,7 +568,7 @@ index 41d8f0d..430db13 100644
  
  static bool open(const std::wstring& path) {
    return (uintptr_t)ShellExecuteW(NULL, L"open", path.c_str(), NULL, NULL,
-@@ -105,7 +97,7 @@ STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
+@@ -105,7 +99,7 @@ STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
    pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
                     TF_LBI_STYLE_SHOWNINTRAY;
    pInfo->ulSort = 1;
@@ -522,7 +577,7 @@ index 41d8f0d..430db13 100644
    return S_OK;
  }
  
-@@ -221,7 +213,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
+@@ -221,7 +215,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
  }
  
  STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
@@ -531,7 +586,11 @@ index 41d8f0d..430db13 100644
    return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
  }
  
-@@ -299,22 +291,16 @@ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
+@@ -296,25 +290,20 @@ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
+   std::wstring dir{};
+   switch (wID) {
+     case ID_WEASELTRAY_RERUN_SERVICE:
++      return;  // preview: no installed service to restart
      case ID_WEASELTRAY_INSTALLDIR:
        if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetWeaselRegName(),
                              L"WeaselRoot", dir) == ERROR_SUCCESS) {
@@ -542,7 +601,7 @@ index 41d8f0d..430db13 100644
 -          });
 -          th.detach();
 -        } else
-+        if (wID == ID_WEASELTRAY_INSTALLDIR && !dir.empty())
++        if (!dir.empty())
            open(dir);
        }
        break;
@@ -558,18 +617,45 @@ index 41d8f0d..430db13 100644
        }
        if (!dir.empty() && fs::exists(dir))
 diff --git a/WeaselTSF/Register.cpp b/WeaselTSF/Register.cpp
-index 2a9c8f3..05c1857 100644
+index 2a9c8f3..5d68e83 100644
 --- a/WeaselTSF/Register.cpp
 +++ b/WeaselTSF/Register.cpp
-@@ -6,7 +6,7 @@
+@@ -6,7 +6,6 @@
  #define CLSID_STRLEN 38  // strlen("{xxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxx}")
  
  static const char c_szInfoKeyPrefix[] = "CLSID\\";
 -static const char c_szTipKeyPrefix[] = "Software\\Microsft\\CTF\\TIP\\";
-+static const char c_szTipKeyPrefix[] = "Software\\Microsoft\\CTF\\TIP\\";
  static const char c_szInProcSvr32[] = "InprocServer32";
  static const char c_szModelName[] = "ThreadingModel";
  
+@@ -219,11 +218,6 @@ void UnregisterServer() {
+   memcpy(achIMEKey, c_szInfoKeyPrefix, sizeof(c_szInfoKeyPrefix) - 1);
+   RecurseDeleteKeyA(HKEY_CLASSES_ROOT, achIMEKey);
+ 
+-  // On Windows 8, we need to manually delete the registry key for our TIP
+-  char tipKey[ARRAYSIZE(c_szTipKeyPrefix) + CLSID_STRLEN];
+-  if (!CLSIDToStringA(c_clsidTextService,
+-                      tipKey + ARRAYSIZE(c_szTipKeyPrefix) - 1))
+-    return;
+-  memcpy(tipKey, c_szTipKeyPrefix, sizeof(c_szTipKeyPrefix) - 1);
+-  RecurseDeleteKeyA(HKEY_CLASSES_ROOT, tipKey);
++  // TIP profiles are removed through ITfInputProcessorProfileMgr by DllUnregisterServer;
++  // do not guess registry hives or delete profile trees directly.
+ }
+diff --git a/WeaselTSF/Server.cpp b/WeaselTSF/Server.cpp
+index e9a3633..7a57b8c 100644
+--- a/WeaselTSF/Server.cpp
++++ b/WeaselTSF/Server.cpp
+@@ -79,6 +79,9 @@ static void BuildGlobalObjects() {
+ }
+ 
+ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppvObject) {
++  if (!ppvObject) return E_INVALIDARG;
++  *ppvObject = nullptr;
++  if (!IsEqualCLSID(rclsid, c_clsidTextService)) return CLASS_E_CLASSNOTAVAILABLE;
+   if (g_classFactory == NULL) {
+     EnterCriticalSection(&g_cs);
+     if (g_classFactory == NULL)
 diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
 index 091b11a..04353a2 100644
 --- a/WeaselTSF/WeaselTSF.cpp
@@ -672,6 +758,19 @@ index a83b1ea..979705d 100644
        CW_USEDEFAULT, CW_USEDEFAULT, 10, 10, parent, nullptr, hInstance, this);
    if (m_hWnd) {
      if (!m_pD2D) {
+diff --git a/build.bat b/build.bat
+index f799860..7533626 100644
+--- a/build.bat
++++ b/build.bat
+@@ -288,7 +288,7 @@ rem ---------------------------------------------------------------------------
+ :build_data
+   copy %WEASEL_ROOT%\LICENSE.txt output\
+   copy %WEASEL_ROOT%\README.md output\README.txt
+-  copy %WEASEL_ROOT%\plum\rime-install.bat output\
++  rem Preview does not distribute the upstream runtime schema installer.
+   set plum_dir=plum
+   set rime_dir=output/data
+   set WSLENV=plum_dir:rime_dir
 diff --git a/include/WeaselConstants.h b/include/WeaselConstants.h
 index 658ce9b..d9a8799 100644
 --- a/include/WeaselConstants.h
@@ -814,6 +913,57 @@ index b00ca91..246d7f8 100644
  !include FileFunc.nsh
  !include LogicLib.nsh
  !include MUI2.nsh
+diff --git a/output/rime-install-config.bat b/output/rime-install-config.bat
+index 7dfc62a..661d537 100644
+--- a/output/rime-install-config.bat
++++ b/output/rime-install-config.bat
+@@ -1,22 +1,3 @@
+-rem Location of download cache
+-rem set download_cache_dir=%TEMP%
+-
+-rem Do not update packages; only download missing files.
+-rem CAUTION: may suffer from incomplete downloads.
+-rem set no_update=1
+-
+-rem Rime configuration manager and downloaded packages
+-set plum_dir=%APPDATA%\plum
+-
+-rem Location of Rime user directory
+-rem set rime_dir=%APPDATA%\Rime
+-
+-set key=HKEY_CURRENT_USER\SOFTWARE\Rime\Weasel
+-set name=RimeUserDir
+-for /f "tokens=2*" %%a in ('reg query "%key%" /v "%name%"') do set rime_dir=%%b
+-
+-rem Disable /plum/ bash script; use batch installer only.
+-rem set use_plum=0
+-
+-rem set git version as 2.45.1
+-set git_version=2.45.1
++@echo off
++echo Hagemi preview: legacy runtime command is disabled.
++exit /b 1
+diff --git a/output/start_service.bat b/output/start_service.bat
+index 1ae47b0..14abb2a 100644
+--- a/output/start_service.bat
++++ b/output/start_service.bat
+@@ -1,2 +1,3 @@
+-cd "%~dp0"
+-start "" WeaselServer.exe
+\ No newline at end of file
++@echo off
++echo Hagemi preview: legacy runtime command is disabled.
++exit /b 1
+diff --git a/output/stop_service.bat b/output/stop_service.bat
+index 243ad0d..661d537 100644
+--- a/output/stop_service.bat
++++ b/output/stop_service.bat
+@@ -1,2 +1,3 @@
+-cd "%~dp0"
+-weaselserver.exe /q
++@echo off
++echo Hagemi preview: legacy runtime command is disabled.
++exit /b 1
 diff --git a/output/uninstall.bat b/output/uninstall.bat
 index fa490b9..fb0d8fc 100644
 --- a/output/uninstall.bat

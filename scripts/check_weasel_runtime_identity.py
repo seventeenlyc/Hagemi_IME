@@ -49,7 +49,9 @@ def check(repo, vendor):
     for n in names:
         if "hagemi::identity::" + n not in g:
             raise ValueError("TSF omitted central GUID " + n)
-    if "0x2C77A81E" not in g or "GUID_LBI_INPUTMODE" not in g:
+    system = re.search(r"const GUID GUID_LBI_INPUTMODE = \{([^;]+)\};", g)
+    expected = [0x2C77A81E, 0x41CC, 0x4178, 0xA3, 0xA7, 0x5F, 0x8A, 0x98, 0x75, 0x68, 0xE6]
+    if not system or [int(n, 16) for n in re.findall(r"0x([0-9a-fA-F]+)", system.group(1))] != expected:
         raise ValueError("Windows standard input-mode item GUID must remain intact")
     # Targeted runtime namespaces and entry points, allowing only non-runtime
     # upstream attribution/translation strings. Do not assert full identity separation.
@@ -61,6 +63,8 @@ def check(repo, vendor):
         "WeaselDeployer/WeaselDeployer.cpp", "WeaselDeployer/SwitcherSettingsDialog.cpp",
         "WeaselServer/WeaselServerApp.cpp", "WeaselServer/WeaselServerApp.h",
         "WeaselServer/WeaselServer.cpp", "WeaselUI/WeaselPanel.cpp",
+        "WeaselSetup/WeaselSetup.cpp", "WeaselSetup/imesetup.cpp",
+        "WeaselTSF/Globals.cpp", "WeaselTSF/Register.cpp", "WeaselTSF/Server.cpp",
     )
     banned = ('software\\\\rime', 'software\\\\wow6432node\\\\rime', 'rime.weasel',
               '%appdata%\\\\rime', 'weaselnamedpipe', 'weaselipcwindow_1.0',
@@ -78,7 +82,8 @@ def check(repo, vendor):
     entry = re.search(r"int WINAPI _tWinMain\([^)]*\) \{(.*?)\n\}", checked, re.S)
     if not entry or re.sub(r"//[^\n]*", "", entry.group(1)).strip() != "return ERROR_NOT_SUPPORTED;":
         raise ValueError("Retired setup entrypoint must be unconditional")
-    for path in ("output/install.bat", "output/uninstall.bat"):
+    for path in ("output/install.bat", "output/uninstall.bat", "output/start_service.bat",
+                 "output/stop_service.bat", "output/rime-install-config.bat"):
         first = read(vendor, path).splitlines()[:3]
         if first[0] != "@echo off" or first[2] != "exit /b 1":
             raise ValueError("Legacy install batch must exit before executing: " + path)
@@ -87,6 +92,24 @@ def check(repo, vendor):
     for path in ("WeaselTSF/WeaselTSF.cpp", "WeaselTSF/LanguageBar.cpp"):
         if "start_service.bat" in read(vendor, path):
             raise ValueError("Legacy server launcher in TSF")
+    lang = read(vendor, "WeaselTSF/LanguageBar.cpp")
+    if not re.search(r"case ID_WEASELTRAY_RERUN_SERVICE:\s*return;", lang):
+        raise ValueError("Retired restart handler must return immediately")
+    chooser = read(vendor, "WeaselDeployer/SwitcherSettingsDialog.cpp")
+    match = re.search(r"LRESULT SwitcherSettingsDialog::OnGetSchemata\([^)]*\) \{(.*?)\n\}", chooser, re.S)
+    if (not match or re.sub(r"//[^\n]*", "", match.group(1)).strip() != "return 0;" or
+            "get_schemata_.EnableWindow(FALSE);" not in chooser or "rime-install.bat" in chooser):
+        raise ValueError("Legacy schema acquisition must be disabled in handler and UI")
+    if "copy %WEASEL_ROOT%\\plum\\rime-install.bat" in read(vendor, "build.bat"):
+        raise ValueError("Legacy runtime schema installer must not be copied")
+    register = read(vendor, "WeaselTSF/Register.cpp")
+    server = read(vendor, "WeaselTSF/Server.cpp")
+    if "c_szTipKeyPrefix" in register or "tipKey" in register:
+        raise ValueError("Unexpected direct TIP registry cleanup")
+    if "UnregisterProfiles();" not in server:
+        raise ValueError("Missing TSF API unregister")
+    if "if (!IsEqualCLSID(rclsid, c_clsidTextService)) return CLASS_E_CLASSNOTAVAILABLE;" not in server:
+        raise ValueError("Class factory must reject non-Hagemi CLSID")
     print("Hagemi runtime identity source guard PASS (not installer acceptance)")
 
 

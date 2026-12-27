@@ -51,6 +51,9 @@ function Assert-RegisteredDll {
         $key = $base.OpenSubKey("CLSID\$clsid\InprocServer32")
         if ($null -eq $key) { throw "Missing Hagemi DLL registration in $View" }
         try {
+            if ([string]$key.GetValue("ThreadingModel") -cne "Apartment") {
+                throw "Wrong Hagemi threading model in $View"
+            }
             $path = [string]$key.GetValue('')
             if ([IO.Path]::GetFullPath($path) -ine [IO.Path]::GetFullPath($Expected)) {
                 throw "Wrong Hagemi DLL registration in $View"
@@ -78,6 +81,12 @@ function Require-Code {
     Write-Host "$Label PASS"
 }
 Assert-CleanRegistration
+$setup = Join-Path $output 'WeaselSetup.exe'
+if ((Run-Bounded $setup @('/u') 15) -ne 50) {
+    throw 'Retired setup executable did not return ERROR_NOT_SUPPORTED'
+}
+Assert-CleanRegistration
+Write-Host 'Compiled retired Win32 setup entrypoint PASS'
 $reg64 = Join-Path $env:WINDIR 'System32\regsvr32.exe'
 $reg32 = Join-Path $env:WINDIR 'SysWOW64\regsvr32.exe'
 $dll64 = Join-Path $output 'weaselx64.dll'
