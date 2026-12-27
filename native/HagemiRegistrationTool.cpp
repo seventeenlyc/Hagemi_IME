@@ -109,7 +109,13 @@ class WindowsBackend final: public RegistrationBackend {
   Snapshot inspect() noexcept override {
     try {
       if (poisoned_) return {Ownership::unknown,Ownership::unknown,Profile::unknown};
-      return {owner(Arch::x64),owner(Arch::x86),profile()};
+      const Snapshot state{owner(Arch::x64),owner(Arch::x86),profile()};
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+      std::cerr << "fixture inspect x64=" << static_cast<int>(state.x64)
+                << " x86=" << static_cast<int>(state.x86)
+                << " profile=" << static_cast<int>(state.profile) << '\n';
+#endif
+      return state;
     } catch (...) {return {Ownership::unknown,Ownership::unknown,Profile::unknown};}
   }
   bool register_owned(Arch a) noexcept override { return invoke(a,false); }
@@ -119,7 +125,7 @@ class WindowsBackend final: public RegistrationBackend {
   std::wstring cls_,tip_;
   bool poisoned_=false;
   fs::path dll(Arch a) const {
-    return root_ / (a==Arch::x64?L"HagemiIMEx64.dll":L"HagemiIME.dll");
+    return root_ / (a==Arch::x64?L"x64":L"x86") / (a==Arch::x64?L"HagemiIMEx64.dll":L"HagemiIME.dll");
   }
   static REGSAM view(Arch a) { return a==Arch::x64?KEY_WOW64_64KEY:KEY_WOW64_32KEY; }
   Ownership owner(Arch a) {
@@ -189,10 +195,19 @@ class WindowsBackend final: public RegistrationBackend {
       const auto other=owner(a==Arch::x64?Arch::x86:Arch::x64);
       if (other==Ownership::unknown||other==Ownership::foreign) return false;
 #ifdef HAGEMI_REGISTRATION_FIXTURE
-      if (!unreg && a==Arch::x86 && getenv_w(L"HAGEMI_REG_FIXTURE_FAIL_X86")==L"1") return false;
+      if (!unreg && a==Arch::x86 && getenv_w(L"HAGEMI_REG_FIXTURE_FAIL_X86")==L"1") {
+        if (other!=Ownership::owned) return false;
+        std::cerr << "fixture controlled x86 failure after x64 owned readback\n";
+        return false;
+      }
 #endif
       const auto program=system_directory(a==Arch::x86)/L"regsvr32.exe";
-      if (!safe_path(program,true)) return false;
+      if (!safe_path(program,true)) {
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+        std::cerr << "fixture rejected system regsvr32 path\n";
+#endif
+        return false;
+      }
       // Static arguments; no shell or extra user command. Inherited profile
       // selection is overwritten only in this short-lived helper.
       if (!SetEnvironmentVariableW(L"TEXTSERVICE_PROFILE",L"hans")) return false;
@@ -200,7 +215,12 @@ class WindowsBackend final: public RegistrationBackend {
       STARTUPINFOW si{}; si.cb=sizeof(si);
       PROCESS_INFORMATION pi{};
       if (!CreateProcessW(program.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
-              nullptr,root_.c_str(),&si,&pi)) return false;
+              nullptr,dll(a).parent_path().c_str(),&si,&pi)) {
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+        std::cerr << "fixture CreateProcess failed error=" << GetLastError() << '\n';
+#endif
+        return false;
+      }
       CloseHandle(pi.hThread);
       auto wait=WaitForSingleObject(pi.hProcess,45000);
       DWORD exit=1;
@@ -213,6 +233,11 @@ class WindowsBackend final: public RegistrationBackend {
         WaitForSingleObject(pi.hProcess,5000);
       }
       CloseHandle(pi.hProcess);
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+      std::cerr << "fixture regsvr32 arch=" << (a==Arch::x64?"x64":"x86")
+                << " unregister=" << unreg << " wait=" << wait
+                << " exit=" << exit << '\n';
+#endif
       return wait==WAIT_OBJECT_0&&exit==0;
     } catch (...) {return false;}
   }

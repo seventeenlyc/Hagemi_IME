@@ -299,34 +299,57 @@ $installFixture = Join-Path $env:RUNNER_TEMP ('hagemi-registration-' + [guid]::N
 New-Item -ItemType Directory -Path $installFixture | Out-Null
 $fixtureExe = Join-Path $installFixture 'HagemiRegistrationFixture.exe'
 $prodExe = Join-Path $installFixture 'HagemiRegistrationTool.exe'
-$renamed64 = Join-Path $installFixture 'HagemiIMEx64.dll'
-$renamed32 = Join-Path $installFixture 'HagemiIME.dll'
+$abi64 = Join-Path $installFixture 'x64'
+$abi32 = Join-Path $installFixture 'x86'
+New-Item -ItemType Directory -Path $abi64,$abi32 | Out-Null
+$renamed64 = Join-Path $abi64 'HagemiIMEx64.dll'
+$renamed32 = Join-Path $abi32 'HagemiIME.dll'
+# Preserve the native preview's architecture-specific dependency layout.
+foreach ($dep in @('rime.dll','WinSparkle.dll')) {
+    Copy-Item -LiteralPath (Join-Path $output $dep) -Destination $abi64
+    Copy-Item -LiteralPath (Join-Path (Join-Path $output 'Win32') $dep) -Destination $abi32
+}
+function Run-RegistrationFixture {
+    param([string]$File,[string[]]$Arguments,[int]$Timeout=45)
+    $outFile = Join-Path $installFixture 'fixture-stdout.txt'
+    $errFile = Join-Path $installFixture 'fixture-stderr.txt'
+    $p = Start-Process -FilePath $File -ArgumentList (($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' ') -WorkingDirectory $installFixture -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru
+    try {
+        if (!$p.WaitForExit($Timeout*1000)) { $p.Kill(); $p.WaitForExit(); throw 'Registration helper timed out' }
+        $p.WaitForExit()
+        Get-Content -LiteralPath $outFile | Write-Host
+        Get-Content -LiteralPath $errFile | Write-Host
+        return [int]$p.ExitCode
+    } finally { $p.Dispose() }
+}
 Copy-Item -LiteralPath (Join-Path $output 'HagemiRegistrationFixture.exe') -Destination $fixtureExe
 Copy-Item -LiteralPath (Join-Path $output 'HagemiRegistrationTool.exe') -Destination $prodExe
 Copy-Item -LiteralPath $dll64 -Destination $renamed64
 Copy-Item -LiteralPath $dll32 -Destination $renamed32
 # Production mutation is not yet enabled and the test-only helper is gated.
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
-if ((Run-Bounded $fixtureExe @('register')) -eq 0) { throw 'Fixture guard failed' }
-if ((Run-Bounded $prodExe @('register')) -eq 0) { throw 'Production mutation guard failed' }
+if ((Run-RegistrationFixture $fixtureExe @('register')) -eq 0) { throw 'Fixture guard failed' }
+if ((Run-RegistrationFixture $prodExe @('register')) -eq 0) { throw 'Production mutation guard failed' }
 Assert-CleanRegistration
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
 try {
-    Require-Code (Run-Bounded $fixtureExe @('status')) 'Initial clean registration status'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('status')) 'Initial clean registration status'
     $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '1'
-    $rc = Run-Bounded $fixtureExe @('register') 120
+    $rc = Run-RegistrationFixture $fixtureExe @('register') 120
     $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
-    if ($rc -ne 67) { throw "Expected controlled second-architecture failure, got $rc" }
+    if ($rc -ne 67 -or !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stderr.txt') -SimpleMatch 'fixture controlled x86 failure after x64 owned readback' -Quiet) -or !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stdout.txt') -SimpleMatch '"failed_restored"' -Quiet)) {
+        throw "Expected controlled second-architecture failure with verified rollback, got $rc"
+    }
     Assert-CleanRegistration
     Require-Code (Run-Bounded $smoke @('--absent')) 'Failed fresh registration rollback'
-    Require-Code (Run-Bounded $fixtureExe @('register') 120) 'Paired registration transaction'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('register') 120) 'Paired registration transaction'
     Assert-RegisteredDll 'Registry64' $renamed64
     Assert-RegisteredDll 'Registry32' $renamed32
     Require-Code (Run-Bounded $smoke @()) 'Exact profile and COM class after paired registration'
-    Require-Code (Run-Bounded $fixtureExe @('register') 120) 'Registration idempotence'
-    Require-Code (Run-Bounded $fixtureExe @('status')) 'Owned registration readback'
-    Require-Code (Run-Bounded $fixtureExe @('unregister') 120) 'Paired unregistration transaction'
-    Require-Code (Run-Bounded $fixtureExe @('unregister')) 'Unregistration idempotence'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('register') 120) 'Registration idempotence'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('status')) 'Owned registration readback'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('unregister') 120) 'Paired unregistration transaction'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('unregister')) 'Unregistration idempotence'
     Assert-CleanRegistration
     Require-Code (Run-Bounded $smoke @('--absent')) 'Product class absent after paired unregistration'
 } finally {
