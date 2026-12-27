@@ -57,6 +57,10 @@ int main(){
       require(!verify_payload(*guard,L"..\\sample.bin",length,sha),"traversal accepted");
       require(!verify_payload(*guard,L"sample.bin",length-1,sha),"wrong size accepted");
       require(!verify_payload(*guard,L"sample.bin",length,std::string(64,'0')),"wrong digest accepted");
+    }
+    {
+      auto guard=ProtectedRoot::open(root);
+      require(guard.has_value(),"fresh protected root for success");
       require(verify_payload(*guard,L"sample.bin",length,sha),"actual multi-chunk SHA256 mismatch");
       require(verify_payload(*guard,L"sample.bin",length,sha),"repeat verification failed");
       hagemi::installer_root::detail::Handle writer(CreateFileW(file.c_str(),GENERIC_WRITE,
