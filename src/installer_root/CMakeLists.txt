@@ -14,3 +14,10 @@ endif()
 enable_testing()
 add_test(NAME protected_root_actual_windows COMMAND test_protected_root)
 
+
+add_executable(test_install_lease ../../tests/test_windows_install_lease.cpp)
+target_link_libraries(test_install_lease PRIVATE advapi32)
+if(MSVC)
+  target_compile_options(test_install_lease PRIVATE /W4 /permissive- /utf-8)
+endif()
+add_test(NAME install_lease_actual_windows COMMAND test_install_lease)
