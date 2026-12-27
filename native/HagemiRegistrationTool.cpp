@@ -87,6 +87,30 @@ fs::path system_directory(bool x86) {
   if (!len||len>=32768) throw std::runtime_error("Windows system directory unavailable");
   return fs::path(path);
 }
+// System executables can have Windows-managed reparse metadata (e.g.
+// servicing/compression). Resolve the OS-supplied path through a handle,
+// then require the exact canonical DOS path instead of accepting redirects.
+bool verified_system_program(const fs::path& program) {
+  HANDLE h=CreateFileW(program.c_str(),FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+  if (h==INVALID_HANDLE_VALUE) {
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+    std::cerr<<"system program open error="<<GetLastError()<<'\n';
+#endif
+    return false;
+  }
+  wchar_t final_path[32768]{};
+  const DWORD n=GetFinalPathNameByHandleW(h,final_path,32768,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+  BY_HANDLE_FILE_INFORMATION info{};
+  const bool valid=GetFileInformationByHandle(h,&info) &&
+    !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) &&
+    n>0 && n<32768 && equal_path(std::wstring(final_path,n),L"\\\\?\\"+program.wstring());
+  CloseHandle(h);
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+  if (!valid) std::cerr<<"system executable canonical path verification failed\n";
+#endif
+  return valid;
+}
 std::wstring getenv_w(const wchar_t* name) {
   wchar_t buf[32768]{}; auto n=GetEnvironmentVariableW(name,buf,32768);
   if (!n||n>=32768) return {};
@@ -245,7 +269,7 @@ class WindowsBackend final: public RegistrationBackend {
       }
 #endif
       const auto program=system_directory(a==Arch::x86)/L"regsvr32.exe";
-      if (!safe_path(program,true)) {
+      if (!verified_system_program(program)) {
 #ifdef HAGEMI_REGISTRATION_FIXTURE
         std::cerr << "fixture rejected system regsvr32 path\n";
 #endif
