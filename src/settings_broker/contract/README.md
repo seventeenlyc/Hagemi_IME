@@ -24,6 +24,7 @@ dependency-free C++17 configuration authority snapshot and 5-tuple generation ga
   candidates; stale session/revision attempts do not poison the current request. Duplicate candidate
   registration is rejected. Authority freshness is capped at 10 seconds and request TTL at 5 seconds;
   current_snapshot checks expiry and clock.
+- **Publication identity**: the exact trusted publication is separate from effective runtime state. A conflicting same-generation publication is always rejected even after revocation/failure. Identical replay cannot reopen revoked/expired/faulted authority or extend the TTL; only a valid higher generation/new instance can recover.
 - **Revocation**: `revoke_all()` simultaneously invalidates all issued requests and pending candidates.
 - **Atomic one-time consume**: `verify_and_consume_candidate()` re-verifies clock, snapshot,
   expiry, full 5-tuple binding, and single-use flags under `std::mutex` before returning payload. Atomicity is limited to this in-memory contract; an

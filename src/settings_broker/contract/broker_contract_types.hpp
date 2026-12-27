@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 
 namespace hagemi::settings_broker::contract {
 
@@ -130,11 +131,11 @@ struct CandidatePayload {
 
 struct ContractResult {
     ContractStatus status = ContractStatus::Ok;
-    std::string status_code = "ok";
+    std::string_view status_code = "ok";
 
     bool ok() const noexcept { return status == ContractStatus::Ok; }
 
-    static ContractResult make(ContractStatus st) {
+    static ContractResult make(ContractStatus st) noexcept {
         return ContractResult{st, contract_status_name(st)};
     }
 };
