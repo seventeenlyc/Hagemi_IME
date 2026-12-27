@@ -17,7 +17,8 @@ def check(repo, vendor):
     header = read(repo, "native/HagemiProductIdentity.hpp")
     if header != read(vendor, "include/HagemiProductIdentity.hpp"):
         raise ValueError("Runtime identity header differs from test identity")
-    names = ("kTextService", "kProfile", "kLangBarLegacy", "kDisplayAttribute", "kPreservedMode")
+    names = ("kTextService", "kProfile", "kLangBarLegacy", "kDisplayAttribute", "kPreservedMode",
+             "kCandidateListUi")
     legacy = {
         uuid.UUID(s) for s in (
             "A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A",
@@ -25,6 +26,7 @@ def check(repo, vendor):
             "341F9E3A-B8AD-499D-936C-48701E329FB2",
             "2AC87E79-3260-4B32-9DEA-F8390976C20B",
             "0BD899FC-A8F7-4B42-A96D-CEC7C50E0EAE",
+            "36C3C795-7159-45AA-AB12-30229A51DBD3",
         )
     }
     guids = {}
@@ -48,9 +50,14 @@ def check(repo, vendor):
     if "$clsid = '{" + str(guids["kTextService"]).upper() + "}'" not in smoke:
         raise ValueError("PowerShell registration check GUID differs")
     g = read(vendor, "WeaselTSF/Globals.cpp")
-    for n in names:
+    for n in names[:-1]:
         if "hagemi::identity::" + n not in g:
             raise ValueError("TSF omitted central GUID " + n)
+    candidate = read(vendor, "WeaselTSF/CandidateList.cpp")
+    get_guid = re.search(r"STDMETHODIMP CCandidateList::GetGUID\(GUID\* pguid\) \{(.*?)\n\}", candidate, re.S)
+    if (not get_guid or not re.search(r"\*pguid\s*=\s*hagemi::identity::kCandidateListUi\s*;", get_guid.group(1))
+            or "0x36c3c795" in candidate.lower()):
+        raise ValueError("Candidate UI element must use the independent product GUID")
     system = re.search(r"const GUID GUID_LBI_INPUTMODE = \{([^;]+)\};", g)
     expected = [0x2C77A81E, 0x41CC, 0x4178, 0xA3, 0xA7, 0x5F, 0x8A, 0x98, 0x75, 0x68, 0xE6]
     if not system or [int(n, 16) for n in re.findall(r"0x([0-9a-fA-F]+)", system.group(1))] != expected:
@@ -67,11 +74,13 @@ def check(repo, vendor):
         "WeaselServer/WeaselServer.cpp", "WeaselUI/WeaselPanel.cpp",
         "WeaselSetup/WeaselSetup.cpp", "WeaselSetup/imesetup.cpp",
         "WeaselTSF/Globals.cpp", "WeaselTSF/Register.cpp", "WeaselTSF/Server.cpp",
+        "WeaselTSF/CandidateList.cpp", "WeaselTSF/DisplayAttributeInfo.cpp", "WeaselServer/WeaselService.h",
     )
     banned = ('software\\\\rime', 'software\\\\wow6432node\\\\rime', 'rime.weasel',
               '%appdata%\\\\rime', 'weaselnamedpipe', 'weaselipcwindow_1.0',
               'furandōru-sukāretto', 'l"weaseldeployermutex"', 'l"weaseldeployerexclusivemutex"',
-              'win_sparkle_init(', 'win_sparkle_check_update', 'win_sparkle_cleanup(')
+              'win_sparkle_init(', 'win_sparkle_check_update', 'win_sparkle_cleanup(',
+              'weaselinputservice', 'weasel display attribute input')
     for file in files:
         source = read(vendor, file).lower()
         for value in banned:
@@ -95,8 +104,34 @@ def check(repo, vendor):
         if "start_service.bat" in read(vendor, path):
             raise ValueError("Legacy server launcher in TSF")
     lang = read(vendor, "WeaselTSF/LanguageBar.cpp")
-    if not re.search(r"case ID_WEASELTRAY_RERUN_SERVICE:\s*return;", lang):
-        raise ValueError("Retired restart handler must return immediately")
+    if not re.search(r"case ID_WEASELTRAY_RERUN_SERVICE:\s*case ID_WEASELTRAY_CHECKUPDATE:\s*return;", lang):
+        raise ValueError("Both retired command handlers must return immediately")
+    click = re.search(r"STDMETHODIMP CLangBarItemButton::OnClick\(.*?\n\}", lang, re.S)
+    if not click:
+        raise ValueError("Missing modern language menu")
+    for cmd in ("ID_WEASELTRAY_RERUN_SERVICE", "ID_WEASELTRAY_CHECKUPDATE"):
+        marker = f"DeleteMenu(popupMenu, {cmd}, MF_BYCOMMAND);"
+        if not (0 <= click.group().find(marker) < click.group().find("TrackPopupMenuEx(")):
+            raise ValueError("Retired command remains visible in modern language menu: " + cmd)
+    server_main = read(vendor, "WeaselServer/WeaselServer.cpp")
+    update_tokens = ("CommandLineToArgvW(GetCommandLineW(), &argc)",
+                     '_wcsicmp(argv[i], L"/update") == 0',
+                     "LocalFree(argv);", "if (retired_update) return ERROR_NOT_SUPPORTED;")
+    if (not all(token in server_main for token in update_tokens) or
+            server_main.index(update_tokens[-1]) >= server_main.index("LoadWeaselLogLevelFromRegistry();")):
+        raise ValueError("Quoted/case-insensitive retired update command must be rejected before startup")
+    setup_project = read(vendor, "WeaselSetup/WeaselSetup.vcxproj")
+    if "CopyLanguageProfile" in setup_project or "WeaselLanguageProfile.ps1" in setup_project:
+        raise ValueError("Retired language-profile script must not be copied during build")
+    if read(vendor, "WeaselSetup/WeaselLanguageProfile.ps1").splitlines() != [
+            "# Hagemi preview: retired upstream language-profile migration.",
+            'throw "Hagemi preview: legacy language-profile migration is unsupported."']:
+        raise ValueError("Retired language-profile script must be an inert stub")
+    if read(vendor, "output/sudo.js").splitlines() != [
+            "// Hagemi preview: legacy elevation helper is retired.",
+            'WScript.Echo("Hagemi preview: legacy elevation is unsupported.");',
+            "WScript.Quit(50);"]:
+        raise ValueError("Retired elevation helper must be an inert stub")
     chooser = read(vendor, "WeaselDeployer/SwitcherSettingsDialog.cpp")
     match = re.search(r"LRESULT SwitcherSettingsDialog::OnGetSchemata\([^)]*\) \{(.*?)\n\}", chooser, re.S)
     if (not match or re.sub(r"//[^\n]*", "", match.group(1)).strip() != "return 0;" or
@@ -105,6 +140,14 @@ def check(repo, vendor):
     if "copy %WEASEL_ROOT%\\plum\\rime-install.bat" in read(vendor, "build.bat"):
         raise ValueError("Legacy runtime schema installer must not be copied")
     register = read(vendor, "WeaselTSF/Register.cpp")
+    if ("static_cast<ULONG>(text_service_desc.size())" not in register or
+            "text_service_desc.size() * sizeof(wchar_t)" in register):
+        raise ValueError("RegisterProfile description length must count WCHAR elements")
+    description_smoke = read(repo, "native/HagemiTsfRegistrationSmoke.cpp")
+    if not all(token in description_smoke for token in (
+            "GetLanguageProfileDescription(", "HAGEMI_PRODUCT_NAME_W",
+            "SysStringLen(description) == expectedLength", "std::wmemcmp(")):
+        raise ValueError("Hosted registration smoke must verify exact product description")
     server = read(vendor, "WeaselTSF/Server.cpp")
     # API cleanup is first; targeted fallback must construct the full product
     # GUID subkey and open exactly that subtree, never delete a parent TIP key.

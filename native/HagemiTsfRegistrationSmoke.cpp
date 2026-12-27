@@ -5,6 +5,8 @@
 #include <objbase.h>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#pragma comment(lib, "OleAut32.lib")
 
 namespace {
 constexpr CLSID kWeaselClsid = hagemi::identity::kTextService;
@@ -57,6 +59,24 @@ int test(bool absent) {
     }
     profiles->Release();
     if (!verified) return 3;
+    ITfInputProcessorProfiles* descriptions = nullptr;
+    const HRESULT dh = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
+        CLSCTX_INPROC_SERVER, __uuidof(ITfInputProcessorProfiles),
+        reinterpret_cast<void**>(&descriptions));
+    if (FAILED(dh) || !descriptions) return 3;
+    BSTR description = nullptr;
+    const auto descHr = descriptions->GetLanguageProfileDescription(
+        kWeaselClsid, 0x0804, kWeaselProfile, &description);
+    descriptions->Release();
+    constexpr wchar_t expected[] = HAGEMI_PRODUCT_NAME_W;
+    constexpr UINT expectedLength = sizeof(expected) / sizeof(expected[0]) - 1;
+    const bool descriptionMatches = descHr == S_OK && description &&
+        SysStringLen(description) == expectedLength &&
+        std::wmemcmp(description, expected, expectedLength) == 0;
+    if (description) SysFreeString(description);
+    if (descHr != S_OK) return 3;  // catalog may still be converging
+    if (!descriptionMatches) return 4;
+    std::puts("Native TSF exact product description length and text (PASS)");
     std::puts("Native COM class and Simplified Chinese TSF profile registered (PASS)");
     return 0;
 }

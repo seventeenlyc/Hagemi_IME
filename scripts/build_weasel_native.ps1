@@ -104,6 +104,9 @@ try {
         Run-Native 'pwsh' @('-NoProfile','-File','get-rime.ps1','-tag','1.19.0','-use','dev')
         Run-Native 'cmd.exe' @('/c','build.bat','data')
         Run-Native 'cmd.exe' @('/c','build.bat','weasel')
+        if (Test-Path -LiteralPath 'output\WeaselLanguageProfile.ps1') {
+            throw 'Retired language-profile script unexpectedly copied during native build'
+        }
         if ($fixtureMode) {
             $fixtureWorker = Join-Path $NativeComponents 'Release\hagemi_provider_fixture_worker.exe'
             $destination = Join-Path $Weasel 'output\hagemi_worker.exe'

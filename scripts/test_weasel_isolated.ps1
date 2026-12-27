@@ -87,6 +87,25 @@ if ((Run-Bounded $setup @('/u') 15) -ne 50) {
 }
 Assert-CleanRegistration
 Write-Host 'Compiled retired Win32 setup entrypoint PASS'
+if (Test-Path -LiteralPath (Join-Path $output 'WeaselLanguageProfile.ps1')) {
+    throw 'Retired upstream language-profile script must not be copied to output'
+}
+$sudoContent = @('// Hagemi preview: legacy elevation helper is retired.',
+    'WScript.Echo("Hagemi preview: legacy elevation is unsupported.");',
+    'WScript.Quit(50);') -join "`n"
+if ((Get-Content -LiteralPath (Join-Path $output 'sudo.js') -Raw).Replace("`r`n", "`n").TrimEnd() -cne $sudoContent) {
+    throw 'Retired elevation helper differs from inert stub'
+}
+if (Get-Process WeaselServer -ErrorAction SilentlyContinue) {
+    throw 'Existing WeaselServer; refusing update guard test'
+}
+foreach ($retiredArg in @('/update','/UPDATE')) {
+    if ((Run-Bounded (Join-Path $output 'WeaselServer.exe') @($retiredArg) 15) -ne 50) {
+        throw "Retired update command did not return ERROR_NOT_SUPPORTED: $retiredArg"
+    }
+}
+Assert-CleanRegistration
+Write-Host 'Checked helper output and retired quoted update commands PASS'
 $reg64 = Join-Path $env:WINDIR 'System32\regsvr32.exe'
 $reg32 = Join-Path $env:WINDIR 'SysWOW64\regsvr32.exe'
 $dll64 = Join-Path $output 'weaselx64.dll'
