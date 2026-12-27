@@ -9,9 +9,14 @@ void check(bool x) { if (!x) throw std::runtime_error("registration transaction 
 struct Mock final : RegistrationBackend {
   Snapshot state{Ownership::absent,Ownership::absent,Profile::absent};
   std::vector<std::string> actions;
-  int calls = 0, fail = -1;
+  int calls = 0, fail = -1, inspections = 0;
+  bool drift_on_second = false;
+  Snapshot drift_state{Ownership::absent,Ownership::absent,Profile::absent};
   bool fail_after_effect = false, foreign_after_first = false;
-  Snapshot inspect() noexcept override { return state; }
+  Snapshot inspect() noexcept override {
+    if (++inspections == 2 && drift_on_second) state = drift_state;
+    return state;
+  }
   Ownership& at(Arch a) noexcept { return a == Arch::x64 ? state.x64 : state.x86; }
   bool call(Arch a,bool reg) noexcept {
     ++calls; actions.push_back(std::string(reg ? "r" : "u")+(a==Arch::x64?"64":"86"));
@@ -46,6 +51,16 @@ int main() {
       check(transact(f,Request::install)==Result::refused && f.calls==0);
       check(transact(f,Request::uninstall)==Result::refused && f.calls==0);
     }
+    Mock concurrent_install;
+    concurrent_install.drift_on_second = true;
+    concurrent_install.drift_state = {Ownership::owned,Ownership::owned,Profile::owned};
+    check(transact(concurrent_install,Request::install)==Result::refused &&
+          concurrent_install.actions.empty() && concurrent_install.state.registered());
+    Mock concurrent_uninstall;
+    concurrent_uninstall.state = {Ownership::owned,Ownership::owned,Profile::owned};
+    concurrent_uninstall.drift_on_second = true;
+    check(transact(concurrent_uninstall,Request::uninstall)==Result::refused &&
+          concurrent_uninstall.actions.empty() && concurrent_uninstall.state.absent());
     Mock race;race.foreign_after_first=true;
     check(transact(race,Request::install)==Result::failed_not_restored && race.calls==1 && race.state.x86==Ownership::foreign);
     std::cout << "registration transaction offline checks PASS\n";

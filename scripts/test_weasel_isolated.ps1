@@ -329,7 +329,12 @@ Copy-Item -LiteralPath $dll32 -Destination $renamed32
 # Production mutation is not yet enabled and the test-only helper is gated.
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
 if ((Run-RegistrationFixture $fixtureExe @('register')) -eq 0) { throw 'Fixture guard failed' }
-if ((Run-RegistrationFixture $prodExe @('register')) -eq 0) { throw 'Production mutation guard failed' }
+foreach ($verb in @('register','unregister')) {
+    if ((Run-RegistrationFixture $prodExe @($verb)) -ne 65 -or
+        !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stderr.txt') -SimpleMatch 'production registration mutation disabled' -Quiet)) {
+        throw "Production mutation guard failed for $verb"
+    }
+}
 Assert-CleanRegistration
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
 try {
@@ -345,6 +350,23 @@ try {
     Require-Code (Run-RegistrationFixture $fixtureExe @('register') 120) 'Paired registration transaction'
     Assert-RegisteredDll 'Registry64' $renamed64
     Assert-RegisteredDll 'Registry32' $renamed32
+    # A synthetic extra profile must not allow shared TIP deletion.
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+    $extraPath = "Software\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000409"
+    try {
+        $existing = $machine.OpenSubKey($extraPath)
+        if ($null -ne $existing) { $existing.Dispose(); throw 'Extra profile sentinel already exists' }
+        $extra = $machine.CreateSubKey($extraPath)
+        $extra.Dispose()
+        try {
+            if ((Run-RegistrationFixture $fixtureExe @('unregister')) -ne 67) { throw 'Unexpected profile did not refuse unregistration' }
+            $extra = $machine.OpenSubKey($extraPath)
+            if ($null -eq $extra) { throw 'Unexpected profile was deleted' }
+            $extra.Dispose()
+            Assert-RegisteredDll 'Registry64' $renamed64
+            Assert-RegisteredDll 'Registry32' $renamed32
+        } finally { $machine.DeleteSubKey($extraPath,$false) }
+    } finally { $machine.Dispose() }
     Require-Code (Run-Bounded $smoke @()) 'Exact profile and COM class after paired registration'
     Require-Code (Run-RegistrationFixture $fixtureExe @('register') 120) 'Registration idempotence'
     Require-Code (Run-RegistrationFixture $fixtureExe @('status')) 'Owned registration readback'
@@ -353,23 +375,10 @@ try {
     Assert-CleanRegistration
     Require-Code (Run-Bounded $smoke @('--absent')) 'Product class absent after paired unregistration'
 } finally {
-    # Explicit guard before emergency cleanup of these exclusively owned
-    # isolated DLLs; no cleanup of another product or arbitrary registration.
+    # This job runs on a disposable hosted Windows runner. Do not issue
+    # raw unregistration commands against ambiguous/partially restored state.
+    # Leave the evidence intact; runner disposal owns emergency cleanup.
     $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
-    foreach ($pair in @(@($reg32,$renamed32), @($reg64,$renamed64))) {
-        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::ClassesRoot,
-            $(if($pair[0] -eq $reg32){[Microsoft.Win32.RegistryView]::Registry32}else{[Microsoft.Win32.RegistryView]::Registry64}))
-        try {
-            $key = $base.OpenSubKey("CLSID\$clsid\InprocServer32")
-            if ($null -ne $key) {
-                try {
-                    $ownedPath = [string]$key.GetValue('')
-                    if ($ownedPath -ine $pair[1]) { throw 'Refusing emergency cleanup of foreign registration' }
-                } finally { $key.Dispose() }
-                Require-Code (Run-Bounded $pair[0] @('/u','/s',$pair[1])) 'Emergency own-fixture cleanup'
-            }
-        } finally { $base.Dispose() }
-    }
     $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
     Assert-CleanRegistration
 }

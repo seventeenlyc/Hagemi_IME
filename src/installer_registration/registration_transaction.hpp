@@ -53,47 +53,62 @@ inline Result transact(RegistrationBackend& backend, Request request) noexcept {
   constexpr std::array install_order{Arch::x64, Arch::x86};
   constexpr std::array uninstall_order{Arch::x86, Arch::x64};
   const auto& order = request == Request::install ? install_order : uninstall_order;
+  const auto same = [](Snapshot a, Snapshot b) {
+    return a.x64 == b.x64 && a.x86 == b.x86 && a.profile == b.profile;
+  };
+  const auto unambiguous = [](Snapshot s) {
+    return s.x64 != Ownership::foreign && s.x86 != Ownership::foreign &&
+           s.x64 != Ownership::unknown && s.x86 != Ownership::unknown &&
+           s.profile != Profile::unknown;
+  };
+  const auto desired = request == Request::install ? Ownership::owned : Ownership::absent;
+  const auto desired_profile = request == Request::install ? Profile::owned : Profile::absent;
+  Snapshot expected = before;
+  std::size_t attempted = 0;
   bool applied = true;
   for (Arch a : order) {
     const Snapshot current = backend.inspect();
-    const Ownership observed = current.at(a);
-    // Another process may have altered either view after the initial check.
-    if (current.x64 == Ownership::foreign || current.x86 == Ownership::foreign ||
-        current.x64 == Ownership::unknown || current.x86 == Ownership::unknown ||
-        current.profile == Profile::unknown ||
-        observed != (request == Request::install ? Ownership::absent : Ownership::owned)) {
+    // No compensation for changes not caused by this transaction.
+    if (!same(current, expected)) return attempted == 0 ? Result::refused
+                                                        : Result::failed_not_restored;
+    ++attempted; // even a failed operation may mutate the attempted view
+    const bool ok = request == Request::install ? backend.register_owned(a)
+                                                : backend.unregister_owned(a);
+    const Snapshot after = backend.inspect();
+    const Arch other = a == Arch::x64 ? Arch::x86 : Arch::x64;
+    if (!unambiguous(after) || after.at(other) != current.at(other))
+      return Result::failed_not_restored;
+    if (!ok) {
+      expected = after;
       applied = false;
       break;
     }
-    if (!(request == Request::install ? backend.register_owned(a)
-                                      : backend.unregister_owned(a))) {
+    (a == Arch::x64 ? expected.x64 : expected.x86) = desired;
+    expected.profile = desired_profile;
+    if (!same(after, expected)) {
+      expected = after;
       applied = false;
       break;
     }
   }
-  if (applied && at_goal(backend.inspect())) return Result::applied;
+  if (applied) return at_goal(backend.inspect()) ? Result::applied : Result::failed_not_restored;
 
-  // Roll back a fresh install only by unregistering observed owned views,
-  // in reverse order. Never delete or call into a foreign/unknown registration.
-  if (request == Request::install) {
-    for (Arch a : uninstall_order) {
-      const Snapshot current = backend.inspect();
-      if (current.x64 == Ownership::foreign || current.x86 == Ownership::foreign ||
-          current.x64 == Ownership::unknown || current.x86 == Ownership::unknown ||
-          current.profile == Profile::unknown) return Result::failed_not_restored;
-      if (current.at(a) == Ownership::owned) backend.unregister_owned(a);
-    }
-  } else {
-    // Both views were owned before uninstall. Reapply BOTH registrations:
-    // one DllUnregisterServer can remove the shared TSF profile even when
-    // the other architecture's COM key still exists.
-    for (Arch a : install_order) {
-      const Snapshot current = backend.inspect();
-      if (current.x64 == Ownership::foreign || current.x86 == Ownership::foreign ||
-          current.x64 == Ownership::unknown || current.x86 == Ownership::unknown ||
-          current.profile == Profile::unknown) return Result::failed_not_restored;
+  // Only compensate views actually attempted. Restoration of the shared
+  // profile is a side effect of those exact product operations.
+  while (attempted > 0) {
+    const Arch a = order[--attempted];
+    const Snapshot current = backend.inspect();
+    if (!same(current, expected) || !unambiguous(current)) return Result::failed_not_restored;
+    const Arch other = a == Arch::x64 ? Arch::x86 : Arch::x64;
+    if (request == Request::install && current.at(a) == Ownership::owned) {
+      backend.unregister_owned(a);
+    } else if (request == Request::uninstall &&
+               (current.at(a) == Ownership::absent || current.profile != Profile::owned)) {
       backend.register_owned(a);
     }
+    expected = backend.inspect();
+    if (!unambiguous(expected) || expected.at(other) != current.at(other))
+      return Result::failed_not_restored;
   }
   return at_start(backend.inspect()) ? Result::failed_restored : Result::failed_not_restored;
 }

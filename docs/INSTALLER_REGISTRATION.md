@@ -8,12 +8,16 @@ and the install transaction/journal are integrated.
 - The reusable registration transaction accepts only a wholly absent
   product or a wholly owned, verified pair. Partial or foreign states are
   refused. Fresh installation is x64 then x86; removal is reversed.
-  Failed fresh registration compensates by inspecting and unregistering
-  only owned views. Failed removal reapplies both registrations because
-  the profile is shared. A failed rollback is explicit, not success.
+  The helper serializes cooperating transactions with a product-specific
+  global mutex; a busy or abandoned lock rejects mutation. Every step
+  checks the whole expected snapshot. Compensation is limited to views
+  actually attempted, including potentially partial failures. Changes
+  before the first write refuse with zero actions; unexpected later
+  drift and failed rollback are explicit, not success.
 - The Windows x64 helper targets only the Hagemi product GUID and compares
   exact machine COM registry paths in explicit 64/32-bit views. The helper
-  refuses current-user shadow registrations, unknown registry state, DLL
+  refuses current-user COM/TIP shadow registrations, unexpected TIP
+  language/profile subkeys, unknown registry state, DLL
   path/architecture mismatch and reparse paths. It invokes only the Windows
   system regsvr32 with explicit arguments and bounded wait; timeout poisons
   the operation rather than retrying blindly.
@@ -24,12 +28,15 @@ and the install transaction/journal are integrated.
   runner temporary directory, and uses renamed actual compiled DLLs. It
   verifies absence, controlled second-view failure and rollback, paired
   register/unregister, idempotence, exact product profile/COM readback, and
-  no residual registration. Never run the fixture on a personal machine.
+  no residual registration. Failure leaves ambiguous state on the disposable
+  runner for diagnosis; raw emergency unregister calls are prohibited.
+  Never run the fixture on a personal machine.
 - The pure transaction tests run independently and use checked conditions
   even in optimized builds.
 
 Not covered here: installation-directory ACL/payload ownership verification,
 transactional filesystem upgrade, user data/settings, service/autostart,
-crash-persistent recovery journal, real installed upstream coexistence,
+crash-persistent recovery journal, complete arbitrary TIP metadata ownership,
+non-cooperating registry writers, real installed upstream coexistence,
 signed setup executable, or actual desktop typing under a formal installer.
 A clean hosted fixture is not a production release.

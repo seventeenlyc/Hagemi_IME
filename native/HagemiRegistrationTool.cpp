@@ -97,6 +97,32 @@ fs::path module_path() {
   if (!n||n>=32768) throw std::runtime_error("module path unavailable");
   return fs::path(std::wstring(buf,n));
 }
+// Serialize all helper transactions for this product across architectures
+// and Windows sessions. A crashed owner needs explicit recovery, not a retry.
+struct RegistrationLock {
+  HANDLE h = nullptr;
+  bool acquired = false;
+  RegistrationLock() {
+    h = CreateMutexW(nullptr,FALSE,L"Global\\HagemiIME-Registration-EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6");
+    if (!h) return;
+    DWORD rc = WaitForSingleObject(h,0);
+    acquired = rc == WAIT_OBJECT_0;
+    if (rc == WAIT_ABANDONED) ReleaseMutex(h);
+  }
+  ~RegistrationLock() { if (h) { if (acquired) ReleaseMutex(h); CloseHandle(h); } }
+  RegistrationLock(const RegistrationLock&) = delete;
+  RegistrationLock& operator=(const RegistrationLock&) = delete;
+};
+bool only_named_subkey(HKEY key,const std::wstring& allowed) {
+  for (DWORD i=0;i<4096;++i) {
+    wchar_t name[256]{};
+    DWORD len=256;
+    const LONG rc=RegEnumKeyExW(key,i,name,&len,nullptr,nullptr,nullptr,nullptr);
+    if (rc==ERROR_NO_MORE_ITEMS) return true;
+    if (rc!=ERROR_SUCCESS || !equal_path(std::wstring(name,len),allowed)) return false;
+  }
+  return false;
+}
 class WindowsBackend final: public RegistrationBackend {
  public:
   explicit WindowsBackend(fs::path root): root_(std::move(root)),
@@ -152,7 +178,23 @@ class WindowsBackend final: public RegistrationBackend {
     for (auto hive: {HKEY_LOCAL_MACHINE,HKEY_CURRENT_USER}) for (auto a:{Arch::x64,Arch::x86}) {
       Key k;
       const auto rc=RegOpenKeyExW(hive,tip_.c_str(),0,KEY_READ|view(a),&k.h);
-      if (rc==ERROR_SUCCESS) exists=true;
+      if (rc==ERROR_SUCCESS) {
+        // DllUnregisterServer removes the whole product TIP subtree. A
+        // user shadow or an unexpected language/profile must halt that path.
+        if (hive==HKEY_CURRENT_USER) return Profile::unknown;
+        Key languages;
+        const LONG lr=RegOpenKeyExW(k.h,L"LanguageProfile",0,KEY_READ|view(a),&languages.h);
+        if (lr!=ERROR_SUCCESS && !missing(lr)) return Profile::unknown;
+        if (lr==ERROR_SUCCESS) {
+          if (!only_named_subkey(languages.h,L"0x00000804")) return Profile::unknown;
+          Key language;
+          const LONG rr=RegOpenKeyExW(languages.h,L"0x00000804",0,KEY_READ|view(a),&language.h);
+          if (rr!=ERROR_SUCCESS && !missing(rr)) return Profile::unknown;
+          if (rr==ERROR_SUCCESS && !only_named_subkey(language.h,guid_text(hagemi::identity::kProfile)))
+            return Profile::unknown;
+        }
+        exists=true;
+      }
       else if (!missing(rc)) return Profile::unknown;
     }
     if (!exists) return Profile::absent;
@@ -189,6 +231,7 @@ class WindowsBackend final: public RegistrationBackend {
   bool invoke(Arch a,bool unreg) noexcept {
     try {
       if (poisoned_||!safe_path(root_,false)||!safe_path(dll(a),true)||!correct_pe(dll(a),a)) return false;
+      if (profile()==Profile::unknown) return false;
       const auto state=owner(a);
       if (state==Ownership::unknown||state==Ownership::foreign) return false;
       if (unreg&&state==Ownership::absent) return true;
@@ -272,7 +315,7 @@ int wmain(int argc,wchar_t** argv) {
 #else
     // The installer-owned ACL, payload authenticity and transaction journal
     // are not integrated yet. Production mutation stays disabled in this slice.
-    if (verb!=L"status") return 65;
+    if (verb!=L"status") {std::cerr<<"production registration mutation disabled\n";return 65;}
     root=known_program_files()/L"HagemiIME";
     if (!equal_path(exe.wstring(),(root/L"HagemiRegistrationTool.exe").wstring())) return 65;
 #endif
@@ -286,6 +329,8 @@ int wmain(int argc,wchar_t** argv) {
       std::cout<<"{\"x64\":\""<<name(s.x64)<<"\",\"x86\":\""<<name(s.x86)<<"\",\"profile\":\""<<name(s.profile)<<"\"}\n";
       return s.registered()||s.absent()?0:66;
     }
+    RegistrationLock lock;
+    if (!lock.acquired) {std::cerr<<"registration transaction locked or abandoned\n";return 65;}
     const auto result=transact(backend,verb==L"register"?Request::install:Request::uninstall);
     std::cout<<"{\"result\":\""<<name(result)<<"\"}\n";
     return result==Result::applied||result==Result::unchanged?0:67;
