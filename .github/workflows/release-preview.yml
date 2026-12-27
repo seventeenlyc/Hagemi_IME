@@ -1,0 +1,151 @@
+name: Hosted Windows release preview
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/release-preview.yml"
+      - "scripts/package_release_preview.py"
+      - "tests/test_package_release_preview.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-preview-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  package-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Offline package tests (synthetic fixture, not a Windows build)
+        run: python tests/test_package_release_preview.py
+  build-preview:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: package-tests
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Checkout exact immutable main revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build native preview on hosted runner only (no installation)
+        shell: pwsh
+        run: ./scripts/build_weasel_native.ps1
+      - name: Validate PE targets and assemble preview bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path preview-artifacts | Out-Null
+          python scripts/package_release_preview.py --repo . --native-output vendor/weasel/output --destination preview-artifacts --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Preview packaging failed' }
+      - name: Archive exact project source and generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          short="${GITHUB_SHA:0:12}"
+          git archive --format=zip --output="preview-artifacts/HagemiIME-source-${short}.zip" "$GITHUB_SHA"
+          cd preview-artifacts
+          sha256sum ./*.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-${{ github.sha }}
+          path: preview-artifacts/
+          if-no-files-found: error
+          retention-days: 30
+  prepare-draft-release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build-preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-${{ github.sha }}
+          path: preview-artifacts
+      - name: Retain a downloadable draft preview (never publish automatically)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd preview-artifacts
+          sha256sum -c SHA256SUMS.txt
+          short="${GITHUB_SHA:0:12}"
+          tag="hagemi-preview-${GITHUB_SHA}"
+          binary="HagemiIME-preview-${short}-windows-x86-x64.zip"
+          source="HagemiIME-source-${short}.zip"
+          test -s "$binary" && test -s "$source" && test -s SHA256SUMS.txt
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish,assets > existing.json; then
+            # Never change a publicly released object or overwrite an existing asset.
+            python - "$GITHUB_SHA" "$binary" "$source" <<'PY'
+          import json, pathlib, sys
+          obj=json.load(open("existing.json"))
+          if obj["targetCommitish"] != sys.argv[1]:
+              raise SystemExit("Release target changed")
+          if not obj["isDraft"]:
+              raise SystemExit("Release already published; leave unchanged")
+          assets={x["name"]:x["size"] for x in obj["assets"]}
+          for name in [sys.argv[2],sys.argv[3],"SHA256SUMS.txt"]:
+              if name in assets and assets[name] != pathlib.Path(name).stat().st_size:
+                  raise SystemExit("Existing asset size mismatch: "+name)
+              if name not in assets: print(name)
+          PY
+            echo "Draft exists; not replacing any existing assets."
+            # A retry of a partial upload only supplies missing, allowlisted names.
+            python - "$binary" "$source" <<'PY' > missing.txt
+          import json,sys
+          assets={x["name"] for x in json.load(open("existing.json"))["assets"]}
+          for name in [sys.argv[1],sys.argv[2],"SHA256SUMS.txt"]:
+              if name not in assets: print(name)
+          PY
+            while IFS= read -r file; do
+              if [ -n "$file" ]; then gh release upload "$tag" "$file" --repo "$GITHUB_REPOSITORY"; fi
+            done < missing.txt
+          else
+            gh release create "$tag" "$binary" "$source" SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
+              --title "Hagemi IME developer preview $short" \
+              --notes "Hosted Windows developer preview from $GITHUB_SHA. Experimental: no automatic installation, no live provider. Keep draft pending manual review and dependency/source/license distribution checks."
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish,assets,url
