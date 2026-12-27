@@ -1,0 +1,253 @@
+{
+  "schema_version": 1,
+  "archives": [
+    {
+      "name": "boost_1_84_0.7z",
+      "url": "https://archives.boost.io/release/1.84.0/source/boost_1_84_0.7z",
+      "algorithm": "sha256",
+      "digest": "81a4d10075731966477276c47324ecd9cac02da49899d36c48eba66e40014f25",
+      "source": "https://archives.boost.io/release/1.84.0/source/boost_1_84_0.7z.json"
+    },
+    {
+      "name": "rime-1.19.0-Windows-msvc-x64.7z",
+      "url": "https://github.com/rime/librime/releases/download/1.19.0/rime-1.19.0-Windows-msvc-x64.7z",
+      "algorithm": "sha256",
+      "digest": "bbe49f598d85f6877637ddc912eb2915cc9e0d3901cf0853d64296ae6606e124",
+      "size": 6873119,
+      "source": "https://api.github.com/repos/rime/librime/releases/tags/1.19.0"
+    },
+    {
+      "name": "rime-1.19.0-Windows-msvc-x86.7z",
+      "url": "https://github.com/rime/librime/releases/download/1.19.0/rime-1.19.0-Windows-msvc-x86.7z",
+      "algorithm": "sha256",
+      "digest": "c1af051ba4937dee04faa9ef3393a8cb4a48c436c917464887882d8973aebb69",
+      "size": 6581762,
+      "source": "https://api.github.com/repos/rime/librime/releases/tags/1.19.0"
+    },
+    {
+      "name": "rime-deps-1.19.0-Windows-msvc-x64.7z",
+      "url": "https://github.com/rime/librime/releases/download/1.19.0/rime-deps-1.19.0-Windows-msvc-x64.7z",
+      "algorithm": "sha256",
+      "digest": "07723ebc2936dc0e711ed82551c3590348ebcd70cdf80ac76f3e747b5ddb09cc",
+      "size": 4056829,
+      "source": "https://api.github.com/repos/rime/librime/releases/tags/1.19.0"
+    },
+    {
+      "name": "rime-deps-1.19.0-Windows-msvc-x86.7z",
+      "url": "https://github.com/rime/librime/releases/download/1.19.0/rime-deps-1.19.0-Windows-msvc-x86.7z",
+      "algorithm": "sha256",
+      "digest": "992775d1a2b8105c124ad93760ef93f6e8819d753061ba5a6caab45bb0547d00",
+      "size": 3355076,
+      "source": "https://api.github.com/repos/rime/librime/releases/tags/1.19.0"
+    },
+    {
+      "id": "Gettext.Tools",
+      "version": "0.23.1",
+      "name": "gettext.tools.0.23.1.nupkg",
+      "url": "https://api.nuget.org/v3-flatcontainer/gettext.tools/0.23.1/gettext.tools.0.23.1.nupkg",
+      "algorithm": "sha512",
+      "digest": "466fa3c77af638ac3513621c4b01fe49c640ccf7ee904d2c3cf3ae89ab3d40efa0b700d006da60120da813ec67942d98275a27c23a7300b93010f6b15e1ed4d6",
+      "size": 5251424,
+      "source": "https://api.nuget.org/v3/catalog0/data/2025.01.14.15.18.43/gettext.tools.0.23.1.json"
+    },
+    {
+      "id": "Microsoft.Web.WebView2",
+      "version": "1.0.3124.44",
+      "name": "microsoft.web.webview2.1.0.3124.44.nupkg",
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3124.44/microsoft.web.webview2.1.0.3124.44.nupkg",
+      "algorithm": "sha512",
+      "digest": "396bc9e8a45a43c3d3becbcb5cf63816dbac02acbc3e69d4a05a4ff2c2d480e985cc3127c2250c98a9af4bf1f726455650be7de7bade242340b6664ba715b08f",
+      "size": 8784607,
+      "source": "https://api.nuget.org/v3/catalog0/data/2025.03.10.09.57.29/microsoft.web.webview2.1.0.3124.44.json"
+    }
+  ],
+  "rime_recipes": [
+    {
+      "repo": "rime/rime-bopomofo",
+      "commit": "03edcf12bc5bcabf79a876eefc849943e8323eda",
+      "files": [
+        {
+          "path": "bopomofo.schema.yaml",
+          "blob": "293b0fcb236f8774a244d338bfbe1745895d77a6",
+          "size": 6190
+        },
+        {
+          "path": "bopomofo_express.schema.yaml",
+          "blob": "4bd095a703509a7675218fd7c778ecfadcd213ba",
+          "size": 791
+        },
+        {
+          "path": "bopomofo_tw.schema.yaml",
+          "blob": "e7663f89b7d318c3402cbfcb67393afec4f65663",
+          "size": 860
+        },
+        {
+          "path": "detenele.schema.yaml",
+          "blob": "78a9c6776db9c8a93255cbd4e5a2813b16a8fb57",
+          "size": 6689
+        },
+        {
+          "path": "zhuyin.yaml",
+          "blob": "afc9dd4b91898cff11d448224bfeb71e0d8280ea",
+          "size": 1132
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-cangjie",
+      "commit": "09f8650c378229eeeb720f8e4a00eccb36175382",
+      "files": [
+        {
+          "path": "cangjie5.base.dict.yaml",
+          "blob": "59b39ba7c7683b2cb08cb56eea5422794f30398a",
+          "size": 219115
+        },
+        {
+          "path": "cangjie5.dict.yaml",
+          "blob": "8609cbabd6f4c5b90ae9bfdd54996cb9524f4fff",
+          "size": 984
+        },
+        {
+          "path": "cangjie5.extended.dict.yaml",
+          "blob": "60c0782999e2e99453dd1caee7284c1935afab6f",
+          "size": 564497
+        },
+        {
+          "path": "cangjie5.schema.yaml",
+          "blob": "465ad1529431174a7690b70fd952a3fd2249af08",
+          "size": 2453
+        },
+        {
+          "path": "cangjie5.stem.dict.yaml",
+          "blob": "8f2ba5a07826f04a74a3029711c2ea515c424867",
+          "size": 13399
+        },
+        {
+          "path": "cangjie5_char.dict.yaml",
+          "blob": "7ccb9fc6567f8481d4acc6948e5a7a296307b88f",
+          "size": 236
+        },
+        {
+          "path": "cangjie5_express.schema.yaml",
+          "blob": "a98c57eedb8b07ab6f30531913c82417605c5b89",
+          "size": 2552
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-essay",
+      "commit": "231c194e114d0cdd33cb8efb436d31faac55b8bc",
+      "files": [
+        {
+          "path": "essay.txt",
+          "blob": "e4b769ba7f69c75630ddcf645748b8972b70c859",
+          "size": 5884770
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-luna-pinyin",
+      "commit": "f37b542c8cc41e79682e5e3040154ce6e3f17ff8",
+      "files": [
+        {
+          "path": "luna_pinyin.dict.yaml",
+          "blob": "81bf1aa1da02fecba68922b14f3e948aa3dd516b",
+          "size": 890072
+        },
+        {
+          "path": "luna_pinyin.schema.yaml",
+          "blob": "5fe43aec901899a3d544aa559d11aa71cff4c645",
+          "size": 2809
+        },
+        {
+          "path": "luna_pinyin_fluency.schema.yaml",
+          "blob": "7c21898dffba259d71dc57e265de01671666594f",
+          "size": 527
+        },
+        {
+          "path": "luna_pinyin_simp.schema.yaml",
+          "blob": "2726210ba2ba2383a460a6bd599758ebcc409b07",
+          "size": 420
+        },
+        {
+          "path": "luna_pinyin_tw.schema.yaml",
+          "blob": "94ae6eedb68e7066e753774bd74b8d84cc94f6dc",
+          "size": 423
+        },
+        {
+          "path": "luna_quanpin.schema.yaml",
+          "blob": "93b5564421a09e5634e515f9c3322e3c6c4bbaec",
+          "size": 398
+        },
+        {
+          "path": "pinyin.yaml",
+          "blob": "b17f6a13dc6f4380376209deaeb8cf4f52b1d80e",
+          "size": 4895
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-prelude",
+      "commit": "f84155789a78912f7b7dada7549618a7146345b7",
+      "files": [
+        {
+          "path": "default.yaml",
+          "blob": "b8d53af25d9fbc088ee1d4b780b7e6fafe3e6aa9",
+          "size": 1932
+        },
+        {
+          "path": "key_bindings.yaml",
+          "blob": "5ceb04cf9f3dcf1bf348e4f3b69ea8540413db1b",
+          "size": 3117
+        },
+        {
+          "path": "punctuation.yaml",
+          "blob": "6a920179a59edf69eecc4d0f8905b5edb002053b",
+          "size": 2107
+        },
+        {
+          "path": "symbols.yaml",
+          "blob": "6b583d596d5865d797ee928a4a1eece7f922341e",
+          "size": 28473
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-stroke",
+      "commit": "f82e1d854e8bed022a743e6bbdeb798b6193ce07",
+      "files": [
+        {
+          "path": "stroke.dict.yaml",
+          "blob": "5a4a49a825d40d85709b197caade546f192a5bde",
+          "size": 3396330
+        },
+        {
+          "path": "stroke.schema.yaml",
+          "blob": "63fe9658dd72c1c872023331b0a0230efd2bb666",
+          "size": 3056
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-terra-pinyin",
+      "commit": "9883eb491ee51be286767c48999a47b6749fdba6",
+      "files": [
+        {
+          "path": "terra_pinyin.dict.yaml",
+          "blob": "76768202739b6e365ed74dbb8c0043f68245a751",
+          "size": 1799483
+        },
+        {
+          "path": "terra_pinyin.schema.yaml",
+          "blob": "d920b2a5e5d934318941cf6365fe0ad71599b3d3",
+          "size": 5056
+        },
+        {
+          "path": "terra_pinyin_12345.schema.yaml",
+          "blob": "49b01219b49b0e304324f5e77bc1a8c2f37cab76",
+          "size": 1270
+        }
+      ]
+    }
+  ]
+}

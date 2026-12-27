@@ -4,7 +4,9 @@ function Get-HagemiNativeToolchain {
     if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
         throw 'Visual Studio Installer vswhere.exe is required (VS 2022 or 2026 with v143).'
     }
-    $instances = & $vswhere -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json
+    # The generic "VC.Tools.x86.x64" component on VS 2026 denotes v145.
+    # Enumerate complete instances first; v143 is proven by its actual files below.
+    $instances = & $vswhere -all -products '*' -format json
     if ($LASTEXITCODE -ne 0) { throw 'vswhere failed to enumerate C++ toolchains.' }
     $instances = @($instances | ConvertFrom-Json | Where-Object {
         $_.isComplete -and $_.isLaunchable -and ([version]$_.installationVersion).Major -in @(17,18)
@@ -61,31 +63,96 @@ function Get-HagemiNativeToolchain {
     throw ("No supported v143 toolchain with ATL/MFC and CMake generator found. Install MSVC v143 x64/x86, ATL v143 x64/x86 and MFC v143 x64/x86 in Visual Studio Installer. " + ($errors -join '; '))
 }
 
+function Assert-HagemiBatchSafePath([string]$Path) {
+    # cmd.exe CALL reparses percent expansions and shell metacharacters.
+    # The original Windows build scripts also interpolate checkout paths.
+    if ($Path -match '[%!^&|<>"\x00-\x1f]') {
+        throw "Path contains unsupported cmd.exe metacharacters: $Path"
+    }
+}
+
+function Split-HagemiSearchPath([string]$Value) {
+    @($Value -split ';' | ForEach-Object { $_.Trim().Trim('"').TrimEnd('\') } |
+        Where-Object { $_ })
+}
+
+function Test-HagemiNativeEnvironment($Toolchain) {
+    $expected = (Join-Path $Toolchain.Tools 'bin\Hostx64\x64\cl.exe')
+    $existing = Get-Command cl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $existing -or $existing.Source -ine $expected -or
+        -not $env:VCToolsInstallDir -or $env:VCToolsInstallDir.TrimEnd('\') -ine $Toolchain.Tools.TrimEnd('\') -or
+        $env:VSCMD_ARG_TGT_ARCH -ine 'x64') { return $false }
+    $include = @(Split-HagemiSearchPath $env:INCLUDE)
+    $lib = @(Split-HagemiSearchPath $env:LIB)
+    foreach ($required in @((Join-Path $Toolchain.Tools 'include'),(Join-Path $Toolchain.Tools 'atlmfc\include'))) {
+        if ($include -inotcontains $required) { return $false }
+    }
+    foreach ($required in @((Join-Path $Toolchain.Tools 'lib\x64'),(Join-Path $Toolchain.Tools 'atlmfc\lib\x64'))) {
+        if ($lib -inotcontains $required) { return $false }
+    }
+    foreach ($entry in @($include) + @($lib) + @(Split-HagemiSearchPath $env:LIBPATH)) {
+        if ($entry -match '(?i)[\\/]VC[\\/]Tools[\\/]MSVC[\\/]' -and
+            -not $entry.StartsWith($Toolchain.Tools.TrimEnd('\') + '\',[StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+    }
+    return $true
+}
+
 function Enter-HagemiNativeToolchain($Toolchain) {
+    Assert-HagemiBatchSafePath $Toolchain.Root
+    Assert-HagemiBatchSafePath $Toolchain.VcVars
+    if ($Toolchain.VersionSelector -notmatch '^14\.(3[0-9]|4[0-4])$') { throw 'Invalid v143 selector' }
     # An already-correct developer shell needs no second vcvarsall call.
-    # Repeated activation can expand PATH beyond cmd.exe's command-line limit.
-    $existing = Get-Command cl.exe -CommandType Application -ErrorAction SilentlyContinue
-    if ($existing -and $existing.Source.StartsWith($Toolchain.Tools + '\',[StringComparison]::OrdinalIgnoreCase) -and
-        $env:VCToolsInstallDir -and $env:VCToolsInstallDir.TrimEnd('\') -eq $Toolchain.Tools -and
-        $env:INCLUDE -like ('*' + (Join-Path $Toolchain.Tools 'atlmfc\include') + '*') -and
-        $env:LIB -like ('*' + (Join-Path $Toolchain.Tools 'atlmfc\lib\x64') + '*')) {
+    # Careful path equality and include/lib verification avoids false positives.
+    if (Test-HagemiNativeEnvironment $Toolchain) {
         $env:MSBUILDDISABLENODEREUSE = '1'
         return
     }
-    # Import only this process's developer-shell environment.
-    $bat = $Toolchain.VcVars
-    $selector = $Toolchain.VersionSelector
-    $lines = & cmd.exe /d /c "call `"$bat`" x64 -vcvars_ver=$selector >nul && set"
-    if ($LASTEXITCODE -ne 0) { throw 'vcvarsall v143 failed.' }
-    foreach ($line in $lines) {
-        if ($line -match '^([^=]+)=(.*)$') {
-            [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')
+    $old = [Environment]::GetEnvironmentVariables('Process')
+    $preinit = if ($env:__VSCMD_PREINIT_PATH) { $env:__VSCMD_PREINIT_PATH } else { $env:Path }
+    $priorRoots = @($env:VSINSTALLDIR, $env:VCINSTALLDIR, $env:VCToolsInstallDir) |
+        Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') + '\' }
+    try {
+        # vcvarsall cannot reliably switch between inherited developer shells.
+        # Reset this build process only; never change Machine/User environment.
+        foreach ($name in @($old.Keys)) {
+            if ($name -match '^(?i:VSCMD_.*|__VSCMD_.*|_VSCMD_.*|VS\d+COMNTOOLS|VSINSTALLDIR|VCINSTALLDIR|VCTools.*|DevEnvDir|VisualStudioVersion|WindowsSdk.*|WindowsLibPath|UniversalCRTSdkDir|UCRTVersion|NETFXSDKDir|FrameworkDir.*|FrameworkVersion.*|ExtensionSdkDir|CommandPromptType|INCLUDE|LIB|LIBPATH)$') {
+                [Environment]::SetEnvironmentVariable($name,$null,'Process')
+            }
         }
-    }
-    $env:MSBUILDDISABLENODEREUSE = '1'
-    $actual = (Get-Command cl.exe -CommandType Application).Source
-    if (-not $actual.StartsWith($Toolchain.Tools + '\',[StringComparison]::OrdinalIgnoreCase)) {
-        throw "Selected compiler is not the verified v143 toolchain: $actual"
+        $paths = foreach ($entry in (Split-HagemiSearchPath $preinit)) {
+            # Remove stale compiler/toolset paths even if preinit PATH was unavailable.
+            $stale = $entry -match '(?i)[\\/]VC[\\/]Tools[\\/]MSVC[\\/]'
+            foreach ($prior in $priorRoots) {
+                if ($entry.StartsWith($prior,[StringComparison]::OrdinalIgnoreCase)) { $stale = $true }
+            }
+            if (-not $stale) { $entry }
+        }
+        $env:Path = ($paths -join ';')
+        $bat = $Toolchain.VcVars
+        $selector = $Toolchain.VersionSelector
+        $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+        $lines = & $cmd /d /v:off /c "call `"$bat`" x64 -vcvars_ver=$selector >nul && set"
+        if ($LASTEXITCODE -ne 0) { throw 'vcvarsall v143 failed.' }
+        foreach ($line in $lines) {
+            if ($line -match '^([^=]+)=(.*)$') {
+                [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')
+            }
+        }
+        if (-not (Test-HagemiNativeEnvironment $Toolchain)) {
+            throw 'vcvarsall did not activate the exact verified x64 v143 compiler and INCLUDE/LIB paths.'
+        }
+        $env:MSBUILDDISABLENODEREUSE = '1'
+    } catch {
+        # Restore the entering process environment on all failure paths.
+        foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+            if (-not $old.Contains($name)) { [Environment]::SetEnvironmentVariable($name,$null,'Process') }
+        }
+        foreach ($name in @($old.Keys)) {
+            [Environment]::SetEnvironmentVariable($name,$old[$name],'Process')
+        }
+        throw
     }
 }
 
@@ -103,6 +170,8 @@ function Assert-HagemiBoostReleaseLibraries([string]$BoostRoot) {
 
 function Write-HagemiBoostVs2026Config($Toolchain, [string]$BoostRoot) {
     # Must be called after a successful bootstrap in that build's Boost source directory.
+    Assert-HagemiBatchSafePath $BoostRoot
+    Assert-HagemiBatchSafePath $Toolchain.VcVars
     if ((Resolve-Path -LiteralPath '.').Path -ne (Resolve-Path -LiteralPath $BoostRoot).Path) { throw 'Boost setup directory mismatch.' }
     foreach ($item in @(@('x86','x64_x86'),@('x64','x64'))) {
         $body = "@echo off" + "`r`n" + 'call "' + $Toolchain.VcVars + '" ' + $item[1] + ' -vcvars_ver=' + $Toolchain.VersionSelector + "`r`nexit /b %errorlevel%" + "`r`n"
@@ -121,10 +190,7 @@ option.set keep-going : false ;
 
 function Build-HagemiBoostOnVs2026($Toolchain, [string]$BoostRoot) {
     # Boost 1.84 only auto-discovers VS 2022 for toolset=msvc-14.3.
-    $deps = Split-Path -Parent $BoostRoot
-    New-Item -ItemType Directory -Path $deps -Force | Out-Null
-    Run-Native 'aria2c' @('https://archives.boost.io/release/1.84.0/source/boost_1_84_0.7z','-d',$deps,'--auto-file-renaming=false','--allow-overwrite=false')
-    Run-Native '7z' @('x',(Join-Path $deps 'boost_1_84_0.7z'),"-o$deps",'-y')
+    # Boost source was staged and verified by prepare_native_dependencies.py.
     $versionHeader = Join-Path $BoostRoot 'boost\version.hpp'
     if (-not (Test-Path -LiteralPath $versionHeader -PathType Leaf) -or
         -not (Select-String -LiteralPath $versionHeader -Pattern '^#define BOOST_VERSION 108400$')) {

@@ -1,8 +1,11 @@
 """Explicit, reproducible build-dependency fetch; never calls a model endpoint."""
 import argparse
 import hashlib
+import http.client
 import os
 import pathlib
+import ssl
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -18,7 +21,7 @@ FILES = (
 def verified(data, expected):
     return hashlib.sha256(data).hexdigest() == expected
 
-# Retry only explicitly transient HTTP responses from the same pinned URL.
+# Retry only transient responses from the same pinned URL.
 _RETRYABLE_HTTP_STATUS = frozenset((429, 500, 502, 503, 504))
 _RETRY_DELAYS_SECONDS = (1, 2, 4)
 
@@ -35,6 +38,34 @@ def fetch_bounded(url, limit):
             delay = _RETRY_DELAYS_SECONDS[attempt]
             print(f"Transient dependency HTTP {status}; retrying in {delay}s")
             time.sleep(delay)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as exc:
+            # Certificate errors are a trust failure, not a transient outage.
+            if isinstance(exc, ssl.SSLError) or isinstance(getattr(exc, "reason", None), ssl.SSLError):
+                raise
+            if attempt == len(_RETRY_DELAYS_SECONDS):
+                raise
+            delay = _RETRY_DELAYS_SECONDS[attempt]
+            print(f"Transient dependency connection failure; retrying in {delay}s")
+            time.sleep(delay)
+
+def publish_verified(target, data, expected):
+    """Use an owned unique temporary file; never adopt or delete stale .tmp files."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    temp = pathlib.Path(name)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+        # No silent replacement of another writer's mismatched dependency.
+        if target.is_symlink():
+            raise SystemExit(f"Refusing symlink dependency: {target.name}")
+        if target.exists():
+            if target.stat().st_size != len(data) or not verified(target.read_bytes(), expected):
+                raise SystemExit(f"Refusing mismatched existing dependency: {target.name}")
+        else:
+            os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -42,6 +73,8 @@ def main():
     args = parser.parse_args()
     for rel, local_name, expected, limit in FILES:
         target = args.output_dir / local_name
+        if target.is_symlink():
+            raise SystemExit(f"Refusing symlink dependency: {local_name}")
         if target.exists():
             if target.stat().st_size <= limit and verified(target.read_bytes(), expected):
                 print(f"Verified existing {local_name}")
@@ -50,11 +83,7 @@ def main():
         data = fetch_bounded(BASE + rel, limit)
         if len(data) > limit or not verified(data, expected):
             raise SystemExit(f"Pinned dependency content mismatch: {local_name}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp = target.with_suffix(target.suffix + ".tmp")
-        with temp.open("xb") as f:
-            f.write(data)
-        os.replace(temp, target)
+        publish_verified(target, data, expected)
         print(f"Fetched and verified {local_name}")
 
 if __name__ == "__main__":

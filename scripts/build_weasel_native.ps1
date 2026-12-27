@@ -22,6 +22,8 @@ if ($Missing.Count -ne 0) {
 }
 . (Join-Path $PSScriptRoot 'native_build_environment.ps1')
 $Toolchain = Get-HagemiNativeToolchain
+Assert-HagemiBatchSafePath $Root
+Assert-HagemiBatchSafePath $Toolchain.Root
 if ($Toolchain.Major -eq 18 -and ($Root -match '[^\x20-\x7e]' -or $Toolchain.Root -match '[^\x20-\x7e]')) {
     throw 'Boost 1.84 VS 2026 setup wrappers require ASCII checkout and VS installation paths.'
 }
@@ -62,10 +64,10 @@ try {
     if ($fixtureMode) {
         $json = Join-Path $NativeComponents 'provider-json'
         Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_provider_json.py'), '--output-dir', $json)
-        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', $Toolchain.Generator, '-A', 'x64', '-T', 'v143', '-DHAGEMI_BUILD_TESTS=OFF',
+        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', $Toolchain.Generator, '-A', 'x64', '-T', 'v143', "-DCMAKE_GENERATOR_INSTANCE=$($Toolchain.Root)", '-DHAGEMI_BUILD_TESTS=OFF',
             '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON', "-DHAGEMI_PROVIDER_JSON_INCLUDE=$json")
     } else {
-        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', $Toolchain.Generator, '-A', 'x64', '-T', 'v143', '-DHAGEMI_BUILD_TESTS=OFF',
+        Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', $Toolchain.Generator, '-A', 'x64', '-T', 'v143', "-DCMAKE_GENERATOR_INSTANCE=$($Toolchain.Root)", '-DHAGEMI_BUILD_TESTS=OFF',
             '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF')
     }
     Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
@@ -77,10 +79,12 @@ try {
         $env:boost_version = '1.84.0'
         $env:BOOST_ROOT = Join-Path $Weasel 'deps\boost_1_84_0'
         $env:RELEASE_BUILD = '1'
+        $DependencyHelper = Join-Path $Root 'scripts\prepare_native_dependencies.py'
+        Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','boost')
         if ($Toolchain.Major -eq 18) {
             Build-HagemiBoostOnVs2026 $Toolchain $env:BOOST_ROOT
         } else {
-            Run-Native 'cmd.exe' @('/c','install_boost.bat')
+            Run-Native 'cmd.exe' @('/c','build.bat','boost')
         }
         Assert-HagemiBoostReleaseLibraries $env:BOOST_ROOT
         # Stable WinSparkle source and pinned patch from the Weasel commit.
@@ -91,7 +95,7 @@ try {
             if ($LASTEXITCODE -ne 0 -or $sha -ne '9f43e81c1dfcdacd4e8f24a2503d332870ae6ab8') { throw "WinSparkle pin mismatch: $sha" }
             Run-Native 'git' @('submodule','update','--init','--recursive')
             Run-Native 'git' @('apply','..\bundled_winsparkle.patch')
-            Run-Native 'nuget' @('restore')
+            Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','winsparkle')
             Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=x64','-p:PlatformToolset=v143','WinSparkle.sln')
             Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=Win32','-p:PlatformToolset=v143','WinSparkle.sln')
         } finally { Pop-Location }
@@ -99,10 +103,12 @@ try {
         Copy-Item winsparkle\x64\Release\WinSparkle.lib lib64\
         Copy-Item winsparkle\Release\WinSparkle.dll output\Win32\
         Copy-Item winsparkle\Release\WinSparkle.lib lib\
-        # Stable binary dependency version, not the nightly alias. Final distribution
-        # still requires complete dependency hashes and corresponding-source review.
-        Run-Native 'pwsh' @('-NoProfile','-File','get-rime.ps1','-tag','1.19.0','-use','dev')
-        Run-Native 'cmd.exe' @('/c','build.bat','data')
+        # Verify the exact locked x86/x64 core/deps archives before extracting;
+        # never invoke upstream get-rime.ps1 (user config / running-server side effects).
+        Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','rime')
+        # Install the same default data package set from pinned Git objects, no mutable
+        # recipe download or execution. Required files prevent build.bat fallback.
+        Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','data')
         Run-Native 'cmd.exe' @('/c','build.bat','weasel')
         if ($fixtureMode) {
             $fixtureWorker = Join-Path $NativeComponents 'Release\hagemi_provider_fixture_worker.exe'
