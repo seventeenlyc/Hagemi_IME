@@ -55,8 +55,15 @@ def plain_file_stat(path):
 
 
 def identity(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_nlink,
-            info.st_mtime_ns, info.st_ctime_ns)
+    # Windows pathname and handle metadata can expose different timestamp
+    # snapshots immediately after a writer closes. Identity is the stable
+    # volume/file ID, byte count and link count; mutation during our own open
+    # interval is checked separately through the same handle.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_nlink)
+
+
+def handle_version(info):
+    return (*identity(info), info.st_mtime_ns, info.st_ctime_ns)
 
 
 def checked_entry(path, algorithm, digest, size):
@@ -147,10 +154,11 @@ def verify_data(output, native, production, upstream):
             raise ValueError("static data size mismatch: " + f["path"])
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         with os.fdopen(os.open(p, flags), "rb") as src:
-            if identity(os.fstat(src.fileno())) != identity(before):
+            opened = os.fstat(src.fileno())
+            if not stat.S_ISREG(opened.st_mode) or identity(opened) != identity(before):
                 raise ValueError("static data identity changed: " + f["path"])
             raw = src.read(f["size"] + 1)
-            if identity(os.fstat(src.fileno())) != identity(before):
+            if handle_version(os.fstat(src.fileno())) != handle_version(opened):
                 raise ValueError("static data identity changed: " + f["path"])
         plain_directory(p.parent)
         if identity(plain_file_stat(p)) != identity(before):
