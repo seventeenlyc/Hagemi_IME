@@ -13,9 +13,7 @@ The root CMake project selects a consistent MSVC static CRT (/MT, /MTd in Debug)
 for its targets using the [CMake runtime library selection](https://cmake.org/cmake/help/latest/variable/CMAKE_MSVC_RUNTIME_LIBRARY.html)
 with CMP0091 NEW. The native build reads the actual Release production Worker and
 registration helper PE import and delay-import tables immediately after compilation,
-and both synthetic counterparts only when the hosted fixture is enabled. Any separate
-MSVC redistributable or debug UCRT import, wrong architecture, missing or malformed
-PE fails build. The UCRT Windows component itself is not claimed absent.
+and both synthetic counterparts only when the hosted fixture is enabled. The audit rejects the listed MSVC runtime DLL families (CRT, C++ AMP, C++/CX, MFC, ATL and OpenMP), debug UCRT, invalid DLL basenames, wrong architecture, non-executable images, and missing or malformed PE. The audited SHA-256 must also match each copied output component, including the renamed fixture Worker. See the [Microsoft redistributable DLL guidance](https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute?view=msvc-170) for the broader distribution context. The UCRT Windows component itself is not claimed absent.
 No DLL is loaded, no redistributable is installed, no user machine is modified.
 
 This is only a direct/delay import check for these helpers, not a full loader

@@ -1,4 +1,5 @@
 import pathlib
+import struct
 import sys
 import tempfile
 import unittest
@@ -17,14 +18,17 @@ class RuntimeAuditTests(unittest.TestCase):
         for name in v.PRODUCTION + v.FIXTURE:
             self.write(name)
 
-    def write(self, name, arch="x64", imports=None, delay=None):
-        (self.root / name).write_bytes(build_synthetic_pe(
+    def write(self, name, arch="x64", imports=None, delay=None, exe=True):
+        raw = bytearray(build_synthetic_pe(
             arch, imports=imports or ["kernel32.dll"], delay_imports=delay or []))
+        offset, = struct.unpack_from("<I", raw, 0x3C)
+        struct.pack_into("<H", raw, offset + 22, 0x0002 if exe else 0x2002)
+        (self.root / name).write_bytes(raw)
 
     def test_exact_production_and_fixture_sets(self):
         for fixture in (False, True):
             report = v.audit_components(self.root, fixture)
-            self.assertTrue(report["direct_and_delay_msvc_runtime_imports_absent"])
+            self.assertTrue(report["direct_and_delay_known_msvc_families_absent"])
             self.assertFalse(report["loader_closure_verified"])
             self.assertEqual([c["name"] for c in report["components"]],
                              list(v.PRODUCTION + (v.FIXTURE if fixture else ())))
@@ -44,6 +48,25 @@ class RuntimeAuditTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "dynamic MSVC runtime import"):
                 v.audit_components(self.root)
             self.write(name)
+
+    def test_redistributable_families_and_invalid_dependency_paths(self):
+        for family in ("VCCORLIB140.DLL","vcamp140.dll","mfc140u.dll","mfcm140ud.dll","atl140.dll"):
+            for is_delay in (False, True):
+                with self.subTest(family=family, is_delay=is_delay):
+                    self.write(v.PRODUCTION[0], **({"delay":[family]} if is_delay else {"imports":[family]}))
+                    with self.assertRaisesRegex(ValueError, "dynamic MSVC runtime import"):
+                        v.audit_components(self.root)
+        for name in ("a/vcruntime140.dll", "a\\\\msvcp140.dll", " kernel32.dll"):
+            self.write(v.PRODUCTION[0], imports=[name])
+            with self.assertRaisesRegex(ValueError, "invalid native dependency basename"):
+                v.audit_components(self.root)
+        self.write(v.PRODUCTION[0], imports=["ucrtbase.dll", "api-ms-win-crt-runtime-l1-1-0.dll"])
+        v.audit_components(self.root)
+
+    def test_dll_with_exe_name_rejected(self):
+        self.write(v.PRODUCTION[0], exe=False)
+        with self.assertRaisesRegex(ValueError, "executable image"):
+            v.audit_components(self.root)
 
     def test_fixture_cannot_pass_with_production_only(self):
         self.write(v.FIXTURE[0], imports=["concrt140.dll"])
