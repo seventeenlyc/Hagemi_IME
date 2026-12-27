@@ -45,6 +45,9 @@ constexpr int kIdChkDisabledBase = 200;
 
 struct WindowState {
     FormalSettingsModel model;
+    std::shared_ptr<hagemi::settings_ui::formal::WindowsSettingsControlClient> control;
+    HWND header = nullptr;
+    HWND window = nullptr;
     HBRUSH bg_brush = nullptr;
     HBRUSH surface_brush = nullptr;
     HWND chk_ai = nullptr;
@@ -56,11 +59,12 @@ struct WindowState {
     HWND lbl_dirty = nullptr;
     bool updating_ui = false;
     bool controls_ready = false;
+    hagemi::app_settings::SettingsStatus initial_load_status = hagemi::app_settings::SettingsStatus::MissingFile;
 
     explicit WindowState(std::filesystem::path root_dir,
                          std::shared_ptr<hagemi::settings_ui::formal::WindowsSettingsControlClient> control = {})
-        : model(std::move(root_dir),control) {
-        if(control) model.reset_worker_connection(control->instance());
+        : model(std::move(root_dir),control), control(std::move(control)) {
+        if(this->control) model.reset_worker_connection(this->control->instance());
     }
 
     ~WindowState() {
@@ -170,24 +174,40 @@ bool parse_strict_context_chars(const std::string& raw, std::size_t& out) noexce
     return true;
 }
 
-void refresh_labels(WindowState* st) {
+void refresh_labels(WindowState* st, bool refresh_credentials = false) {
     if (!st || !st->controls_ready) {
         return;
     }
-    std::wstring wcred;
-    if (utf8_to_wide_strict(
-            hagemi::settings_ui::formal::credential_status_label_zh(
-                st->model.current_credential_status()),
-            wcred)) {
-        SetWindowTextW(st->lbl_cred, wcred.c_str());
-    } else {
-        SetWindowTextW(st->lbl_cred, L"凭据状态：不可用");
+    if (refresh_credentials) {
+        const auto status = st->model.current_credential_status();
+        if (hagemi::app_settings::is_valid_provider(st->model.draft().provider) &&
+            status == hagemi::settings_ui::formal::CredentialStatus::Unavailable)
+            st->model.note_worker_unavailable();
+        std::wstring wcred;
+        if (utf8_to_wide_strict(
+                std::string("最近查询：") + hagemi::settings_ui::formal::credential_status_label_zh(status),
+                wcred)) {
+            SetWindowTextW(st->lbl_cred, wcred.c_str());
+        } else {
+            SetWindowTextW(st->lbl_cred, L"凭据状态：不可用");
+        }
     }
 
+    const bool connected = st->control && !st->control->instance().empty();
+    SetWindowTextW(st->window, connected ? L"哈gemi 正式设置（隔离控制已连接）" : L"哈gemi 正式设置（离线切片）");
+    SetWindowTextW(st->header, connected ? L"哈gemi 正式设置（隔离控制已连接 / 无凭据读写）" :
+                                         L"哈gemi 正式设置（离线切片 / 无凭据读写）");
     const auto& out = st->model.last_outcome();
-    std::string status_text = out.state == SaveOutcomeState::None
-        ? std::string("状态：就绪（离线切片，未指定有效隔离根目录时不写任何文件）")
-        : out.message_zh;
+    std::string status_text = out.message_zh;
+    if (out.state == SaveOutcomeState::None) {
+        using hagemi::app_settings::SettingsStatus;
+        if (st->initial_load_status == SettingsStatus::Ok)
+            status_text = "状态：已读回磁盘设置，后台生效未确认。";
+        else if (st->initial_load_status == SettingsStatus::MissingFile)
+            status_text = "状态：未发现设置文件，使用安全默认设置。";
+        else
+            status_text = "状态：设置读取失败，使用安全默认设置（不确认后台生效）。";
+    }
     std::wstring wstatus;
     if (utf8_to_wide_strict(status_text, wstatus)) {
         SetWindowTextW(st->lbl_status, wstatus.c_str());
@@ -200,7 +220,7 @@ void refresh_labels(WindowState* st) {
         st->model.is_dirty() ? L"有未保存的编辑" : L"当前无未保存更改");
 }
 
-void sync_draft_from_controls(WindowState* st) {
+void sync_draft_from_controls(WindowState* st, bool refresh_credentials = false) {
     if (!st || !st->controls_ready || st->updating_ui) {
         return;
     }
@@ -239,7 +259,7 @@ void sync_draft_from_controls(WindowState* st) {
         // Trigger validation rejection without echoing raw input.
         st->model.set_draft_max_context_chars(kMaxContextChars + 1U);
     }
-    refresh_labels(st);
+    refresh_labels(st, refresh_credentials);
 }
 
 void sync_controls_from_draft(WindowState* st) {
@@ -258,7 +278,7 @@ void sync_controls_from_draft(WindowState* st) {
     }
     SetWindowTextW(st->edt_max_ctx, std::to_wstring(d.max_context_chars).c_str());
     st->updating_ui = false;
-    refresh_labels(st);
+    refresh_labels(st, true);
 }
 
 struct LaunchOptions { std::filesystem::path root; bool use_fixture=false; };
@@ -303,11 +323,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!st->bg_brush || !st->surface_brush) {
                 return -1;
             }
-            st->model.load_from_disk();
+            st->initial_load_status = st->model.load_from_disk().status;
 
             HINSTANCE hi = cs->hInstance;
-            if (!create_ctrl(0, L"STATIC", L"哈gemi 正式设置（离线切片 / 无凭据读写）",
-                             WS_CHILD | WS_VISIBLE, 20, 14, 460, 24, hwnd, -1, hi)) {
+            st->window = hwnd;
+            st->header = create_ctrl(0, L"STATIC", L"哈gemi 正式设置（离线切片 / 无凭据读写）",
+                             WS_CHILD | WS_VISIBLE, 20, 14, 460, 24, hwnd, -1, hi);
+            if (!st->header) {
                 return -1;
             }
             if (!create_ctrl(0, L"BUTTON", L"切换浅/暗紫色主题",
@@ -421,15 +443,15 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (id == kIdBtnSave && code == BN_CLICKED) {
                 sync_draft_from_controls(st);
-                (void)st->model.save_and_apply();
-                refresh_labels(st);
+                const auto outcome = st->model.save_and_apply();
+                refresh_labels(st, outcome.state != SaveOutcomeState::DiskSaveFailed);
                 InvalidateRect(hwnd, nullptr, TRUE);
                 return 0;
             }
             if ((id == kIdChkAiEnabled && code == BN_CLICKED) ||
                 (id == kIdCmbProvider && code == CBN_SELCHANGE) ||
                 ((id == kIdEdtModel || id == kIdEdtMaxCtx) && code == EN_CHANGE)) {
-                sync_draft_from_controls(st);
+                sync_draft_from_controls(st, id == kIdCmbProvider);
                 return 0;
             }
             break;
@@ -471,16 +493,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmdline, int show_cmd) {
+int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmdline, int show_cmd) try {
     (void)cmdline;
     auto opts=parse_root_arg(GetCommandLineW());
     std::shared_ptr<hagemi::settings_ui::formal::WindowsSettingsControlClient> control;
-    if(opts.use_fixture && opts.root.is_absolute() && std::filesystem::is_directory(opts.root)) {
+    std::filesystem::path checked_root;
+    if(opts.use_fixture && opts.root.is_absolute() &&
+       hagemi::app_settings::AppSettingsStore::validate_root(opts.root,checked_root)) {
         wchar_t module[32768]{};
         const DWORD n=GetModuleFileNameW(nullptr,module,static_cast<DWORD>(sizeof(module)/sizeof(module[0])));
         if(n>0&&n<sizeof(module)/sizeof(module[0])) {
             const auto exe=std::filesystem::path(std::wstring(module,n)).parent_path()/L"hagemi_settings_control_fixture.exe";
-            control=std::make_shared<hagemi::settings_ui::formal::WindowsSettingsControlClient>(exe,opts.root);
+            control=std::make_shared<hagemi::settings_ui::formal::WindowsSettingsControlClient>(exe,checked_root);
         }
     }
     WindowState state(opts.root,control);
@@ -496,7 +520,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmdline, int show_cmd) {
 
     HWND hwnd = CreateWindowW(
         wc.lpszClassName,
-        opts.use_fixture?L"哈gemi 正式设置（隔离控制测试）":L"哈gemi 正式设置（离线切片）",
+        control && !control->instance().empty() ? L"哈gemi 正式设置（隔离控制已连接）" : L"哈gemi 正式设置（离线切片）",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 680, 520,
         nullptr, nullptr, hi, &state);
@@ -520,6 +544,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmdline, int show_cmd) {
         DispatchMessageW(&msg);
     }
     return static_cast<int>(msg.wParam);
+} catch (...) {
+    // Do not expose filesystem paths or terminate through the Win32 entry point.
+    return 1;
 }
 
 #else

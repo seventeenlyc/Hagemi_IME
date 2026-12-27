@@ -19,8 +19,35 @@ int wmain(int argc,wchar_t** argv) {
     }
     REQUIRE(!root.empty());
     struct Cleanup {std::filesystem::path p;~Cleanup(){std::error_code e;std::filesystem::remove_all(p,e);}} cleanup{root};
-    auto client=std::make_shared<WindowsSettingsControlClient>(std::filesystem::absolute(argv[1]),root);
+    const auto exe=std::filesystem::absolute(argv[1]);
+    std::filesystem::path checked;
+    REQUIRE(AppSettingsStore::validate_root(root/".",checked)&&checked==root);
+    const auto traversal=root/".."/root.filename();
+    REQUIRE(!AppSettingsStore::validate_root(traversal,checked));
+    REQUIRE(!AppSettingsStore::validate_root(root.root_path(),checked));
+    REQUIRE(!AppSettingsStore::validate_root(std::filesystem::path(LR"(\\server\share)"),checked));
+    WindowsSettingsControlClient refused_traversal(exe,traversal);
+    REQUIRE(refused_traversal.instance().empty());
+    WindowsSettingsControlClient refused_volume(exe,root.root_path());
+    REQUIRE(refused_volume.instance().empty());
+    const auto real=root/"real";const auto link=root/"link";
+    std::filesystem::create_directory(real);
+    std::error_code symlink_error;
+    std::filesystem::create_directory_symlink(real,link,symlink_error);
+    if(!symlink_error) {
+        REQUIRE(!AppSettingsStore::validate_root(link/"",checked));
+        WindowsSettingsControlClient refused_link(exe,link/"");
+        REQUIRE(refused_link.instance().empty());
+        REQUIRE(!std::filesystem::exists(real/"settings.cfg"));
+    } else {
+        std::cout<<"Directory symlink fixture unavailable; traversal and volume rejection still tested\n";
+    }
+    auto client=std::make_shared<WindowsSettingsControlClient>(exe,root/".");
     REQUIRE(!client->instance().empty());
+    const auto initial_instance=client->instance();
+    REQUIRE(client->credential_status(static_cast<ProviderChoice>(-1))==CredentialStatus::Unavailable);
+    REQUIRE(client->instance()==initial_instance);
+    REQUIRE(client->credential_status(ProviderChoice::MockLocal)==CredentialStatus::NotRequired);
     FormalSettingsModel model(root,client);
     model.reset_worker_connection(client->instance());
     REQUIRE(!model.load_from_disk().ok());

@@ -205,7 +205,7 @@ public:
     // Exceptions or invalid enum values safely collapse to Unavailable.
     CredentialStatus query_credential_status(
         hagemi::app_settings::ProviderChoice provider) const {
-        if (!client_) {
+        if (!client_ || !hagemi::app_settings::is_valid_provider(provider)) {
             return CredentialStatus::Unavailable;
         }
         try {
@@ -217,6 +217,20 @@ public:
 
     CredentialStatus current_credential_status() const {
         return query_credential_status(draft_.provider);
+    }
+
+    // An explicit failed status query on a valid provider invalidates any
+    // previous runtime confirmation, without changing the persisted settings
+    // or resetting the trusted instance/generation watermark.
+    void note_worker_unavailable() {
+        if (!applied_known_) return;
+        clear_applied_state();
+        if (last_outcome_.state == SaveOutcomeState::AppliedConfirmed) {
+            last_outcome_.state = SaveOutcomeState::SavedDiskNotApplied;
+            last_outcome_.control_status = ControlStatusCode::Unavailable;
+            last_outcome_.active_generation = 0U;
+            last_outcome_.message_zh = "已保存到磁盘，但后台目前不可用，生效状态未知。";
+        }
     }
 
     // Full save flow:
@@ -326,11 +340,8 @@ public:
             return out;
         }
 
-        out.active_generation = resp.active_generation;
-        out.fallback = resp.fallback;
-
-        // Consistency check: ok == true requires status_code == Ok.
-        if (resp.ok && resp.status_code != ControlStatusCode::Ok) {
+        // Success cannot also describe a fallback; reject before binding an instance or generation.
+        if (resp.ok && (resp.status_code != ControlStatusCode::Ok || resp.fallback)) {
             clear_applied_state();
             out.state = SaveOutcomeState::SavedDiskNotApplied;
             out.control_status = ControlStatusCode::InvalidResponse;
@@ -393,6 +404,8 @@ public:
             last_worker_instance_ = resp.worker_instance;
         }
         last_active_generation_ = resp.active_generation;
+        out.active_generation = resp.active_generation;
+        out.fallback = resp.fallback;
 
         if (resp.fallback) {
             clear_applied_state();
