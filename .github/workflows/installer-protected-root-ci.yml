@@ -1,0 +1,67 @@
+name: Installer protected root CI
+on:
+  push:
+    branches: ["ai/**", main]
+    paths:
+      - "src/installer_root/**"
+      - "tests/test_windows_protected_root.cpp"
+      - ".github/workflows/installer-protected-root-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/installer_root/**"
+      - "tests/test_windows_protected_root.cpp"
+      - ".github/workflows/installer-protected-root-ci.yml"
+permissions:
+  contents: read
+jobs:
+  actual-windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build and verify protected-root contract (actual isolated Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw "not hosted Windows" }
+          cmake -S src/installer_root -B build-protected-root -A x64
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
+          foreach ($config in @('Debug', 'Release')) {
+            cmake --build build-protected-root --config $config
+            if ($LASTEXITCODE -ne 0) { throw "build failed: $config" }
+          }
+          $fixture = Join-Path $env:RUNNER_TEMP ('hagemi-acl-junction-' + [Guid]::NewGuid().ToString('N'))
+          $target = Join-Path $fixture 'target'
+          $link = Join-Path $fixture 'junction'
+          New-Item -ItemType Directory -Path (Join-Path $target 'child') -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $target 'child\sentinel.txt') -Value 'acl-junction-safe' -Encoding ascii
+          New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+          $env:HAGEMI_PROTECTED_ROOT_JUNCTION = $link
+          try {
+            foreach ($config in @('Debug','Release')) {
+              ctest --test-dir build-protected-root -C $config --output-on-failure --no-tests=error
+              if ($LASTEXITCODE -ne 0) { throw "actual protected root failed: $config" }
+            }
+            if ((Get-Content -LiteralPath (Join-Path $target 'child\sentinel.txt')) -ne 'acl-junction-safe') {
+              throw 'External junction target changed'
+            }
+          } finally {
+            if (Test-Path -LiteralPath $link) { cmd /c rmdir "$link" | Out-Null }
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+          }
+
