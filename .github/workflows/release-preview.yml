@@ -153,10 +153,13 @@ jobs:
           tag="hagemi-preview-${GITHUB_SHA}"
           binary="HagemiIME-preview-${short}-windows-x86-x64.zip"
           source="HagemiIME-source-${short}.zip"
-          # A successful complete listing distinguishes absence from API
-          # failure. Never create on authentication/rate-limit/network errors.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-          python scripts/verify_preview_release.py --directory preview-artifacts --commit "$GITHUB_SHA" --releases "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/release-plan.txt"
+          verify_draft() {
+            # A complete listing distinguishes absence from API failure.
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+            python scripts/verify_preview_release.py --directory preview-artifacts --commit "$GITHUB_SHA" \
+              --releases "$RUNNER_TEMP/releases.json" --git-remote origin "$@"
+          }
+          verify_draft > "$RUNNER_TEMP/release-plan.txt"
           mapfile -t plan < "$RUNNER_TEMP/release-plan.txt"
           if [ "${plan[0]}" = "CREATE" ]; then
             gh release create "$tag" "preview-artifacts/$binary" "preview-artifacts/$source" preview-artifacts/SHA256SUMS.txt \
@@ -165,8 +168,7 @@ jobs:
               --notes "Hosted Windows developer preview from $GITHUB_SHA. Experimental: no automatic installation, no live provider. Keep draft pending manual review and dependency/source/license distribution checks."
           elif [ "${plan[0]}" = "EXISTING" ]; then
             for file in "${plan[@]:1}"; do
-              gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-              python scripts/verify_preview_release.py --directory preview-artifacts --commit "$GITHUB_SHA" --releases "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/release-current.txt"
+              verify_draft > "$RUNNER_TEMP/release-current.txt"
               grep -qx EXISTING "$RUNNER_TEMP/release-current.txt"
               if ! grep -Fxq "$file" "$RUNNER_TEMP/release-current.txt"; then continue; fi
               case "$file" in
@@ -178,6 +180,5 @@ jobs:
           else
             echo "Invalid release plan" >&2; exit 1
           fi
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-          python scripts/verify_preview_release.py --directory preview-artifacts --commit "$GITHUB_SHA" --releases "$RUNNER_TEMP/releases.json" --require-complete
+          verify_draft --require-complete
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish,assets,url

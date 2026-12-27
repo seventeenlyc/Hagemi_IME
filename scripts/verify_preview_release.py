@@ -6,6 +6,7 @@ import hashlib
 import json
 import pathlib
 import re
+import subprocess
 
 
 def sha256(path: pathlib.Path) -> str:
@@ -66,6 +67,35 @@ def find_release(pages: object, tag: str) -> dict | None:
     return matches[0] if matches else None
 
 
+def verify_remote_tag(remote: str, commit: str) -> None:
+    # GitHub's target_commitish only controls creation of a missing tag.
+    ref = f"refs/tags/hagemi-preview-{commit}"
+    peeled_ref = ref + "^{}"
+    try:
+        result = subprocess.run(
+            ["git", "ls-remote", "--exit-code", "--tags", "--", remote, ref, peeled_ref],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError("Could not read the remote preview tag") from exc
+    if result.returncode == 2 and not result.stdout:
+        return  # A new draft may legitimately have no Git tag yet.
+    if result.returncode != 0:
+        raise ValueError("Could not read the remote preview tag")
+
+    refs = {}
+    for line in result.stdout.splitlines():
+        oid, _, name = line.partition("\t")
+        if (name not in (ref, peeled_ref) or name in refs
+                or not re.fullmatch(rf"[0-9a-f]{{{len(commit)}}}", oid)):
+            raise ValueError("Invalid remote preview tag response")
+        refs[name] = oid
+    if ref not in refs:
+        raise ValueError("Invalid remote preview tag response")
+    if refs.get(peeled_ref, refs[ref]) != commit:
+        raise ValueError("Remote preview tag points to a different commit")
+
+
 def verify_releases(pages: object, commit: str, expected: dict[str, tuple[int, str]]) -> list[str]:
     release = find_release(pages, f"hagemi-preview-{commit}")
     if release is None:
@@ -78,6 +108,7 @@ def verify_releases(pages: object, commit: str, expected: dict[str, tuple[int, s
     if not isinstance(assets, list):
         raise ValueError("Invalid existing asset list")
     seen = set()
+    starters = []
     for asset in assets:
         if not isinstance(asset, dict):
             raise ValueError("Invalid release asset object")
@@ -85,10 +116,19 @@ def verify_releases(pages: object, commit: str, expected: dict[str, tuple[int, s
         if not isinstance(name, str) or name in seen or name not in expected:
             raise ValueError("Unexpected or duplicate preexisting release asset")
         seen.add(name)
+        if (asset.get("state") == "starter" and type(asset.get("size")) is int
+                and asset["size"] == 0 and asset.get("digest") is None):
+            starters.append(name)
+            continue
         size, digest = expected[name]
         if (asset.get("state") != "uploaded" or type(asset.get("size")) is not int or
                 asset["size"] != size or asset.get("digest") != f"sha256:{digest}"):
             raise ValueError("Existing asset digest, state or size mismatch: " + name)
+    if starters:
+        raise ValueError("GitHub left empty starter asset(s) in this draft: "
+                         + ", ".join(sorted(starters))
+                         + ". Remove only those empty entries from the draft, then select "
+                           "'Re-run failed jobs' on the original workflow run.")
     return ["EXISTING", *(name for name in expected if name not in seen)]
 
 
@@ -99,16 +139,20 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--releases", type=pathlib.Path)
     mode.add_argument("--write-checksums", action="store_true")
+    parser.add_argument("--git-remote", help="Git remote used to resolve the preview tag")
     parser.add_argument("--require-complete", action="store_true")
     args = parser.parse_args()
+    if args.releases and not args.git_remote:
+        parser.error("--releases requires --git-remote")
+    if args.write_checksums and (args.git_remote or args.require_complete):
+        parser.error("--git-remote and --require-complete require --releases")
     try:
         if args.write_checksums:
-            if args.require_complete:
-                raise ValueError("--require-complete requires --releases")
             write_checksums(args.directory, args.commit)
             expected_assets(args.directory, args.commit)
             return
         assets = expected_assets(args.directory, args.commit)
+        verify_remote_tag(args.git_remote, args.commit)
         state = verify_releases(json.loads(args.releases.read_text(encoding="utf-8")), args.commit, assets)
         if args.require_complete and state != ["EXISTING"]:
             raise ValueError("Release missing expected verified assets")
