@@ -110,6 +110,8 @@ void test_valid_mock_local_and_bad_settings_fail_closed() {
     // Missing file -> fail closed.
     REQUIRE(bridge.reload(kTokenA).status == BridgeStatus::SettingsLoadFailed);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(!bridge.current_view().authority.available);
+    REQUIRE(bridge.current_view().authority.expires_at_ms == 0U);
 
     // Save valid MockLocal enabled settings -> reload enables authority.
     REQUIRE(store.save(make_mock_enabled()).ok());
@@ -131,6 +133,8 @@ void test_valid_mock_local_and_bad_settings_fail_closed() {
     }
     REQUIRE(bridge.reload(kTokenA).status == BridgeStatus::SettingsLoadFailed);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(!bridge.current_view().authority.available);
+    REQUIRE(bridge.current_view().authority.expires_at_ms == 0U);
 }
 
 void test_non_mock_and_enable_disable_transitions() {
@@ -146,6 +150,7 @@ void test_non_mock_and_enable_disable_transitions() {
     REQUIRE(store.save(off).ok());
     REQUIRE(bridge.reload(kTokenA).status == BridgeStatus::AuthorityDisabled);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(bridge.current_view().authority.available);
 
     // Turn ON -> works.
     REQUIRE(store.save(make_mock_enabled()).ok());
@@ -159,6 +164,7 @@ void test_non_mock_and_enable_disable_transitions() {
     REQUIRE(store.save(openai).ok());
     REQUIRE(bridge.reload(kTokenA).status == BridgeStatus::NonMockProviderRejected);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(!bridge.current_view().authority.available);
 
     // GeminiApi provider rejected -> OFF.
     AppSettings gemini = make_mock_enabled();
@@ -167,6 +173,7 @@ void test_non_mock_and_enable_disable_transitions() {
     REQUIRE(store.save(gemini).ok());
     REQUIRE(bridge.reload(kTokenA).status == BridgeStatus::NonMockProviderRejected);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(!bridge.current_view().authority.available);
 
     // Back to MockLocal enabled -> works again.
     REQUIRE(store.save(make_mock_enabled()).ok());
@@ -218,6 +225,7 @@ void test_token_identity_boundary_and_restart() {
     // Reusing historical TokenA is rejected.
     REQUIRE(bridge.begin_service_instance(kTokenA).status == BridgeStatus::ServiceTokenReused);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(!bridge.current_view().authority.available);
 }
 
 void test_generation_conflict_expiry_no_cache_renewal_and_overflow() {
@@ -242,6 +250,10 @@ void test_generation_conflict_expiry_no_cache_renewal_and_overflow() {
     Snapshot conflict = s1;
     conflict.settings.ai_features_enabled = false;
     REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenC, 1U, conflict).status == BridgeStatus::GenerationConflict);
+    REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(!bridge.current_view().authority.available);
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenC, 1U, s1).status ==
+            BridgeStatus::GenerationConflict);
     REQUIRE(!bridge.is_effective_enabled());
 
     // Out-of-order older generation rejected.
@@ -272,6 +284,8 @@ void test_generation_conflict_expiry_no_cache_renewal_and_overflow() {
     s_max.generation = std::numeric_limits<std::uint64_t>::max();
     REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenC, 1U, s_max).status == BridgeStatus::OverflowHalted);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(!bridge.current_view().authority.available);
+    REQUIRE(bridge.current_view().authority.expires_at_ms == 0U);
     REQUIRE(bridge.reload(kTokenC).status == BridgeStatus::OverflowHalted);
 }
 
@@ -300,7 +314,11 @@ void test_revocation_and_concurrent_readers() {
     REQUIRE(bridge.issue_request(kTokenA, 1U, 2U, 3000U, race).ok());
     REQUIRE(bridge.register_candidate(kTokenA, race, "race").ok());
     std::atomic<unsigned> winners{0U};
+    std::atomic<unsigned> ready{0U};
+    std::atomic<bool> go{false};
     const auto consume = [&]() {
+        ready.fetch_add(1U);
+        while (!go.load()) std::this_thread::yield();
         std::string result = "not_empty";
         if (bridge.verify_and_consume_candidate(kTokenA, race, result).ok()) {
             REQUIRE(result == "race");
@@ -310,6 +328,8 @@ void test_revocation_and_concurrent_readers() {
         }
     };
     std::thread a(consume), b(consume);
+    while (ready.load() != 2U) std::this_thread::yield();
+    go.store(true);
     a.join(); b.join();
     REQUIRE(winners.load() == 1U);
     std::atomic<bool> stop{false};
@@ -374,6 +394,13 @@ void test_stale_reload_and_snapshot_from_previous_instance() {
     REQUIRE(!bridge.is_effective_enabled());
     REQUIRE(bridge.reload(kTokenB).status == BridgeStatus::AuthorityDisabled);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(store.save(make_mock_enabled()).ok());
+    REQUIRE(bridge.reload(kTokenB).ok());
+    // Stale-token calls do not interfere with an now-active new instance.
+    REQUIRE(bridge.reload(kTokenA).status == BridgeStatus::InvalidServiceToken);
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenB, 1U, stale).status ==
+            BridgeStatus::InvalidServiceToken);
+    REQUIRE(bridge.is_effective_enabled());
     std::string out = "sentinel";
     REQUIRE(!bridge.verify_and_consume_candidate(kTokenB, request, out).ok());
     REQUIRE(out.empty());
@@ -410,6 +437,8 @@ void test_atomic_view_at_expiry_boundary_and_bad_ttl() {
     const auto expired = bridge.current_view();
     REQUIRE(!expired.effective_enabled);
     REQUIRE(!expired.authority.effective_enabled);
+    REQUIRE(!expired.authority.available);
+    REQUIRE(expired.authority.expires_at_ms == 0U);
 }
 
 void test_token_history_capacity_latches_off() {
@@ -428,7 +457,152 @@ void test_token_history_capacity_latches_off() {
     }
     REQUIRE(bridge.begin_service_instance(kTokenC).status == BridgeStatus::OverflowHalted);
     REQUIRE(!bridge.is_effective_enabled());
+    REQUIRE(!bridge.current_view().authority.available);
     REQUIRE(bridge.begin_service_instance(kTokenB).status == BridgeStatus::OverflowHalted);
+}
+
+
+Snapshot fixture(std::uint64_t generation, const AppSettings& settings = make_mock_enabled()) {
+    Snapshot s;
+    s.generation = generation;
+    s.ok = true;
+    s.fallback = false;
+    s.settings = settings;
+    s.error = SettingsStatus::Ok;
+    return s;
+}
+
+void require_unavailable(BrokerSnapshotBridge& bridge, const char* token = kTokenA) {
+    const auto v = bridge.current_view();
+    REQUIRE(!v.effective_enabled);
+    REQUIRE(!v.authority.available);
+    REQUIRE(!v.authority.effective_enabled);
+    REQUIRE(v.authority.expires_at_ms == 0U);
+    BoundRequestId id{1U, 1U, 1U, 1U, 1U};
+    const auto r = bridge.issue_request(token, 1U, 1U, 100U, id);
+    REQUIRE(r.status == BridgeStatus::ContractError);
+    REQUIRE(r.contract_status == ContractStatus::AuthorityUnavailable);
+    REQUIRE(!id.is_well_formed());
+}
+
+void test_cloud_permission_and_invalid_settings_fail_closed() {
+    TempDir tmp("permission_gate");
+    AppSettingsStore store(tmp.path, tmp.path / "settings.cfg");
+    REQUIRE(store.save(make_mock_enabled()).ok());
+    DummyCredQuery creds;
+    FakeClock clock;
+    BrokerSnapshotBridge bridge(store, creds, clock, 5000U);
+    REQUIRE(bridge.begin_service_instance(kTokenA).ok());
+    REQUIRE(bridge.reload(kTokenA).ok());
+
+    // Valid persisted cloud settings must hit the explicit policy rejection,
+    // not the generic non-Mock provider rejection.
+    AppSettings cloud = make_mock_enabled();
+    cloud.provider = ProviderChoice::OpenAiCompat;
+    cloud.model_id = "model-test";
+    cloud.cloud_calls_enabled = true;
+    REQUIRE(store.save(cloud).ok());
+    REQUIRE(bridge.reload(kTokenA).status == BridgeStatus::CloudCallsRejected);
+    require_unavailable(bridge);
+
+    // Each previously unrepresented capability is rejected in the offline
+    // bridge even if the master switch is OFF (no implied authorization).
+    constexpr bool AppSettings::* flags[] = {
+        &AppSettings::include_context, &AppSettings::voice_input_enabled,
+        &AppSettings::live_companion_enabled, &AppSettings::screen_capture_enabled,
+        &AppSettings::doc_capture_enabled
+    };
+    for (const auto flag : flags) {
+        for (const bool enabled : {false, true}) {
+            AppSettings settings = make_mock_enabled();
+            settings.ai_features_enabled = enabled;
+            settings.*flag = true;
+            REQUIRE(store.save(settings).ok());
+            REQUIRE(bridge.reload(kTokenA).status ==
+                    BridgeStatus::UnsupportedPermissionsRejected);
+            require_unavailable(bridge);
+        }
+    }
+
+    // Detached fixtures cover impossible decoded snapshots and exact replay.
+    auto invalid = fixture(100U);
+    invalid.settings.schema_version = 99U;
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, invalid).status ==
+            BridgeStatus::SettingsInvalid);
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, invalid).status ==
+            BridgeStatus::SettingsInvalid);
+    require_unavailable(bridge);
+    auto mock_cloud = fixture(101U);
+    mock_cloud.settings.cloud_calls_enabled = true;
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, mock_cloud).status ==
+            BridgeStatus::CloudCallsRejected);
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, mock_cloud).status ==
+            BridgeStatus::CloudCallsRejected);
+    require_unavailable(bridge);
+}
+
+void test_replay_preserves_disabled_failure_revoke_and_clock_status() {
+    TempDir tmp("replay_status");
+    AppSettingsStore store(tmp.path, tmp.path / "settings.cfg");
+    REQUIRE(store.save(make_mock_enabled()).ok());
+    DummyCredQuery creds;
+    FakeClock clock;
+    BrokerSnapshotBridge bridge(store, creds, clock, 5000U);
+    REQUIRE(bridge.begin_service_instance(kTokenA).ok());
+
+    auto off = fixture(5U, AppSettings::safe_defaults());
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, off).status ==
+            BridgeStatus::AuthorityDisabled);
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, off).status ==
+            BridgeStatus::AuthorityDisabled);
+    REQUIRE(bridge.current_view().authority.available);
+
+    auto failed = fixture(6U);
+    failed.ok = false;
+    failed.fallback = true;
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, failed).status ==
+            BridgeStatus::SettingsLoadFailed);
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, failed).status ==
+            BridgeStatus::SettingsLoadFailed);
+    require_unavailable(bridge);
+
+    auto active = fixture(7U);
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, active).ok());
+    bridge.revoke_all();
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, active).status ==
+            BridgeStatus::AuthorityDisabled);
+    REQUIRE(bridge.current_view().authority.available);
+
+    active.generation = 8U;
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, active).ok());
+    clock.ms = 900U;  // actual contract check observes clock rollback
+    const auto v = bridge.current_view();
+    REQUIRE(!v.effective_enabled);
+    REQUIRE(!v.authority.available);
+    const auto replay = BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, active);
+    REQUIRE(replay.status == BridgeStatus::ContractError);
+    REQUIRE(replay.contract_status == ContractStatus::ClockAnomaly);
+    require_unavailable(bridge);
+
+    // Clock recovery does not renew a cached generation; fresh publication
+    // is required, which can recover a known reversible failure.
+    clock.ms = 1100U;
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, active).contract_status ==
+            ContractStatus::ClockAnomaly);
+    require_unavailable(bridge);
+    active.generation = 9U;
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, active).ok());
+    REQUIRE(bridge.is_effective_enabled());
+
+    // Exercise clock failure during a request rather than via a view.
+    clock.ms = 0U;
+    BoundRequestId id;
+    const auto issue = bridge.issue_request(kTokenA, 1U, 1U, 100U, id);
+    REQUIRE(issue.contract_status == ContractStatus::ClockAnomaly);
+    REQUIRE(!id.is_well_formed());
+    require_unavailable(bridge);
+    REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, active).contract_status ==
+            ContractStatus::ClockAnomaly);
 }
 
 }  // namespace
@@ -442,6 +616,8 @@ int main() {
     test_stale_reload_and_snapshot_from_previous_instance();
     test_atomic_view_at_expiry_boundary_and_bad_ttl();
     test_token_history_capacity_latches_off();
+    test_cloud_permission_and_invalid_settings_fail_closed();
+    test_replay_preserves_disabled_failure_revoke_and_clock_status();
     std::cout << "test_broker_snapshot: ALL CHECKS PASSED (Release-safe REQUIRE)\n";
     return 0;
 }

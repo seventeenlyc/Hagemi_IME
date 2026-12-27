@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace hagemi::settings_broker::snapshot {
 
@@ -26,6 +27,7 @@ enum class BridgeStatus {
     OverflowHalted,
     SnapshotExpired,
     ContractError,
+    UnsupportedPermissionsRejected,
 };
 
 inline const char* bridge_status_name(BridgeStatus s) noexcept {
@@ -45,6 +47,7 @@ inline const char* bridge_status_name(BridgeStatus s) noexcept {
         case BridgeStatus::OverflowHalted: return "overflow_halted";
         case BridgeStatus::SnapshotExpired: return "snapshot_expired";
         case BridgeStatus::ContractError: return "contract_error";
+        case BridgeStatus::UnsupportedPermissionsRejected: return "unsupported_permissions_rejected";
     }
     return "contract_error";
 }
@@ -87,12 +90,12 @@ struct BridgeSnapshotView {
 struct BridgeResult {
     BridgeStatus status = BridgeStatus::Ok;
     contract::ContractStatus contract_status = contract::ContractStatus::Ok;
-    std::string status_code = "ok";
+    std::string_view status_code = "ok";
 
     bool ok() const noexcept { return status == BridgeStatus::Ok; }
 
     static BridgeResult make(BridgeStatus bs,
-                             contract::ContractStatus cs = contract::ContractStatus::Ok) {
+                             contract::ContractStatus cs = contract::ContractStatus::Ok) noexcept {
         return BridgeResult{bs, cs, bridge_status_name(bs)};
     }
 };

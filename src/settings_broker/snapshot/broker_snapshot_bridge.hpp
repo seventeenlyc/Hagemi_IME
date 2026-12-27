@@ -12,6 +12,8 @@
 #include <limits>
 #include <mutex>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 namespace hagemi::settings_broker::snapshot {
 
@@ -31,7 +33,7 @@ public:
                                   const cs::IConfigStatusQuery& credentials,
                                   const contract::IMonotonicClock& clock,
                                   std::uint64_t authority_ttl_ms = BridgeLimits::kDefaultAuthorityTtlMs)
-        : control_(store, credentials), authority_(clock), authority_ttl_ms_(authority_ttl_ms) {}
+        : control_(store, credentials), clock_(clock), authority_(clock_), authority_ttl_ms_(authority_ttl_ms) {}
 
     BrokerSnapshotBridge(const BrokerSnapshotBridge&) = delete;
     BrokerSnapshotBridge& operator=(const BrokerSnapshotBridge&) = delete;
@@ -69,6 +71,8 @@ public:
             ++next_local_instance_id_;
             last_control_generation_ = (std::max)(last_control_generation_, watermark);
             has_last_snapshot_ = false;
+            available_ = false;
+            current_result_ = BridgeResult::make(BridgeStatus::Uninitialized);
             initialized_ = true;
             return BridgeResult::make(BridgeStatus::Ok);
         } catch (...) {
@@ -94,14 +98,18 @@ public:
 
     // Explicit local revocation. It is not a write to disk: a later successful
     // reload of still-enabled settings may enable another, newer generation.
-    void revoke_all() noexcept {
+    void revoke_all() {
         std::lock_guard<std::mutex> lock(mutex_);
         authority_.revoke_all();
+        // A real failure remains unavailable. A reversible local revoke is
+        // disabled, not an expired or failed publication.
+        if (available_)
+            current_result_ = BridgeResult::make(BridgeStatus::AuthorityDisabled);
     }
 
     bool is_effective_enabled() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return initialized_ && !overflow_halted_ && !faulted_ && authority_.is_effective_enabled();
+        return observe_authority_locked().effective_enabled;
     }
 
     BridgeSnapshotView current_view() const {
@@ -115,9 +123,8 @@ public:
         view.control_generation = has_last_snapshot_ ? last_control_generation_ : 0U;
         // One authoritative observation: a second clock read at the expiry
         // boundary could otherwise produce internally contradictory fields.
-        view.authority = authority_.current_snapshot();
-        view.effective_enabled = initialized_ && !overflow_halted_ && !faulted_ &&
-                                 view.authority.available && view.authority.effective_enabled;
+        view.authority = observe_authority_locked();
+        view.effective_enabled = view.authority.effective_enabled;
         return view;
     }
 
@@ -128,6 +135,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         const auto gate = check_token(token);
         if (gate != BridgeStatus::Ok) return BridgeResult::make(gate);
+        if (!available_) return unavailable_result();
         try {
             auto r = authority_.issue_request(session_seq, revision, ttl_ms, out_id);
             if (!r.ok()) {
@@ -147,6 +155,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         const auto gate = check_token(token);
         if (gate != BridgeStatus::Ok) return BridgeResult::make(gate);
+        if (!available_) return unavailable_result();
         try {
             const auto r = authority_.register_candidate(id, text);
             return r.ok() ? BridgeResult::make(BridgeStatus::Ok) : translate_contract_error(r.status);
@@ -162,6 +171,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         const auto gate = check_token(token);
         if (gate != BridgeStatus::Ok) return BridgeResult::make(gate);
+        if (!available_) return unavailable_result();
         try {
             const auto r = authority_.verify_and_consume_candidate(id, out);
             if (!r.ok()) {
@@ -178,7 +188,9 @@ public:
 private:
     // Deterministic model tests can probe otherwise unreachable counter/codec
     // states through this friend. There is no production snapshot input API.
+#ifdef HAGEMI_BROKER_SNAPSHOT_ENABLE_TEST_ACCESS
     friend struct BrokerSnapshotBridgeTestAccess;
+#endif
     using Token = std::array<char, BridgeLimits::kServiceTokenHexLen>;
 
     bool valid_ttl() const noexcept {
@@ -216,23 +228,36 @@ private:
             if (snap.ok != last_control_snapshot_.ok || snap.fallback != last_control_snapshot_.fallback ||
                 snap.settings != last_control_snapshot_.settings || snap.error != last_control_snapshot_.error)
                 return fail(BridgeStatus::GenerationConflict);
-            // Identical generation cannot extend expiry or reopen after revoke.
-            return authority_.is_effective_enabled() ? BridgeResult::make(BridgeStatus::Ok)
-                                                     : BridgeResult::make(BridgeStatus::SnapshotExpired);
+            // An identical replay must never renew a revoked or expired
+            // authority, nor mislabel a prior rejected/disabled publication.
+            // Only an otherwise-active publication needs an expiry observation.
+            if (current_result_.ok())
+                (void)observe_authority_locked();
+            return current_result_;
         }
-        // Record only fresh generations. If copying fails, reload() catches
-        // and closes the authority before publishing anything.
-        last_control_snapshot_ = snap;
+        // Stage the potentially allocating copy before changing any metadata.
+        // Move assignment is guaranteed non-throwing for this snapshot type.
+        static_assert(std::is_nothrow_move_assignable_v<sc::Snapshot>,
+                      "control snapshot commit must not throw");
+        sc::Snapshot staged = snap;
+        last_control_snapshot_ = std::move(staged);
         last_control_generation_ = snap.generation;
         has_last_snapshot_ = true;
         if (!snap.ok || snap.fallback || snap.error != as::SettingsStatus::Ok)
             return fail(BridgeStatus::SettingsLoadFailed);
+        // Reject explicitly enabled cloud calls before the generic settings
+        // validator or non-mock gate can hide the policy-specific reason.
+        if (snap.settings.cloud_calls_enabled)
+            return fail(BridgeStatus::CloudCallsRejected);
         if (as::validate_settings(snap.settings) != as::SettingsStatus::Ok)
             return fail(BridgeStatus::SettingsInvalid);
         if (snap.settings.provider != as::ProviderChoice::MockLocal)
             return fail(BridgeStatus::NonMockProviderRejected);
-        if (snap.settings.cloud_calls_enabled)
-            return fail(BridgeStatus::CloudCallsRejected);
+        if (snap.settings.include_context || snap.settings.voice_input_enabled ||
+            snap.settings.live_companion_enabled || snap.settings.screen_capture_enabled ||
+            snap.settings.doc_capture_enabled)
+            return fail(BridgeStatus::UnsupportedPermissionsRejected);
+
         const bool enabled = snap.settings.ai_features_enabled;
         std::uint64_t generation = 0U;
         const auto r = authority_.advance_generation(enabled, authority_ttl_ms_, generation);
@@ -243,7 +268,67 @@ private:
             }
             return fail(BridgeStatus::ContractError, r.status);
         }
-        return BridgeResult::make(enabled ? BridgeStatus::Ok : BridgeStatus::AuthorityDisabled);
+        available_ = true;
+        current_result_ = BridgeResult::make(enabled ? BridgeStatus::Ok : BridgeStatus::AuthorityDisabled);
+        return current_result_;
+    }
+
+    // A single observation of the same clock used by the contract. This keeps
+    // expiry and clock failure distinguishable without reading the clock twice.
+    class ObservedClock final : public contract::IMonotonicClock {
+    public:
+        explicit ObservedClock(const contract::IMonotonicClock& source) noexcept
+            : source_(source) {}
+
+        std::uint64_t now_ms() const noexcept override {
+            const auto now = source_.now_ms();
+            anomaly_ = now == 0U || now < last_valid_;
+            if (!anomaly_) last_valid_ = now;
+            return now;
+        }
+
+        bool anomaly() const noexcept { return anomaly_; }
+
+    private:
+        const contract::IMonotonicClock& source_;
+        mutable std::uint64_t last_valid_ = 0U;
+        mutable bool anomaly_ = false;
+    };
+
+    contract::AuthoritySnapshot observe_authority_locked() const {
+        contract::AuthoritySnapshot view{};
+        try {
+            view = authority_.current_snapshot();
+        } catch (...) {
+            available_ = false;
+            current_result_ = BridgeResult::make(BridgeStatus::ContractError);
+            authority_.revoke_all();
+            view.broker_instance_id = local_instance_id_;
+            return view;
+        }
+        if (available_ && !view.available) {
+            available_ = false;
+            if (current_result_.ok()) {
+                current_result_ = clock_.anomaly()
+                    ? BridgeResult::make(BridgeStatus::ContractError, contract::ContractStatus::ClockAnomaly)
+                    : BridgeResult::make(BridgeStatus::SnapshotExpired, contract::ContractStatus::SnapshotExpired);
+            }
+        }
+        // The bridge exclusively owns the contract and its gates. Its local
+        // publication state closes both the view and request APIs on failure
+        // even though the base contract's revoke_all only clears effective
+        // authorization, not availability. Retain identity/generation for
+        // diagnostics without implying that an old TTL remains usable.
+        if (!initialized_ || !available_ || overflow_halted_ || faulted_) {
+            view.available = false;
+            view.effective_enabled = false;
+            view.expires_at_ms = 0U;
+        }
+        return view;
+    }
+
+    BridgeResult unavailable_result() const noexcept {
+        return BridgeResult::make(BridgeStatus::ContractError, contract::ContractStatus::AuthorityUnavailable);
     }
 
     BridgeResult translate_contract_error(contract::ContractStatus status) {
@@ -251,18 +336,26 @@ private:
             overflow_halted_ = true;
             return fail(BridgeStatus::OverflowHalted, status);
         }
+        if (status == contract::ContractStatus::ClockAnomaly ||
+            status == contract::ContractStatus::AuthorityUnavailable)
+            return fail(BridgeStatus::ContractError, status);
+        if (status == contract::ContractStatus::SnapshotExpired)
+            return fail(BridgeStatus::SnapshotExpired, status);
         return BridgeResult::make(BridgeStatus::ContractError, status);
     }
 
     BridgeResult fail(BridgeStatus status,
                       contract::ContractStatus detail = contract::ContractStatus::Ok) {
+        available_ = false;
+        current_result_ = BridgeResult::make(status, detail);
         authority_.revoke_all();
-        return BridgeResult::make(status, detail);
+        return current_result_;
     }
 
     // Single ownership prevents direct mutable-contract or control-snapshot
     // access from outside the coordinator.
     sc::ControlSession control_;
+    ObservedClock clock_;
     mutable contract::BrokerAuthorityContract authority_;
     const std::uint64_t authority_ttl_ms_;
     mutable std::mutex mutex_;
@@ -270,6 +363,8 @@ private:
     bool overflow_halted_ = false;
     bool faulted_ = false;
     bool has_last_snapshot_ = false;
+    mutable bool available_ = false;
+    mutable BridgeResult current_result_ = BridgeResult::make(BridgeStatus::Uninitialized);
     Token current_token_{};
     std::array<Token, BridgeLimits::kMaxRememberedTokens> seen_tokens_{};
     std::size_t seen_count_ = 0U;
