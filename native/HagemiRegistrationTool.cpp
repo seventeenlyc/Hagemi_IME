@@ -137,22 +137,37 @@ struct RegistrationLock {
   RegistrationLock(const RegistrationLock&) = delete;
   RegistrationLock& operator=(const RegistrationLock&) = delete;
 };
-bool only_named_subkey(HKEY key,const std::wstring& allowed) {
-  for (DWORD i=0;i<4096;++i) {
+template<std::size_t N>
+bool exact_subkeys(HKEY key,const std::array<std::wstring,N>& allowed) {
+  std::array<bool,N> seen{};
+  for (DWORD i=0;i<=N;++i) {
     wchar_t name[256]{};
     DWORD len=256;
     const LONG rc=RegEnumKeyExW(key,i,name,&len,nullptr,nullptr,nullptr,nullptr);
-    if (rc==ERROR_NO_MORE_ITEMS) return true;
-    if (rc!=ERROR_SUCCESS || !equal_path(std::wstring(name,len),allowed)) {
+    if (rc==ERROR_NO_MORE_ITEMS) {
+      for (bool found:seen) if (!found) return false;
+      return true;
+    }
+    if (rc!=ERROR_SUCCESS) return false;
+    const std::wstring actual(name,len);
+    bool match=false;
+    for (std::size_t j=0;j<N;++j) {
+      if (!seen[j]&&equal_path(actual,allowed[j])) {seen[j]=true;match=true;break;}
+    }
+    if (!match) {
 #ifdef HAGEMI_REGISTRATION_FIXTURE
-      std::wcerr<<L"fixture unexpected TIP subkey: rc="<<rc<<L" observed="<<std::wstring(name,rc==ERROR_SUCCESS?len:0)
-                <<L" expected="<<allowed<<L'\n';
+      std::wcerr<<L"fixture unexpected TIP subkey: "<<actual<<L'\n';
 #endif
       return false;
     }
   }
   return false;
 }
+// Weasel RegisterProfiles registers all five Chinese locales even when
+// only hans is enabled. The hosted registry readback confirms this exact
+// set in both views. No other language or profile GUID is owned.
+const std::array<std::wstring,5> supported_languages{
+    L"0x00000404",L"0x00000804",L"0x00000c04",L"0x00001004",L"0x00001404"};
 class WindowsBackend final: public RegistrationBackend {
  public:
   explicit WindowsBackend(fs::path root): root_(std::move(root)),
@@ -219,14 +234,16 @@ class WindowsBackend final: public RegistrationBackend {
         }
         Key languages;
         const LONG lr=RegOpenKeyExW(k.h,L"LanguageProfile",0,KEY_READ|view(a),&languages.h);
-        if (lr!=ERROR_SUCCESS && !missing(lr)) return Profile::unknown;
-        if (lr==ERROR_SUCCESS) {
-          if (!only_named_subkey(languages.h,L"0x00000804")) return Profile::unknown;
+        if (lr!=ERROR_SUCCESS || !exact_subkeys(languages.h,supported_languages))
+          return Profile::unknown;
+        const std::array<std::wstring,1> expected_profile{guid_text(hagemi::identity::kProfile)};
+        for (const auto& language_name:supported_languages) {
           Key language;
-          const LONG rr=RegOpenKeyExW(languages.h,L"0x00000804",0,KEY_READ|view(a),&language.h);
-          if (rr!=ERROR_SUCCESS && !missing(rr)) return Profile::unknown;
-          if (rr==ERROR_SUCCESS && !only_named_subkey(language.h,guid_text(hagemi::identity::kProfile)))
-            return Profile::unknown;
+          if (RegOpenKeyExW(languages.h,language_name.c_str(),0,KEY_READ|view(a),&language.h)!=ERROR_SUCCESS ||
+              !exact_subkeys(language.h,expected_profile)) return Profile::unknown;
+          Key profile_key;
+          if (RegOpenKeyExW(language.h,expected_profile[0].c_str(),0,KEY_READ|view(a),&profile_key.h)!=ERROR_SUCCESS ||
+              !exact_subkeys(profile_key.h,std::array<std::wstring,0>{})) return Profile::unknown;
         }
         exists=true;
       }
