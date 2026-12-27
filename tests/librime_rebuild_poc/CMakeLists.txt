@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(rime_rebuild_smoke LANGUAGES CXX)
+add_executable(rime_smoke smoke.cpp)
+target_compile_features(rime_smoke PRIVATE cxx_std_17)
+target_compile_definitions(rime_smoke PRIVATE RIME_IMPORTS)
+target_include_directories(rime_smoke PRIVATE "${RIME_INCLUDE}")
+target_link_libraries(rime_smoke PRIVATE "${RIME_LIBRARY}")
