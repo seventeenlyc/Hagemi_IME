@@ -105,6 +105,60 @@
       "size": 1904,
       "sha256": "d951152d107551d3e242bf0040846ba5351b1938c7ee1c1508a71d96e9747cd6",
       "observed_version": "0.9.0"
+    },
+    {
+      "architecture": "x86",
+      "archive_kind": "deps",
+      "member": "include/COPYING.darts-clone",
+      "repo_evidence": "installer/licenses/DARTS_CLONE_ARCHIVE_COPYING.txt",
+      "size": 1491,
+      "sha256": "521de7c11cd32d5542b67876bb973572af2f5400dc47bed01be3fa37102fdd29",
+      "observed_version": null
+    },
+    {
+      "architecture": "x86",
+      "archive_kind": "deps",
+      "member": "lib/cmake/GTest/GTestConfigVersion.cmake",
+      "repo_evidence": "installer/evidence/librime/gtest-x86-version.txt",
+      "size": 1905,
+      "sha256": "ef0db1b5233214ce41eeaa1725d8bb0baf28451c000255e34ac9b7a6fdfa4165",
+      "observed_version": "1.18.0"
+    },
+    {
+      "architecture": "x86",
+      "archive_kind": "deps",
+      "member": "lib/cmake/leveldb/leveldbConfigVersion.cmake",
+      "repo_evidence": "installer/evidence/librime/leveldb-x86-version.txt",
+      "size": 2830,
+      "sha256": "ee494db43b771f9e3ec6907e1cb145f9c1693b305da06387bc38b0f186b02105",
+      "observed_version": "1.23.0"
+    },
+    {
+      "architecture": "x86",
+      "archive_kind": "deps",
+      "member": "lib/cmake/Marisa/MarisaConfigVersion.cmake",
+      "repo_evidence": "installer/evidence/librime/marisa-x86-version.txt",
+      "size": 2827,
+      "sha256": "65c40e0e0672a4d8b66e4789d8a2bae7c36cbf0ee5980d596645e6fc0128b660",
+      "observed_version": "0.3.1"
+    },
+    {
+      "architecture": "x86",
+      "archive_kind": "deps",
+      "member": "lib/cmake/opencc/OpenCCConfigVersion.cmake",
+      "repo_evidence": "installer/evidence/librime/opencc-x86-version.txt",
+      "size": 2854,
+      "sha256": "f8836207d93b5557d912194d8f56f0df73a4b6b670e896f66f0cfe67fd8fba7a",
+      "observed_version": "1.4.2+g025f371"
+    },
+    {
+      "architecture": "x86",
+      "archive_kind": "deps",
+      "member": "lib/cmake/yaml-cpp/yaml-cpp-config-version.cmake",
+      "repo_evidence": "installer/evidence/librime/yaml-cpp-x86-version.txt",
+      "size": 1904,
+      "sha256": "c71b42362258b22ffbd0ef42b4bbf4f609053b3371ca71212d115267f4cb0089",
+      "observed_version": "0.9.0"
     }
   ],
   "license_source_references": [
@@ -220,7 +274,6 @@
   "unproven": [
     "librime-lua nested Lua runtime source commit: UNVERIFIED_UPSTREAM_MUTABLE_BRANCH",
     "complete exact rebuild input archive SHA256 and corresponding-source bundle",
-    "dependency archives x86 metadata members not yet independently observed",
     "other linked and dynamic dependencies, bundled dictionary notices and final payload closure"
   ]
 }

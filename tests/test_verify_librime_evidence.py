@@ -36,9 +36,9 @@ class RimeEvidenceTests(unittest.TestCase):
         report = v.verify_repo(self.repo)
         self.assertFalse(report["production_release_ready"])
         self.assertFalse(report["complete_corresponding_source_verified"])
-        self.assertEqual(report["archive_members"], 8)
+        self.assertEqual(report["archive_members"], 14)
         self.assertEqual(report["license_source_references"], 9)
-        self.assertEqual(len(v.verify_extracted(self.extracts, self.repo)), 8)
+        self.assertEqual(len(v.verify_extracted(self.extracts, self.repo)), 14)
 
     def test_altered_archive_member_fails(self):
         p = self.extracts[("x86", "core")] / "version-info.txt"
@@ -56,6 +56,15 @@ class RimeEvidenceTests(unittest.TestCase):
             v.verify_extracted(self.extracts, self.repo)
         self.extracts[("x64", "deps")] = self.extracts[("x64", "core")]
         with self.assertRaisesRegex(ValueError, "separate"):
+            v.verify_extracted(self.extracts, self.repo)
+
+    def test_x64_metadata_cannot_substitute_for_x86(self):
+        member = "lib/cmake/leveldb/leveldbConfigVersion.cmake"
+        src = self.extracts[("x64", "deps")] / member
+        dst = self.extracts[("x86", "deps")] / member
+        self.assertNotEqual(src.read_bytes(), dst.read_bytes())
+        shutil.copyfile(src, dst)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
             v.verify_extracted(self.extracts, self.repo)
 
     def test_missing_and_altered_license_fail(self):
