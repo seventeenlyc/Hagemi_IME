@@ -1,3 +1,4 @@
+#include "HagemiProductIdentity.hpp"
 // Synthetic UI solely for isolated TSF acceptance. Do not type real secrets.
 #define UNICODE
 #define _UNICODE
@@ -146,8 +147,8 @@ bool probe_password_style() {
     // to provide a text store. This is the exact first-stage bridge gate.
     return !hagemi::native::focused_window_allows();
 }
-constexpr CLSID kWeaselClsid{0xa3f4cded,0xb1e9,0x41ee,{0x9c,0xa6,0x7b,0x4d,0x0d,0xe6,0xcb,0x0a}};
-constexpr GUID kWeaselProfile{0x3d02cab6,0x2b8e,0x4781,{0xba,0x20,0x1c,0x92,0x67,0x52,0x94,0x67}};
+constexpr CLSID kWeaselClsid = hagemi::identity::kTextService;
+constexpr GUID kWeaselProfile = hagemi::identity::kProfile;
 bool hosted_e2e() {
     wchar_t value[32]{};
     wchar_t repo[128]{};
@@ -326,7 +327,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
                 auto& out=*reinterpret_cast<OwnedPanel*>(opaque);
                 wchar_t cls[40]{}; DWORD pid=0;
                 if(::IsWindowVisible(hwnd) && GetClassNameW(hwnd,cls,40) &&
-                   wcscmp(cls,L"WeaselPanel")==0 && GetWindowThreadProcessId(hwnd,&pid) &&
+                   wcscmp(cls,HAGEMI_PANEL_W)==0 && GetWindowThreadProcessId(hwnd,&pid) &&
                    pid==GetCurrentProcessId()) { out.hwnd=hwnd; ++out.count; }
                 return TRUE;
             },reinterpret_cast<LPARAM>(&found));

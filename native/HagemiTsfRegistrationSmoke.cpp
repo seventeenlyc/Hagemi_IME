@@ -1,13 +1,16 @@
+#include "HagemiProductIdentity.hpp"
 // Isolated Windows CI only: instantiate the registered native COM class.
 #include <windows.h>
 #include <msctf.h>
 #include <objbase.h>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#pragma comment(lib, "OleAut32.lib")
 
 namespace {
-constexpr CLSID kWeaselClsid{0xa3f4cded,0xb1e9,0x41ee,{0x9c,0xa6,0x7b,0x4d,0x0d,0xe6,0xcb,0x0a}};
-constexpr GUID kWeaselProfile{0x3d02cab6,0x2b8e,0x4781,{0xba,0x20,0x1c,0x92,0x67,0x52,0x94,0x67}};
+constexpr CLSID kWeaselClsid = hagemi::identity::kTextService;
+constexpr GUID kWeaselProfile = hagemi::identity::kProfile;
 int test(bool absent) {
     ITfTextInputProcessorEx* processor = nullptr;
     const auto hr = CoCreateInstance(kWeaselClsid, nullptr, CLSCTX_INPROC_SERVER,
@@ -56,6 +59,24 @@ int test(bool absent) {
     }
     profiles->Release();
     if (!verified) return 3;
+    ITfInputProcessorProfiles* descriptions = nullptr;
+    const HRESULT dh = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
+        CLSCTX_INPROC_SERVER, __uuidof(ITfInputProcessorProfiles),
+        reinterpret_cast<void**>(&descriptions));
+    if (FAILED(dh) || !descriptions) return 3;
+    BSTR description = nullptr;
+    const auto descHr = descriptions->GetLanguageProfileDescription(
+        kWeaselClsid, 0x0804, kWeaselProfile, &description);
+    descriptions->Release();
+    constexpr wchar_t expected[] = HAGEMI_PRODUCT_NAME_W;
+    constexpr UINT expectedLength = sizeof(expected) / sizeof(expected[0]) - 1;
+    const bool descriptionMatches = descHr == S_OK && description &&
+        SysStringLen(description) == expectedLength &&
+        std::wmemcmp(description, expected, expectedLength) == 0;
+    if (description) SysFreeString(description);
+    if (descHr != S_OK) return 3;  // catalog may still be converging
+    if (!descriptionMatches) return 4;
+    std::puts("Native TSF exact product description length and text (PASS)");
     std::puts("Native COM class and Simplified Chinese TSF profile registered (PASS)");
     return 0;
 }

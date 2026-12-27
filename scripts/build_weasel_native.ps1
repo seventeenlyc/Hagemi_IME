@@ -108,6 +108,9 @@ try {
         # recipe download or execution. Required files prevent build.bat fallback.
         Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','data')
         Run-Native 'cmd.exe' @('/c','build.bat','weasel')
+        if (Test-Path -LiteralPath 'output\WeaselLanguageProfile.ps1') {
+            throw 'Retired language-profile script unexpectedly copied during native build'
+        }
         if ($fixtureMode) {
             $fixtureWorker = Join-Path $NativeComponents 'Release\hagemi_provider_fixture_worker.exe'
             $destination = Join-Path $Weasel 'output\hagemi_worker.exe'
