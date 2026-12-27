@@ -21,7 +21,7 @@ def pe_stub(machine):
 class PackageTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
-        root=pathlib.Path(self.temp.name)
+        root=pathlib.Path(self.temp.name).resolve(strict=True)
         self.repo=root/"repo"; self.native=root/"native"; self.dest=root/"dest"
         for x in [self.repo,self.native,self.dest]: x.mkdir()
         for rel in m.ROOT_FILES+m.WIN32_FILES:
