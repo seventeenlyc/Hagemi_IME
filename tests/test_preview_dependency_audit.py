@@ -94,6 +94,20 @@ class PreviewDependencyAuditTests(unittest.TestCase):
         dups = [f for f in report["findings"] if f["code"] == "DUPLICATE_ASSET"]
         self.assertEqual(len(dups), 2)
 
+    def test_file_conflicts_with_another_assets_parent_directory(self) -> None:
+        assets = [
+            {"path": "bin/rime.dll", "arch": "x64"},
+            {"path": "BIN/RIME.DLL/plugins/helper.dll", "arch": "x86"},
+            {"path": "bin/rime.dll.data/other.dll", "arch": "x86"},
+        ]
+        report = audit.audit_manifest({"assets": assets})
+        self.assertEqual(report, audit.audit_manifest({"assets": list(reversed(assets))}))
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(
+            [(f["code"], f["asset"]) for f in report["findings"]],
+            [("PATH_TYPE_CONFLICT", "BIN/RIME.DLL/plugins/helper.dll")],
+        )
+
     def test_illegal_paths_rejected(self) -> None:
         bad_paths = [
             "",

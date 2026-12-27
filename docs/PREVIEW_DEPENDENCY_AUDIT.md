@@ -32,7 +32,7 @@ dependency manifests.
 1. **Same-architecture dependency (`CROSS_ARCH_IMPORT`)**: `x86` cannot depend on `x64`-only DLLs and vice versa.
 2. **Missing dependency (`MISSING_DEPENDENCY`)**: every non-allowlisted import or delay-import must exist in `assets` under the same architecture.
 3. **Duplicates (`DUPLICATE_ASSET`, `DUPLICATE_DEPENDENCY`)**: case-insensitive path and `(arch, basename)` collision checks.
-4. **Illegal paths (`INVALID_PATH`)**: strict relative path validation preventing traversal and drive/separator confusion.
+4. **Illegal paths (`INVALID_PATH`, `PATH_TYPE_CONFLICT`)**: strict relative path validation and case-insensitive rejection of files that occupy another asset's parent directory, including across architectures.
 5. **Invalid dependency names and system collisions (`INVALID_DEPENDENCY`, `SYSTEM_NAME_COLLISION`)**: reject invalid DLL names and packaged system-name assets.
 6. **Explicit system allowlist (`SYSTEM_DLL_ALLOWLIST`)**: frozen, auditable set of standard Windows system DLLs and exact MSVC/MinGW API-Set contracts. **No wildcards or regex prefix matching.** Bundled assets by these system names are rejected as ambiguous. Unknown DLLs (including fake `api-ms-win-*` names) must appear explicitly in `assets` or are rejected.
 7. **Cycle detection (`IMPORT_CYCLE`, `DELAY_IMPORT_CYCLE`)**: deterministic iterative strongly connected component detection per architecture. One representative cycle path per cyclic component for ordinary imports and, separately, for a component containing a delay-import edge on a cycle. It deliberately does not enumerate every elementary cycle (which can be exponential). JSON and text escape invalid path contents.

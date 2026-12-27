@@ -322,6 +322,18 @@ def audit_manifest(manifest: Any) -> dict[str, Any]:
             continue
         seen_paths[canon_path] = raw_path
 
+        # Canonical sorting puts every file path before its descendants.
+        # Inventory paths share the same Windows directory tree across arches.
+        parent = canon_path.rpartition("/")[0]
+        while parent:
+            if parent in seen_paths:
+                findings.append(_make_finding(
+                    "PATH_TYPE_CONFLICT", raw_path, raw_arch,
+                    f"parent directory conflicts with file '{seen_paths[parent]}'",
+                ))
+                break
+            parent = parent.rpartition("/")[0]
+
         basename_lower = canon_path.rsplit("/", 1)[-1]
         if basename_lower in SYSTEM_DLL_ALLOWLIST:
             findings.append(_make_finding("SYSTEM_NAME_COLLISION", raw_path, raw_arch,
