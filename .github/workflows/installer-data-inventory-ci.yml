@@ -5,6 +5,10 @@ on:
     paths:
       - "scripts/verify_installer_data.py"
       - "scripts/verify_installer_license_payload.py"
+      - "scripts/verify_librime_evidence.py"
+      - "tests/test_verify_librime_evidence.py"
+      - "installer/deps_source.lock.json"
+      - "installer/evidence/**"
       - "tests/test_verify_installer_license_payload.py"
       - "installer/licenses/**"
       - "LICENSE"
@@ -21,6 +25,10 @@ on:
     paths:
       - "scripts/verify_installer_data.py"
       - "scripts/verify_installer_license_payload.py"
+      - "scripts/verify_librime_evidence.py"
+      - "tests/test_verify_librime_evidence.py"
+      - "installer/deps_source.lock.json"
+      - "installer/evidence/**"
       - "tests/test_verify_installer_license_payload.py"
       - "installer/licenses/**"
       - "LICENSE"
@@ -72,3 +80,9 @@ jobs:
         run: python -m unittest discover -s tests -p test_verify_installer_license_payload.py -v
       - name: License payload optimized tests
         run: python -O -m unittest discover -s tests -p test_verify_installer_license_payload.py -v
+      - name: Verify actual checked-in librime preview source evidence
+        run: python scripts/verify_librime_evidence.py
+      - name: Librime preview evidence regression
+        run: python -m unittest discover -s tests -p test_verify_librime_evidence.py -v
+      - name: Optimized librime evidence regression
+        run: python -O -m unittest discover -s tests -p test_verify_librime_evidence.py -v

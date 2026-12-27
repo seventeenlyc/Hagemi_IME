@@ -4,11 +4,13 @@ import importlib.util
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "scripts/prepare_native_dependencies.py"
+sys.path.insert(0, str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location("native_dep", SCRIPT)
 native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)
@@ -128,6 +130,13 @@ class DependencyTest(unittest.TestCase):
                     include=dst/"dist"/"include"
                     include.mkdir()
                     (include/"rime_api.h").write_bytes(b"header")
+                from verify_librime_evidence import ROOT as evidence_root, load_reviewed_lock
+                kind = "deps" if archive.startswith("rime-deps-") else "core"
+                for evidence in load_reviewed_lock()["archive_members"]:
+                    if evidence["architecture"] == arch and evidence["archive_kind"] == kind:
+                        path = dst / evidence["member"]
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes((evidence_root / evidence["repo_evidence"]).read_bytes())
                 events.append(archive)
         with patch.object(native,"run",side_effect=fake_run):
             native.prepare(self.vendor,self.stage,"rime",archives,[])
@@ -135,6 +144,27 @@ class DependencyTest(unittest.TestCase):
         self.assertEqual((self.vendor/"output/rime.dll").read_bytes(),b"x64")
         self.assertEqual((self.vendor/"output/data/opencc/TSCharacters.ocd2").read_bytes(),b"x64")
         self.assertEqual((self.vendor/"include/rime_api.h").read_bytes(),b"header")
+
+    def test_rime_evidence_mismatch_stops_before_publication(self):
+        from verify_librime_evidence import ROOT as evidence_root, load_reviewed_lock
+        names = {native.rime_archive_name(arch, deps): {} for arch in native.RIME_ARCHES for deps in (True, False)}
+        paths = {name: self.stage / name for name in names}
+        def extract(archive, entry, destination):
+            arch = "x64" if "-x64.7z" in archive.name else "x86"
+            kind = "deps" if archive.name.startswith("rime-deps-") else "core"
+            for evidence in load_reviewed_lock()["archive_members"]:
+                if evidence["architecture"] == arch and evidence["archive_kind"] == kind:
+                    p = destination / evidence["member"]
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    data = (evidence_root / evidence["repo_evidence"]).read_bytes()
+                    if arch == "x86" and kind == "core":
+                        data = b"X" + data[1:]
+                    p.write_bytes(data)
+        with patch.object(native, "extract_asset", side_effect=extract):
+            with self.assertRaisesRegex(ValueError, "source evidence digest mismatch"):
+                native.install_rime(self.vendor, self.stage, names, paths)
+        self.assertFalse((self.vendor / "output" / "rime.dll").exists())
+        self.assertFalse((self.vendor / "include" / "rime_api.h").exists())
 
     def test_nuget_only_uses_verified_local_feed_and_rechecks_restored_bytes(self):
         entries = [asset("gettext.tools.0.23.1.nupkg",b"gettext",algorithm="sha512",id="Gettext.Tools",version="0.23.1"),

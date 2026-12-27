@@ -134,6 +134,11 @@ def install_rime(vendor, stage, archives, paths):
             name = rime_archive_name(arch, is_deps)
             extract_asset(paths[name], archives[name], destination)
         extracts[arch] = destination
+    # The existing archive pin validation precedes extraction; now verify the
+    # actual retained version info / dependency metadata before publishing any files.
+    from verify_librime_evidence import verify_extracted
+    provenance = verify_extracted(extracts)
+    print(f"Verified actual librime source-evidence members: {len(provenance)}/8 (preview only)")
     x86, x64 = extracts["x86"], extracts["x64"]
     headers = sorted((x86 / "dist" / "include").glob("rime_*.h"))
     if not any(f.name == "rime_api.h" for f in headers):
