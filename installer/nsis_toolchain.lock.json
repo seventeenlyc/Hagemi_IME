@@ -1,0 +1,13 @@
+{
+  "tool": "NSIS",
+  "pinned_version": "3.13",
+  "official_portable_source_url": "https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download",
+  "portable_mirror_url": "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip",
+  "archive_sha256": "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8",
+  "archive_sha1": "db14f8af2ea346b786c6ae19343f61aaf5e09b8e",
+  "hash_source": "https://github.com/tauri-apps/binary-releases/releases/tag/nsis-3.13",
+  "secondary_hash_reference": "https://github.com/tauri-apps/tauri/blob/ec79272eee5a6003cd63faa5b5a71c4a2d9362a0/crates/tauri-bundler/src/bundle/windows/nsis/mod.rs",
+  "nsis_stub_sha1": "6d45d4e8ccf18fe1fdac9164058f356102a2ecf2",
+  "compiler_member": "nsis-3.13/Bin/makensis.exe",
+  "compiler_sha256": "65343c225ec88393cc4453b0963caf63f763f42f48cb55736d51893ff2e29d4a"
+}
