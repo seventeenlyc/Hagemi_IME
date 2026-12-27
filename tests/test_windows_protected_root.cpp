@@ -44,6 +44,30 @@ void create_dir(const fs::path& path,const std::wstring& sddl) {
   if(!CreateDirectoryW(path.c_str(),&desc.sa))
     throw std::system_error(static_cast<int>(GetLastError()),std::system_category(),"isolated directory creation");
 }
+// CreateDirectory can protect a caller-supplied descriptor even without an
+// SDDL P flag. Explicitly apply UNPROTECTED_DACL_SECURITY_INFORMATION and
+// read back the actual control bits so the negative fixture is not assumed.
+void set_unprotected_and_verify(const fs::path& path) {
+  Descriptor desc(unprotected);
+  BOOL present=FALSE, defaulted=FALSE;
+  PACL dacl=nullptr;
+  require(GetSecurityDescriptorDacl(desc.sd,&present,&dacl,&defaulted)&&present&&dacl,
+          "fixture explicit DACL missing");
+  hagemi::installer_root::detail::Handle h(CreateFileW(path.c_str(),READ_CONTROL|WRITE_DAC,
+      FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+  require(h.valid(),"fixture DACL handle failed");
+  require(SetSecurityInfo(h.value,SE_FILE_OBJECT,DACL_SECURITY_INFORMATION|UNPROTECTED_DACL_SECURITY_INFORMATION,
+                          nullptr,nullptr,dacl,nullptr)==ERROR_SUCCESS,"unprotect fixture DACL failed");
+  hagemi::installer_root::detail::SecurityMemory actual;
+  PACL readback=nullptr;
+  require(GetSecurityInfo(h.value,SE_FILE_OBJECT,DACL_SECURITY_INFORMATION,nullptr,nullptr,&readback,nullptr,
+                          &actual.value)==ERROR_SUCCESS&&actual.value&&readback,"fixture DACL readback failed");
+  SECURITY_DESCRIPTOR_CONTROL control{};
+  DWORD revision=0;
+  require(GetSecurityDescriptorControl(actual.value,&control,&revision)&&!(control&SE_DACL_PROTECTED),
+          "fixture DACL is still protected");
+}
 void create_file(const fs::path& path,const wchar_t* sddl) {
   Descriptor desc(sddl);
   hagemi::installer_root::detail::Handle handle(CreateFileW(path.c_str(),GENERIC_WRITE,0,&desc.sa,CREATE_NEW,
@@ -103,7 +127,8 @@ int main() {
     require(!ProtectedRoot::open(workspace/L"inherit-only"),"untrusted inheritable writer accepted");
     create_dir(workspace/L"null-dacl",L"O:BAD:NO_ACCESS_CONTROL");
     require(!ProtectedRoot::open(workspace/L"null-dacl"),"null DACL accepted");
-    create_dir(workspace/L"unprotected",unprotected);
+    create_dir(workspace/L"unprotected",strict);
+    set_unprotected_and_verify(workspace/L"unprotected");
     require(!ProtectedRoot::open(workspace/L"unprotected"),"unprotected root DACL accepted");
     create_dir(workspace/L"user-owner",token_user_sddl());
     require(!ProtectedRoot::open(workspace/L"user-owner"),"ordinary user owner accepted");
