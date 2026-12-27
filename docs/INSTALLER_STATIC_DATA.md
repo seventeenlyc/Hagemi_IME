@@ -35,3 +35,13 @@ not write, copy, install, register or execute any native binary.
   files, lock consistency, duplicate/empty recipe lists, reserved paths,
   case collisions, ancestor links and Windows junctions. The real
   full 68-member hosted output check remains a future integration gate.
+
+## Hosted native output verification
+
+Immediately after the native build, the hosted Foundation job checks the actual
+`vendor/weasel/output/data` tree against the pinned inventory. The production-mode
+hosted preview build repeats the check with the provider fixture disabled, before
+packaging. Both require exactly 68 verified paths and publish their JSON reports
+as separate CI artifacts (not as package payload). These reports attest only to the
+static files and their observed SHA-256 hashes; license payload, corresponding
+source closure, executable dependencies, installation and runtime remain separate gates.
