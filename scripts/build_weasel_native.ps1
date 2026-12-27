@@ -55,10 +55,8 @@ try {
     Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_weasel.py'))
     Run-Native 'python' @((Join-Path $PSScriptRoot 'prepare_weasel_bridge.py'))
     $NativeComponents = Join-Path $Root 'build-native-components'
-    $fixtureMode = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
-        $env:RUNNER_OS -eq 'Windows' -and $env:GITHUB_REPOSITORY -eq 'seventeenlyc/Hagemi_IME' -and
-        $env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:HAGEMI_NATIVE_PROVIDER_FIXTURE -eq '1' -and
-        $env:GITHUB_WORKSPACE -and $Root -eq (Resolve-Path $env:GITHUB_WORKSPACE).Path
+    . (Join-Path $PSScriptRoot 'native_fixture_policy.ps1')
+    $fixtureMode = Test-HagemiNativeFixtureMode -Root $Root
     if ($fixtureMode) {
         $json = Join-Path $NativeComponents 'provider-json'
         Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_provider_json.py'), '--output-dir', $json)

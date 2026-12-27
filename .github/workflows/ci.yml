@@ -245,14 +245,14 @@ jobs:
           git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
       - name: Verify upstream source identity
         run: python3 scripts/fetch_weasel.py
       - name: Replay product identity patches before native build (when present)
         if: hashFiles('scripts/check_weasel_runtime_identity.py') != ''
         run: python3 scripts/prepare_weasel_bridge.py
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
       - name: Validate theme YAML with verified wheel
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r tests/requirements-theme-ci.txt
@@ -277,7 +277,19 @@ jobs:
           git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+      - name: Windows native build preflight and fixture-mode regression (no build)
+        shell: pwsh
+        run: |
+          ./scripts/build_weasel_native.ps1 -PreflightOnly
+          if (Test-Path vendor/weasel) { throw 'Preflight created vendor source' }
+          if (Test-Path build-native-components) { throw 'Preflight created build output' }
+          if (Test-Path .hagemi-build-backups) { throw 'Preflight created archive' }
+          ./tests/test_native_build_environment.ps1
+          ./tests/test_native_fixture_policy.ps1
       - name: Build pinned upstream native preview bridge (no installation)
         id: native_build
         shell: pwsh

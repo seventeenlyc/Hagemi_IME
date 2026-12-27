@@ -10,6 +10,9 @@ on:
       - "tests/test_package_release_preview.py"
       - "scripts/verify_preview_release.py"
       - "tests/test_verify_preview_release.py"
+      - "scripts/native_fixture_policy.ps1"
+      - "tests/test_native_fixture_policy.ps1"
+      - "scripts/build_weasel_native.ps1"
   workflow_dispatch:
 
 permissions:
@@ -86,6 +89,8 @@ jobs:
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
       - name: Build native preview on hosted runner only (no installation)
         shell: pwsh
+        env:
+          HAGEMI_NATIVE_PROVIDER_FIXTURE: "0"
         run: ./scripts/build_weasel_native.ps1
       - name: Validate PE targets and assemble preview bundle
         shell: pwsh
@@ -99,8 +104,8 @@ jobs:
           set -euo pipefail
           short="${GITHUB_SHA:0:12}"
           git archive --format=zip --output="preview-artifacts/HagemiIME-source-${short}.zip" "$GITHUB_SHA"
+          python scripts/verify_preview_release.py --directory preview-artifacts --commit "$GITHUB_SHA" --write-checksums
           cd preview-artifacts
-          sha256sum "HagemiIME-preview-${short}-windows-x86-x64.zip" "HagemiIME-source-${short}.zip" > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

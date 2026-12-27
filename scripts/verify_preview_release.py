@@ -13,11 +13,28 @@ def sha256(path: pathlib.Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def expected_assets(directory: pathlib.Path, commit: str) -> dict[str, tuple[int, str]]:
+def bundle_names(commit: str) -> tuple[str, str]:
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
         raise ValueError("Invalid exact commit SHA")
-    binary = f"HagemiIME-preview-{commit[:12]}-windows-x86-x64.zip"
-    source = f"HagemiIME-source-{commit[:12]}.zip"
+    return (f"HagemiIME-preview-{commit[:12]}-windows-x86-x64.zip",
+            f"HagemiIME-source-{commit[:12]}.zip")
+
+
+def write_checksums(directory: pathlib.Path, commit: str) -> None:
+    entries = []
+    for name in bundle_names(commit):
+        path = directory / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size <= 0:
+            raise ValueError("Invalid release asset: " + name)
+        entries.append(f"{sha256(path)}  {name}\n")
+    # Canonical ASCII/LF, independent of GNU sha256sum binary/text defaults.
+    # Refuse to replace an existing manifest or symlink.
+    with (directory / "SHA256SUMS.txt").open("xb") as stream:
+        stream.write("".join(entries).encode("ascii"))
+
+
+def expected_assets(directory: pathlib.Path, commit: str) -> dict[str, tuple[int, str]]:
+    binary, source = bundle_names(commit)
     names = (binary, source, "SHA256SUMS.txt")
     expected = {}
     for name in names:
@@ -79,10 +96,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=pathlib.Path, required=True)
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--releases", type=pathlib.Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--releases", type=pathlib.Path)
+    mode.add_argument("--write-checksums", action="store_true")
     parser.add_argument("--require-complete", action="store_true")
     args = parser.parse_args()
     try:
+        if args.write_checksums:
+            if args.require_complete:
+                raise ValueError("--require-complete requires --releases")
+            write_checksums(args.directory, args.commit)
+            expected_assets(args.directory, args.commit)
+            return
         assets = expected_assets(args.directory, args.commit)
         state = verify_releases(json.loads(args.releases.read_text(encoding="utf-8")), args.commit, assets)
         if args.require_complete and state != ["EXISTING"]:
