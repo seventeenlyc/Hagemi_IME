@@ -228,6 +228,7 @@ public:
         if (last_outcome_.state == SaveOutcomeState::AppliedConfirmed) {
             last_outcome_.state = SaveOutcomeState::SavedDiskNotApplied;
             last_outcome_.control_status = ControlStatusCode::Unavailable;
+            last_outcome_.active_generation = 0U;
             last_outcome_.message_zh = "已保存到磁盘，但后台目前不可用，生效状态未知。";
         }
     }
@@ -339,11 +340,8 @@ public:
             return out;
         }
 
-        out.active_generation = resp.active_generation;
-        out.fallback = resp.fallback;
-
-        // Consistency check: ok == true requires status_code == Ok.
-        if (resp.ok && resp.status_code != ControlStatusCode::Ok) {
+        // Success cannot also describe a fallback; reject before binding an instance or generation.
+        if (resp.ok && (resp.status_code != ControlStatusCode::Ok || resp.fallback)) {
             clear_applied_state();
             out.state = SaveOutcomeState::SavedDiskNotApplied;
             out.control_status = ControlStatusCode::InvalidResponse;
@@ -406,6 +404,8 @@ public:
             last_worker_instance_ = resp.worker_instance;
         }
         last_active_generation_ = resp.active_generation;
+        out.active_generation = resp.active_generation;
+        out.fallback = resp.fallback;
 
         if (resp.fallback) {
             clear_applied_state();

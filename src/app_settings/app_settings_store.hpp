@@ -41,6 +41,34 @@ public:
     AppSettingsStore(const AppSettingsStore&) = delete;
     AppSettingsStore& operator=(const AppSettingsStore&) = delete;
 
+    // Shared directory predicate for the store and isolated UI/child launch.
+    // No filesystem writes; actual operations reopen and validate the directory.
+    static bool validate_root(const std::filesystem::path& input, std::filesystem::path& root) {
+        root.clear();
+        if (input.empty()) return false;
+        for (const auto& part : input) if (part == "..") return false;
+        std::error_code ec;
+        const auto absolute = std::filesystem::absolute(input, ec);
+        if (ec) return false;
+        for (const auto& part : absolute) if (part == "..") return false;
+        auto normalized = absolute.lexically_normal();
+        while (normalized.has_relative_path() && normalized.filename().empty())
+            normalized = normalized.parent_path();
+        if (normalized == normalized.root_path()) return false;
+#ifdef _WIN32
+        // Restrict this local settings slice to normal drive paths, not UNC
+        // shares, device namespaces or volume roots.
+        const auto drive = normalized.root_name().native();
+        if (drive.size() != 2 || drive[1] != L':' ||
+            !((drive[0] >= L'A' && drive[0] <= L'Z') ||
+              (drive[0] >= L'a' && drive[0] <= L'z'))) return false;
+#endif
+        if (!std::filesystem::is_directory(std::filesystem::symlink_status(normalized, ec)) || ec ||
+            !open_root(normalized).valid()) return false;
+        root = std::move(normalized);
+        return true;
+    }
+
     void set_simulate_replace_failure_for_test(bool fail) noexcept {
         simulate_failure_.store(fail, std::memory_order_release);
     }
@@ -203,25 +231,14 @@ private:
         return true;
     }
     bool locate(std::filesystem::path& root,std::string& name) const {
-        if (root_.empty()||target_.empty()) return false;
-        std::error_code ec;
-        // On Windows absolute() can collapse parent traversal, so reject the
-        // original lexical components before any platform normalization.
-        for (const auto& part:root_) if (part=="..") return false;
+        if (target_.empty() || !validate_root(root_,root)) return false;
         for (const auto& part:target_) if (part=="..") return false;
-        const auto original_root=std::filesystem::absolute(root_);
-        for (const auto& part:original_root) if (part=="..") return false;
-        root=original_root.lexically_normal();
-        // Normalization preserves a trailing empty path component ("dir/" or
-        // "dir/."). Compare the actual directory path, without following a
-        // root symlink by passing a trailing separator to symlink_status.
-        while (root.has_relative_path() && root.filename().empty())
-            root=root.parent_path();
-        if (root==root.root_path()) return false;
-        const auto original=std::filesystem::absolute(target_);
+        std::error_code ec;
+        const auto original=std::filesystem::absolute(target_,ec);
+        if (ec) return false;
         for (const auto& part:original) if (part=="..") return false;
         const auto target=original.lexically_normal();
-        if (target.parent_path()!=root||!std::filesystem::is_directory(std::filesystem::symlink_status(root,ec))||ec) return false;
+        if (target.parent_path()!=root) return false;
         name=target.filename().string();
         return allowed_name(name);
     }

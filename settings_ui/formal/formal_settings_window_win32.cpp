@@ -45,6 +45,9 @@ constexpr int kIdChkDisabledBase = 200;
 
 struct WindowState {
     FormalSettingsModel model;
+    std::shared_ptr<hagemi::settings_ui::formal::WindowsSettingsControlClient> control;
+    HWND header = nullptr;
+    HWND window = nullptr;
     HBRUSH bg_brush = nullptr;
     HBRUSH surface_brush = nullptr;
     HWND chk_ai = nullptr;
@@ -60,8 +63,8 @@ struct WindowState {
 
     explicit WindowState(std::filesystem::path root_dir,
                          std::shared_ptr<hagemi::settings_ui::formal::WindowsSettingsControlClient> control = {})
-        : model(std::move(root_dir),control) {
-        if(control) model.reset_worker_connection(control->instance());
+        : model(std::move(root_dir),control), control(std::move(control)) {
+        if(this->control) model.reset_worker_connection(this->control->instance());
     }
 
     ~WindowState() {
@@ -190,6 +193,10 @@ void refresh_labels(WindowState* st, bool refresh_credentials = false) {
         }
     }
 
+    const bool connected = st->control && !st->control->instance().empty();
+    SetWindowTextW(st->window, connected ? L"哈gemi 正式设置（隔离控制已连接）" : L"哈gemi 正式设置（离线切片）");
+    SetWindowTextW(st->header, connected ? L"哈gemi 正式设置（隔离控制已连接 / 无凭据读写）" :
+                                         L"哈gemi 正式设置（离线切片 / 无凭据读写）");
     const auto& out = st->model.last_outcome();
     std::string status_text = out.message_zh;
     if (out.state == SaveOutcomeState::None) {
@@ -319,8 +326,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->initial_load_status = st->model.load_from_disk().status;
 
             HINSTANCE hi = cs->hInstance;
-            if (!create_ctrl(0, L"STATIC", L"哈gemi 正式设置（离线切片 / 无凭据读写）",
-                             WS_CHILD | WS_VISIBLE, 20, 14, 460, 24, hwnd, -1, hi)) {
+            st->window = hwnd;
+            st->header = create_ctrl(0, L"STATIC", L"哈gemi 正式设置（离线切片 / 无凭据读写）",
+                             WS_CHILD | WS_VISIBLE, 20, 14, 460, 24, hwnd, -1, hi);
+            if (!st->header) {
                 return -1;
             }
             if (!create_ctrl(0, L"BUTTON", L"切换浅/暗紫色主题",
@@ -434,8 +443,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (id == kIdBtnSave && code == BN_CLICKED) {
                 sync_draft_from_controls(st);
-                (void)st->model.save_and_apply();
-                refresh_labels(st, true);
+                const auto outcome = st->model.save_and_apply();
+                refresh_labels(st, outcome.state != SaveOutcomeState::DiskSaveFailed);
                 InvalidateRect(hwnd, nullptr, TRUE);
                 return 0;
             }
@@ -488,13 +497,14 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmdline, int show_cmd) try {
     (void)cmdline;
     auto opts=parse_root_arg(GetCommandLineW());
     std::shared_ptr<hagemi::settings_ui::formal::WindowsSettingsControlClient> control;
-    std::error_code root_error;
-    if(opts.use_fixture && opts.root.is_absolute() && std::filesystem::is_directory(opts.root,root_error) && !root_error) {
+    std::filesystem::path checked_root;
+    if(opts.use_fixture && opts.root.is_absolute() &&
+       hagemi::app_settings::AppSettingsStore::validate_root(opts.root,checked_root)) {
         wchar_t module[32768]{};
         const DWORD n=GetModuleFileNameW(nullptr,module,static_cast<DWORD>(sizeof(module)/sizeof(module[0])));
         if(n>0&&n<sizeof(module)/sizeof(module[0])) {
             const auto exe=std::filesystem::path(std::wstring(module,n)).parent_path()/L"hagemi_settings_control_fixture.exe";
-            control=std::make_shared<hagemi::settings_ui::formal::WindowsSettingsControlClient>(exe,opts.root);
+            control=std::make_shared<hagemi::settings_ui::formal::WindowsSettingsControlClient>(exe,checked_root);
         }
     }
     WindowState state(opts.root,control);
@@ -510,7 +520,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR cmdline, int show_cmd) try {
 
     HWND hwnd = CreateWindowW(
         wc.lpszClassName,
-        opts.use_fixture?L"哈gemi 正式设置（隔离控制测试）":L"哈gemi 正式设置（离线切片）",
+        control && !control->instance().empty() ? L"哈gemi 正式设置（隔离控制已连接）" : L"哈gemi 正式设置（离线切片）",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 680, 520,
         nullptr, nullptr, hi, &state);

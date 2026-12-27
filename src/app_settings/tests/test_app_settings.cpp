@@ -264,7 +264,11 @@ void test_links_and_invalid_cloud() {
 void test_root_trailing_separator_and_dot() {
     TempDir tmp("normalized_root");
     const auto target = tmp.path / "settings.cfg";
+    std::filesystem::path checked;
+    REQUIRE(!AppSettingsStore::validate_root(tmp.path.root_path(),checked));
+    REQUIRE(!AppSettingsStore::validate_root(tmp.path/".."/tmp.path.filename(),checked));
     for (auto root : {tmp.path / "", tmp.path / "."}) {
+        REQUIRE(AppSettingsStore::validate_root(root,checked)&&checked==tmp.path);
         AppSettingsStore store(root, root / "settings.cfg");
         REQUIRE(store.save(AppSettings::safe_defaults()).ok());
         REQUIRE(store.load().ok());
@@ -280,6 +284,7 @@ void test_root_trailing_separator_and_dot() {
     std::filesystem::create_directory(sub);
     const auto link=tmp.path / "link";
     std::filesystem::create_directory_symlink(sub,link);
+    REQUIRE(!AppSettingsStore::validate_root(link/"",checked));
     AppSettingsStore through_link(link / "",link / "settings.cfg");
     REQUIRE(through_link.save(AppSettings::safe_defaults()).status==SettingsStatus::PathRejected);
     REQUIRE(!std::filesystem::exists(sub / "settings.cfg"));

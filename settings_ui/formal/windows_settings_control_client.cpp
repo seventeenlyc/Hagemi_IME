@@ -1,5 +1,6 @@
 #ifdef _WIN32
 #include "windows_settings_control_client.hpp"
+#include "app_settings_store.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -75,8 +76,10 @@ public:
         output.reset();process.reset();identity.clear();
     }
     bool start(const std::filesystem::path& exe,const std::filesystem::path& root) {
-        if(!exe.is_absolute()||!root.is_absolute()||!std::filesystem::is_regular_file(exe)||
-           !std::filesystem::is_directory(root))return false;
+        std::filesystem::path checked_root;
+        std::error_code ec;
+        if(!exe.is_absolute()||!root.is_absolute()||!std::filesystem::is_regular_file(exe,ec)||ec||
+           !hagemi::app_settings::AppSettingsStore::validate_root(root,checked_root))return false;
         Handle child_in,child_out;
         if(!pair(input,child_in,false)||!pair(output,child_out,true))return false;
         SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
@@ -90,7 +93,7 @@ public:
         si.StartupInfo.hStdInput=child_in.get();si.StartupInfo.hStdOutput=child_out.get();
         si.StartupInfo.hStdError=err.get();si.lpAttributeList=attr.raw;
         PROCESS_INFORMATION pi{};
-        std::wstring cmd=quote(exe.wstring())+L" --settings-root "+quote(root.wstring());
+        std::wstring cmd=quote(exe.wstring())+L" --settings-root "+quote(checked_root.wstring());
         // No synthetic configured status in the UI; an empty test store is honest.
         if(!CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,
           EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&si.StartupInfo,&pi))return false;
