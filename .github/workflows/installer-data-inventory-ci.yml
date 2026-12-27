@@ -4,6 +4,12 @@ on:
     branches: ["ai/**", main]
     paths:
       - "scripts/verify_installer_data.py"
+      - "scripts/verify_installer_license_payload.py"
+      - "tests/test_verify_installer_license_payload.py"
+      - "installer/licenses/**"
+      - "LICENSE"
+      - "src/provider_wire/LICENSE-nlohmann-json.MIT"
+      - ".gitattributes"
       - "scripts/prepare_native_dependencies.py"
       - "tests/test_verify_installer_data.py"
       - "installer/production_data.lock.json"
@@ -14,6 +20,12 @@ on:
     branches: [main]
     paths:
       - "scripts/verify_installer_data.py"
+      - "scripts/verify_installer_license_payload.py"
+      - "tests/test_verify_installer_license_payload.py"
+      - "installer/licenses/**"
+      - "LICENSE"
+      - "src/provider_wire/LICENSE-nlohmann-json.MIT"
+      - ".gitattributes"
       - "scripts/prepare_native_dependencies.py"
       - "tests/test_verify_installer_data.py"
       - "installer/production_data.lock.json"
@@ -54,3 +66,9 @@ jobs:
         run: python -m unittest discover -s tests -p test_verify_installer_data.py -v
       - name: Optimized interpreter tests
         run: python -O -m unittest discover -s tests -p test_verify_installer_data.py -v
+      - name: Verify actual repository license text payload (partial)
+        run: python scripts/verify_installer_license_payload.py
+      - name: License payload offline tests
+        run: python -m unittest discover -s tests -p test_verify_installer_license_payload.py -v
+      - name: License payload optimized tests
+        run: python -O -m unittest discover -s tests -p test_verify_installer_license_payload.py -v
