@@ -11,26 +11,52 @@ $output = Join-Path $root 'vendor\weasel\output'
 # Verify the exact executable the TSF DLL will launch, before registration.
 & python (Join-Path $root 'tests/test_provider_fixture_worker.py') (Join-Path $output 'hagemi_worker.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Expected real-wire offline fixture Worker was not verified' }
-$clsid = '{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}'
+$legacyClsid = '{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}'
+$clsid = '{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
 $checks = @(
     @{ Hive = 'ClassesRoot'; Key = "CLSID\$clsid" },
     @{ Hive = 'CurrentUser'; Key = "Software\Microsoft\CTF\TIP\$clsid" },
     @{ Hive = 'LocalMachine'; Key = "Software\Microsoft\CTF\TIP\$clsid" }
 )
-function Assert-CleanRegistration {
+function Assert-KeysAbsent {
+    param([object[]]$Keys)
     foreach ($view in @('Registry64','Registry32')) {
-        foreach ($key in $checks) {
+        foreach ($key in $Keys) {
             $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
                 [Microsoft.Win32.RegistryHive]($key.Hive), [Microsoft.Win32.RegistryView]($view))
             try {
                 $existing = $base.OpenSubKey($key.Key)
                 if ($null -ne $existing) {
                     $existing.Dispose()
-                    throw "Existing TSF registration in ${view}: $($key.Key); refusing to overwrite"
+                    throw "Unexpected TSF registration in ${view}: $($key.Key)"
                 }
             } finally { $base.Dispose() }
         }
     }
+}
+$legacyChecks = @(
+    @{ Hive = 'ClassesRoot'; Key = "CLSID\$legacyClsid" },
+    @{ Hive = 'CurrentUser'; Key = "Software\Microsoft\CTF\TIP\$legacyClsid" },
+    @{ Hive = 'LocalMachine'; Key = "Software\Microsoft\CTF\TIP\$legacyClsid" }
+)
+function Assert-CleanRegistration {
+    Assert-KeysAbsent $checks
+    Assert-KeysAbsent $legacyChecks
+}
+function Assert-RegisteredDll {
+    param([string]$View, [string]$Expected)
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::ClassesRoot, [Microsoft.Win32.RegistryView]$View)
+    try {
+        $key = $base.OpenSubKey("CLSID\$clsid\InprocServer32")
+        if ($null -eq $key) { throw "Missing Hagemi DLL registration in $View" }
+        try {
+            $path = [string]$key.GetValue('')
+            if ([IO.Path]::GetFullPath($path) -ine [IO.Path]::GetFullPath($Expected)) {
+                throw "Wrong Hagemi DLL registration in $View"
+            }
+        } finally { $key.Dispose() }
+    } finally { $base.Dispose() }
 }
 function Run-Bounded {
     param([string]$File, [string[]]$Arguments = @(), [int]$Timeout = 45)
@@ -69,6 +95,10 @@ try {
     Require-Code (Run-Bounded $reg64 @('/s', $dll64)) 'x64 regsvr32 registration'
     $attempt32 = $true
     Require-Code (Run-Bounded $reg32 @('/s', $dll32)) 'x86 regsvr32 registration'
+    Assert-RegisteredDll 'Registry64' $dll64
+    Assert-RegisteredDll 'Registry32' $dll32
+    Assert-KeysAbsent $legacyChecks
+    Write-Host 'Hagemi dual-view paths and original Weasel registration absence PASS'
     # Profile catalog convergence may lag the registration process. Read back
     # from fresh processes with a bounded retry; never accept mere regsvr32 exit.
     $profileCode = -1
@@ -230,5 +260,6 @@ patch:
     }
     & $smoke --absent
     if ($LASTEXITCODE -ne 0) { $cleanupFailed = $true }
+    Assert-CleanRegistration
     if ($cleanupFailed) { throw 'TSF cleanup validation failed; runner remains disposable.' }
 }

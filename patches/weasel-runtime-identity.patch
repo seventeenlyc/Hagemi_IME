@@ -1,0 +1,827 @@
+diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
+index 35f4778..e7a7d56 100644
+--- a/RimeWithWeasel/RimeWithWeasel.cpp
++++ b/RimeWithWeasel/RimeWithWeasel.cpp
+@@ -114,7 +114,7 @@ void RimeWithWeaselHandler::_Setup() {
+   weasel_traits.distribution_name = distribution_name.c_str();
+   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
+   weasel_traits.distribution_version = WEASEL_PRODUCT_VERSION;
+-  weasel_traits.app_name = "rime.weasel";
++  weasel_traits.app_name = HAGEMI_RIME_APP_A;
+   std::string log_dir = WeaselLogPath().u8string();
+   weasel_traits.log_dir = log_dir.c_str();
+   rime_api->setup(&weasel_traits);
+@@ -550,7 +550,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+ }
+ 
+ bool RimeWithWeaselHandler::_IsDeployerRunning() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+   bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
+   if (hMutex) {
+     CloseHandle(hMutex);
+@@ -731,14 +731,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+     else if (m_message_value == "failure") {
+       if (GetThreadUILanguage() ==
+           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
+-        tips = L"有錯誤，請查看日誌 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++        tips = L"有錯誤，請查看日誌 %TEMP%\\hagemi.ime\\hagemi.ime.*.INFO";
+       else if (GetThreadUILanguage() ==
+                MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
+-        tips = L"有错误，请查看日志 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++        tips = L"有错误，请查看日志 %TEMP%\\hagemi.ime\\hagemi.ime.*.INFO";
+       else
+         tips =
+             L"There is an error, please check the logs "
+-            L"%TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++            L"%TEMP%\\hagemi.ime\\hagemi.ime.*.INFO";
+     }
+   } else if (m_message_type == "schema") {
+     tips = /*L"【" + */ status.schema_name /* + L"】"*/;
+diff --git a/RimeWithWeasel/WeaselUtility.cpp b/RimeWithWeasel/WeaselUtility.cpp
+index 293b00c..f97777d 100644
+--- a/RimeWithWeasel/WeaselUtility.cpp
++++ b/RimeWithWeasel/WeaselUtility.cpp
+@@ -14,7 +14,7 @@ fs::path WeaselUserDataPath() {
+       return fs::path(exe).parent_path()/L"hagemi-test-user";
+   }
+   WCHAR _path[MAX_PATH] = {0};
+-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
++  const WCHAR KEY[] = HAGEMI_REG_INPUT_W;
+   HKEY hKey;
+   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
+   if (ret == ERROR_SUCCESS) {
+@@ -29,7 +29,7 @@ fs::path WeaselUserDataPath() {
+     }
+   }
+   // default location
+-  ExpandEnvironmentStringsW(L"%AppData%\\Rime", _path, _countof(_path));
++  ExpandEnvironmentStringsW(HAGEMI_USER_DIR_W, _path, _countof(_path));
+   return fs::path(_path);
+ }
+ 
+diff --git a/WeaselDeployer/Configurator.cpp b/WeaselDeployer/Configurator.cpp
+index ecefe6e..21ac462 100644
+--- a/WeaselDeployer/Configurator.cpp
++++ b/WeaselDeployer/Configurator.cpp
+@@ -76,7 +76,7 @@ void Configurator::Initialize() {
+   weasel_traits.distribution_name = distribution_name.c_str();
+   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
+   weasel_traits.distribution_version = WEASEL_PRODUCT_VERSION;
+-  weasel_traits.app_name = "rime.weasel";
++  weasel_traits.app_name = HAGEMI_RIME_APP_A;
+   std::string log_dir = WeaselLogPath().u8string();
+   weasel_traits.log_dir = log_dir.c_str();
+   RimeApi* rime_api = rime_get_api();
+@@ -148,7 +148,7 @@ int Configurator::Run(bool installing) {
+ }
+ 
+ int Configurator::UpdateWorkspace(bool report_errors) {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+   if (!hMutex) {
+     LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+     return 1;
+@@ -190,7 +190,7 @@ int Configurator::UpdateWorkspace(bool report_errors) {
+ }
+ 
+ int Configurator::DictManagement() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+   if (!hMutex) {
+     LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+     return 1;
+@@ -253,7 +253,7 @@ int Configurator::DictManagement(const std::vector<std::wstring>& args) {
+     return kDictCliUsageError;
+   }
+ 
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+   if (!hMutex) {
+     LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+     return 1;
+@@ -342,7 +342,7 @@ int Configurator::DictManagement(const std::vector<std::wstring>& args) {
+ }
+ 
+ int Configurator::SyncUserData() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+   if (!hMutex) {
+     LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+     return 1;
+diff --git a/WeaselDeployer/SwitcherSettingsDialog.cpp b/WeaselDeployer/SwitcherSettingsDialog.cpp
+index 5a30179..ed9c803 100644
+--- a/WeaselDeployer/SwitcherSettingsDialog.cpp
++++ b/WeaselDeployer/SwitcherSettingsDialog.cpp
+@@ -113,12 +113,8 @@ LRESULT SwitcherSettingsDialog::OnClose(UINT, WPARAM, LPARAM, BOOL&) {
+ 
+ LRESULT SwitcherSettingsDialog::OnGetSchemata(WORD, WORD, HWND hWndCtl, BOOL&) {
+   HKEY hKey;
+-  std::wstring hPath;
+-  if (is_wow64())
+-    hPath = _T("Software\\WOW6432Node\\Rime\\Weasel");
+-  else
+-    hPath = _T("Software\\Rime\\Weasel");
+-  LSTATUS ret = RegOpenKey(HKEY_LOCAL_MACHINE, hPath.c_str(), &hKey);
++  LSTATUS ret = RegOpenKeyExW(HKEY_LOCAL_MACHINE, HAGEMI_REG_INPUT_W, 0,
++                              KEY_READ | KEY_WOW64_64KEY, &hKey);
+   if (ret == ERROR_SUCCESS) {
+     WCHAR value[MAX_PATH];
+     DWORD len = sizeof(value);
+diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.cpp
+index b159aa9..ab2516a 100644
+--- a/WeaselDeployer/WeaselDeployer.cpp
++++ b/WeaselDeployer/WeaselDeployer.cpp
+@@ -181,10 +181,12 @@ int wmain(int argc, wchar_t* argv[]) {
+   hRes = _Module.Init(NULL, hInstance);
+   ATLASSERT(SUCCEEDED(hRes));
+ 
+-  CreateDirectory(WeaselUserDataPath().c_str(), NULL);
++  std::error_code directory_error;
++  std::filesystem::create_directories(WeaselUserDataPath(), directory_error);
++  if (directory_error) return 1;
+ 
+   int ret = 0;
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_EXCLUSIVE_MUTEX_W);
+   if (!hMutex) {
+     ret = 1;
+   } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
+diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServerImpl.cpp
+index 6feae21..3ff9d5b 100644
+--- a/WeaselIPCServer/WeaselServerImpl.cpp
++++ b/WeaselIPCServer/WeaselServerImpl.cpp
+@@ -153,13 +153,15 @@ DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
+ }
+ 
+ HWND ServerImpl::Start() {
+-  std::wstring instanceName = L"(WEASEL)Furandōru-Sukāretto-";
++  if (GetPipeName().empty()) return 0;
++  std::wstring instanceName = HAGEMI_SERVER_MUTEX_W;
+   instanceName += getUsername();
+   HANDLE hMutexOneInstance = ::CreateMutex(NULL, FALSE, instanceName.c_str());
+   bool areYouOK = (::GetLastError() == ERROR_ALREADY_EXISTS ||
+                    ::GetLastError() == ERROR_ACCESS_DENIED);
+ 
+-  if (areYouOK) {
++  if (!hMutexOneInstance || areYouOK) {
++    if (hMutexOneInstance) CloseHandle(hMutexOneInstance);
+     LOG(ERROR) << "another WeaselServer instance is already running";
+     return 0;  // assure single instance
+   }
+diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
+index 9520806..164095c 100644
+--- a/WeaselServer/WeaselServer.cpp
++++ b/WeaselServer/WeaselServer.cpp
+@@ -22,6 +22,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
+                      HINSTANCE /*hPrevInstance*/,
+                      LPTSTR lpstrCmdLine,
+                      int nCmdShow) {
++  if (!wcscmp(L"/update", lpstrCmdLine)) return ERROR_NOT_SUPPORTED;
+   LoadWeaselLogLevelFromRegistry();
+   LANGID langId = get_language_id();
+   SetThreadUILanguage(langId);
+@@ -64,7 +65,9 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
+   ATLASSERT(SUCCEEDED(hRes));
+ 
+   if (!wcscmp(L"/userdir", lpstrCmdLine)) {
+-    CreateDirectory(WeaselUserDataPath().c_str(), NULL);
++    std::error_code directory_error;
++    fs::create_directories(WeaselUserDataPath(), directory_error);
++    if (directory_error) return 1;
+     WeaselServerApp::explore(WeaselUserDataPath());
+     return 0;
+   }
+@@ -107,12 +110,9 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
+       return 0;
+   }
+ 
+-  bool check_updates = !wcscmp(L"/update", lpstrCmdLine);
+-  if (check_updates) {
+-    WeaselServerApp::check_update();
+-  }
+-
+-  CreateDirectory(WeaselUserDataPath().c_str(), NULL);
++  std::error_code directory_error;
++  fs::create_directories(WeaselUserDataPath(), directory_error);
++  if (directory_error) return 1;
+ 
+   int nRet = 0;
+   try {
+diff --git a/WeaselServer/WeaselServerApp.cpp b/WeaselServer/WeaselServerApp.cpp
+index 255a1e2..8606bee 100644
+--- a/WeaselServer/WeaselServerApp.cpp
++++ b/WeaselServer/WeaselServerApp.cpp
+@@ -21,24 +21,7 @@ int WeaselServerApp::Run() {
+   }
+   LOG(INFO) << "IPC server window started";
+ 
+-  wchar_t hosted[32]{};
+-  const bool synthetic = GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",hosted,32)==1 && hosted[0]==L'1' &&
+-      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13 &&
+-      wcscmp(hosted,L"github-hosted")==0;
+-  // A hosted offline synthetic run must not initialize the update client.
+-  if (!synthetic) {
+-  // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
+-  win_sparkle_set_registry_path("Software\\Rime\\Weasel\\Updates");
+-  if (GetThreadUILanguage() ==
+-      MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
+-    win_sparkle_set_lang("zh-TW");
+-  else if (GetThreadUILanguage() ==
+-           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
+-    win_sparkle_set_lang("zh-CN");
+-  else
+-    win_sparkle_set_lang("en");
+-  win_sparkle_init();
+-  }
++  // Upstream updater is not initialized for any Hagemi preview.
+   LOG(INFO) << "creating candidate UI";
+   if (!m_ui.Create(m_server.GetHWnd())) {
+     LOG(ERROR) << "failed to create candidate UI";
+@@ -67,7 +50,6 @@ int WeaselServerApp::Run() {
+   m_handler->Finalize();
+   m_ui.Destroy();
+   tray_icon.RemoveIcon();
+-  if (!synthetic) win_sparkle_cleanup();
+ 
+   return ret;
+ }
+diff --git a/WeaselServer/WeaselServerApp.h b/WeaselServer/WeaselServerApp.h
+index fb13b39..fd9d841 100644
+--- a/WeaselServer/WeaselServerApp.h
++++ b/WeaselServer/WeaselServerApp.h
+@@ -36,21 +36,7 @@ class WeaselServerApp {
+                                     SW_SHOWNORMAL) > 32;
+   }
+ 
+-  static bool check_update() {
+-    // when checked manually, show testing versions too
+-    std::string feed_url = GetCustomResource("ManualUpdateFeedURL", "APPCAST");
+-    std::wstring channel{};
+-    auto ret = RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+-                                 L"UpdateChannel", channel);
+-    if (!ret && channel == L"testing") {
+-      feed_url = GetCustomResource("TestingManualUpdateFeedURL", "APPCAST");
+-    }
+-    if (!feed_url.empty()) {
+-      win_sparkle_set_appcast_url(feed_url.c_str());
+-    }
+-    win_sparkle_check_update_with_ui();
+-    return true;
+-  }
++  static bool check_update() { return false; }
+ 
+   static fs::path install_dir() {
+     WCHAR exe_path[MAX_PATH] = {0};
+diff --git a/WeaselSetup/WeaselSetup.cpp b/WeaselSetup/WeaselSetup.cpp
+index d9531dd..0468f35 100644
+--- a/WeaselSetup/WeaselSetup.cpp
++++ b/WeaselSetup/WeaselSetup.cpp
+@@ -17,30 +17,13 @@ static int Run(LPTSTR lpCmdLine);
+ static bool IsProcAdmin();
+ static int RestartAsAdmin(LPTSTR lpCmdLine);
+ 
+-int WINAPI _tWinMain(HINSTANCE hInstance,
++int WINAPI _tWinMain(HINSTANCE /*hInstance*/,
+                      HINSTANCE /*hPrevInstance*/,
+-                     LPTSTR lpstrCmdLine,
++                     LPTSTR /*lpstrCmdLine*/,
+                      int /*nCmdShow*/) {
+-  HRESULT hRes = ::CoInitialize(NULL);
+-  ATLASSERT(SUCCEEDED(hRes));
+-  SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+-
+-  AtlInitCommonControls(
+-      ICC_BAR_CLASSES);  // add flags to support other controls
+-
+-  hRes = _Module.Init(NULL, hInstance);
+-  ATLASSERT(SUCCEEDED(hRes));
+-
+-  LANGID langId = get_language_id();
+-  SetThreadUILanguage(langId);
+-  SetThreadLocale(langId);
+-
+-  int nRet = Run(lpstrCmdLine);
+-
+-  _Module.Term();
+-  ::CoUninitialize();
+-
+-  return nRet;
++  // No upstream setup, privilege escalation, system-directory writes or
++  // registration is reachable through the Hagemi preview setup entry point.
++  return ERROR_NOT_SUPPORTED;
+ }
+ int install(const std::wstring& profile, bool silent);
+ int uninstall(bool silent);
+@@ -60,7 +43,7 @@ static int CustomInstall(bool installing) {
+   bool silent = false;
+   std::wstring user_dir;
+ 
+-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
++  const WCHAR KEY[] = HAGEMI_REG_INPUT_W;
+   HKEY hKey;
+   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
+   if (ret == ERROR_SUCCESS) {
+@@ -112,7 +95,7 @@ static int CustomInstall(bool installing) {
+   if (user_dir.empty()) {
+     // default user dir %APPDATA%\Rime
+     WCHAR _path[MAX_PATH] = {0};
+-    ExpandEnvironmentStringsW(L"%APPDATA%\\Rime", _path, _countof(_path));
++    ExpandEnvironmentStringsW(HAGEMI_USER_DIR_W, _path, _countof(_path));
+     user_dir = std::wstring(_path);
+   }
+   ret = SetRegKeyValue(HKEY_CURRENT_USER, KEY, L"RimeUserDir", user_dir.c_str(),
+@@ -206,44 +189,44 @@ static int Run(LPTSTR lpCmdLine) {
+   }
+ 
+   if (auto res = GetParamByPrefix(lpCmdLine, L"/userdir:")) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                           L"RimeUserDir", res, REG_SZ);
+   }
+ 
+   if (!wcscmp(L"/ls", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                           L"Language", L"chs", REG_SZ);
+   } else if (!wcscmp(L"/lt", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                           L"Language", L"cht", REG_SZ);
+   } else if (!wcscmp(L"/le", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                           L"Language", L"eng", REG_SZ);
+   }
+ 
+   if (!wcscmp(L"/eu", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel\\Updates",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W L"\\Updates",
+                           L"CheckForUpdates", L"1", REG_SZ);
+   }
+   if (!wcscmp(L"/du", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel\\Updates",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W L"\\Updates",
+                           L"CheckForUpdates", L"0", REG_SZ);
+   }
+ 
+   if (!wcscmp(L"/toggleime", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                           L"ToggleImeOnOpenClose", L"yes", REG_SZ);
+   }
+   if (!wcscmp(L"/toggleascii", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                           L"ToggleImeOnOpenClose", L"no", REG_SZ);
+   }
+   if (!wcscmp(L"/testing", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                           L"UpdateChannel", L"testing", REG_SZ);
+   }
+   if (!wcscmp(L"/release", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                           L"UpdateChannel", L"release", REG_SZ);
+   }
+ 
+diff --git a/WeaselSetup/imesetup.cpp b/WeaselSetup/imesetup.cpp
+index 2a91bee..7de33e4 100644
+--- a/WeaselSetup/imesetup.cpp
++++ b/WeaselSetup/imesetup.cpp
+@@ -7,19 +7,9 @@
+ #include <WeaselUtility.h>
+ #include "InstallOptionsDlg.h"
+ 
+-// {A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}
+-static const GUID c_clsidTextService = {
+-    0xa3f4cded,
+-    0xb1e9,
+-    0x41ee,
+-    {0x9c, 0xa6, 0x7b, 0x4d, 0xd, 0xe6, 0xcb, 0xa}};
+-
+-// {3D02CAB6-2B8E-4781-BA20-1C9267529467}
+-static const GUID c_guidProfile = {
+-    0x3d02cab6,
+-    0x2b8e,
+-    0x4781,
+-    {0xba, 0x20, 0x1c, 0x92, 0x67, 0x52, 0x94, 0x67}};
++static const GUID c_clsidTextService = hagemi::identity::kTextService;
++
++static const GUID c_guidProfile = hagemi::identity::kProfile;
+ 
+ #define WEASEL_WER_KEY                            \
+   L"SOFTWARE\\Microsoft\\Windows\\Windows Error " \
+@@ -481,7 +471,7 @@ int install(const std::wstring& profile, bool silent) {
+   }
+ 
+   // persist the installing profile so that uninstall removes the right one
+-  const WCHAR PROFILE_KEY[] = L"Software\\Rime\\Weasel";
++  const WCHAR PROFILE_KEY[] = HAGEMI_REG_INPUT_W;
+   ret = SetRegKeyValue(HKEY_CURRENT_USER, PROFILE_KEY, L"Profile",
+                        profile.c_str(), REG_SZ);
+   if (FAILED(HRESULT_FROM_WIN32(ret))) {
+@@ -538,7 +528,7 @@ int uninstall(bool silent) {
+   // 注销输入法
+   int retval = 0;
+ 
+-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
++  const WCHAR KEY[] = HAGEMI_REG_INPUT_W;
+   HKEY hKey;
+   std::wstring profile = L"hans";
+   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
+@@ -574,7 +564,7 @@ int uninstall(bool silent) {
+ 
+   // 清除注册信息
+   RegDeleteKey(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY);
+-  RegDeleteKey(HKEY_LOCAL_MACHINE, RIME_REG_KEY);
++  // Never delete a parent product key from the retired helper.
+ 
+   // delete WER register,
+   // "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\Windows Error
+diff --git a/WeaselTSF/Globals.cpp b/WeaselTSF/Globals.cpp
+index c5d28b9..b8a3f2e 100644
+--- a/WeaselTSF/Globals.cpp
++++ b/WeaselTSF/Globals.cpp
+@@ -7,33 +7,13 @@ LONG g_cRefDll = -1;
+ 
+ CRITICAL_SECTION g_cs;
+ 
+-// {A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}
+-static const GUID c_clsidTextService = {
+-    0xa3f4cded,
+-    0xb1e9,
+-    0x41ee,
+-    {0x9c, 0xa6, 0x7b, 0x4d, 0xd, 0xe6, 0xcb, 0xa}};
++const GUID c_clsidTextService = hagemi::identity::kTextService;
+ 
+-// {3D02CAB6-2B8E-4781-BA20-1C9267529467}
+-static const GUID c_guidProfile = {
+-    0x3d02cab6,
+-    0x2b8e,
+-    0x4781,
+-    {0xba, 0x20, 0x1c, 0x92, 0x67, 0x52, 0x94, 0x67}};
++const GUID c_guidProfile = hagemi::identity::kProfile;
+ 
+-// {341F9E3A-B8AD-499D-936C-48701E329FB2}
+-static const GUID c_guidLangBarItemButton = {
+-    0x341f9e3a,
+-    0xb8ad,
+-    0x499d,
+-    {0x93, 0x6c, 0x48, 0x70, 0x1e, 0x32, 0x9f, 0xb2}};
++const GUID c_guidLangBarItemButton = hagemi::identity::kLangBarLegacy;
+ 
+-// {2AC87E79-3260-4B32-9DEA-F8390976C20B}
+-static const GUID c_guidDisplayAttributeInput = {
+-    0x2ac87e79,
+-    0x3260,
+-    0x4b32,
+-    {0x9d, 0xea, 0xf8, 0x39, 0x09, 0x76, 0xc2, 0x0b}};
++const GUID c_guidDisplayAttributeInput = hagemi::identity::kDisplayAttribute;
+ 
+ #ifdef WEASEL_USING_OLDER_TSF_SDK
+ 
+@@ -58,8 +38,4 @@ const GUID GUID_LBI_INPUTMODE = {
+     0x4178,
+     {0xA3, 0xA7, 0x5F, 0x8A, 0x98, 0x75, 0x68, 0xE6}};
+ 
+-const GUID GUID_IME_MODE_PRESERVED_KEY = {
+-    0x0bd899fc,
+-    0xa8f7,
+-    0x4b42,
+-    {0xa9, 0x6d, 0xce, 0xc7, 0xc5, 0x0e, 0x0e, 0xae}};
++const GUID GUID_IME_MODE_PRESERVED_KEY = hagemi::identity::kPreservedMode;
+diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
+index 41d8f0d..430db13 100644
+--- a/WeaselTSF/LanguageBar.cpp
++++ b/WeaselTSF/LanguageBar.cpp
+@@ -34,15 +34,7 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
+   }
+ }
+ 
+-static LPCWSTR GetWeaselRegName() {
+-  LPCWSTR WEASEL_REG_NAME_;
+-  if (is_wow64())
+-    WEASEL_REG_NAME_ = L"Software\\WOW6432Node\\Rime\\Weasel";
+-  else
+-    WEASEL_REG_NAME_ = L"Software\\Rime\\Weasel";
+-
+-  return WEASEL_REG_NAME_;
+-}
++static LPCWSTR GetWeaselRegName() { return HAGEMI_REG_INPUT_W; }
+ 
+ static bool open(const std::wstring& path) {
+   return (uintptr_t)ShellExecuteW(NULL, L"open", path.c_str(), NULL, NULL,
+@@ -105,7 +97,7 @@ STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
+   pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
+                    TF_LBI_STYLE_SHOWNINTRAY;
+   pInfo->ulSort = 1;
+-  lstrcpyW(pInfo->szDescription, L"WeaselTSF Button");
++  lstrcpyW(pInfo->szDescription, L"Hagemi IME Button");
+   return S_OK;
+ }
+ 
+@@ -221,7 +213,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
+ }
+ 
+ STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
+-  *pbstrText = SysAllocString(L"WeaselTSF Button");
++  *pbstrText = SysAllocString(L"Hagemi IME Button");
+   return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
+ }
+ 
+@@ -299,22 +291,16 @@ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
+     case ID_WEASELTRAY_INSTALLDIR:
+       if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetWeaselRegName(),
+                             L"WeaselRoot", dir) == ERROR_SUCCESS) {
+-        if (wID == ID_WEASELTRAY_RERUN_SERVICE) {
+-          std::thread th([dir]() {
+-            ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
+-                          NULL, dir.c_str(), SW_HIDE);
+-          });
+-          th.detach();
+-        } else
++        if (wID == ID_WEASELTRAY_INSTALLDIR && !dir.empty())
+           open(dir);
+       }
+       break;
+     case ID_WEASELTRAY_USERCONFIG:
+-      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
++      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                                    L"RimeUserDir", dir)) ||
+           dir.empty()) {
+         WCHAR _path[MAX_PATH] = {0};
+-        ExpandEnvironmentStringsW(L"%AppData%\\Rime", _path, _countof(_path));
++        ExpandEnvironmentStringsW(HAGEMI_USER_DIR_W, _path, _countof(_path));
+         dir = std::wstring(_path);
+       }
+       if (!dir.empty() && fs::exists(dir))
+diff --git a/WeaselTSF/Register.cpp b/WeaselTSF/Register.cpp
+index 2a9c8f3..05c1857 100644
+--- a/WeaselTSF/Register.cpp
++++ b/WeaselTSF/Register.cpp
+@@ -6,7 +6,7 @@
+ #define CLSID_STRLEN 38  // strlen("{xxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxx}")
+ 
+ static const char c_szInfoKeyPrefix[] = "CLSID\\";
+-static const char c_szTipKeyPrefix[] = "Software\\Microsft\\CTF\\TIP\\";
++static const char c_szTipKeyPrefix[] = "Software\\Microsoft\\CTF\\TIP\\";
+ static const char c_szInProcSvr32[] = "InprocServer32";
+ static const char c_szModelName[] = "ThreadingModel";
+ 
+diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
+index 091b11a..04353a2 100644
+--- a/WeaselTSF/WeaselTSF.cpp
++++ b/WeaselTSF/WeaselTSF.cpp
+@@ -188,7 +188,7 @@ void WeaselTSF::_CancelHagemiPreview() {
+ 
+ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+   std::wstring _ToggleImeOnOpenClose{};
+-  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++  RegGetStringValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
+   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
+   if (m_client.Echo()) {
+@@ -257,38 +257,8 @@ bool WeaselTSF::_EnsureServerConnected() {
+     _Reconnect();
+     retry++;
+     if (retry >= 6) {
+-      HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
+-      const auto count_server_process = []() -> int {
+-        int count = 0;
+-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+-        if (snap == INVALID_HANDLE_VALUE)
+-          return 0;
+-        PROCESSENTRY32 pe;
+-        pe.dwSize = sizeof(pe);
+-        if (Process32First(snap, &pe)) {
+-          do {
+-            if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0)
+-              count++;
+-          } while (Process32Next(snap, &pe));
+-        }
+-        CloseHandle(snap);
+-        return count;
+-      };
+-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS &&
+-          !count_server_process()) {
+-        std::wstring dir = _GetRootDir();
+-        std::thread th([dir, this]() {
+-          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
+-                        NULL, dir.c_str(), SW_HIDE);
+-          // wait 500ms, then reconnect
+-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
+-          _Reconnect();
+-        });
+-        th.detach();
+-      }
+-      if (hMutex) {
+-        CloseHandle(hMutex);
+-      }
++      // Preview does not start an installed service or run an upstream batch file.
++      // A separately launched Hagemi server can be reconnected on its own pipe.
+       retry = 0;
+     }
+     return (m_client.Echo() != 0);
+diff --git a/WeaselTSF/dllmain.cpp b/WeaselTSF/dllmain.cpp
+index 212eea1..c3524e6 100644
+--- a/WeaselTSF/dllmain.cpp
++++ b/WeaselTSF/dllmain.cpp
+@@ -1,5 +1,6 @@
+ // dllmain.cpp : Defines the entry point for the DLL application.
+ #include "stdafx.h"
++#include <HagemiProductIdentity.hpp>
+ #include "Globals.h"
+ #include <stdio.h>
+ #include <Windows.h>
+@@ -39,7 +40,7 @@ LONG WINAPI _UnhandledExceptionFilter(EXCEPTION_POINTERS* pExceptionPointers) {
+   }
+   WCHAR _path[MAX_PATH] = {0};
+   // default location
+-  ExpandEnvironmentStringsW(L"%TEMP%\\rime.weasel", _path, _countof(_path));
++  ExpandEnvironmentStringsW(HAGEMI_LOG_DIR_W, _path, _countof(_path));
+   // 构造 dump 文件名：应用程序名称-DLL名称-时间.进程号.dmp
+   _stprintf_s(szFileName, MAX_PATH, _T("%s\\%s-%s-%s.%lu.dmp"), _path,
+               pszBaseName, pszDllBaseName, szDateTime, dwProcessId);
+diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
+index a83b1ea..979705d 100644
+--- a/WeaselUI/WeaselPanel.cpp
++++ b/WeaselUI/WeaselPanel.cpp
+@@ -1,4 +1,5 @@
+ #include "WeaselPanel.h"
++#include <HagemiProductIdentity.hpp>
+ #include "../hagemi/src/ai_shelf_ui/ai_shelf_renderer.hpp"
+ #include <cstring>
+ #include <cwchar>
+@@ -616,7 +617,7 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
+   wc.lpfnWndProc = WeaselPanel::WindowProc;
+   wc.hInstance = hInstance;
+   wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+-  wc.lpszClassName = L"WeaselPanel";
++  wc.lpszClassName = HAGEMI_PANEL_W;
+   ATOM atom = RegisterClass(&wc);
+   if (!atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+     return FALSE;
+@@ -626,7 +627,7 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
+                          (m_preview_mode ? 0 : WS_EX_TOPMOST) |
+                          WS_EX_NOREDIRECTIONBITMAP;
+   m_hWnd = CreateWindowEx(
+-      ex_style, L"WeaselPanel", L"WeaselPanel", WS_POPUP | WS_CLIPSIBLINGS,
++      ex_style, HAGEMI_PANEL_W, HAGEMI_PANEL_W, WS_POPUP | WS_CLIPSIBLINGS,
+       CW_USEDEFAULT, CW_USEDEFAULT, 10, 10, parent, nullptr, hInstance, this);
+   if (m_hWnd) {
+     if (!m_pD2D) {
+diff --git a/include/WeaselConstants.h b/include/WeaselConstants.h
+index 658ce9b..d9a8799 100644
+--- a/include/WeaselConstants.h
++++ b/include/WeaselConstants.h
+@@ -1,8 +1,10 @@
+ ﻿#pragma once
+ 
+-#define WEASEL_CODE_NAME "Weasel"
+-#define WEASEL_REG_KEY L"Software\\Rime\\Weasel"
+-#define RIME_REG_KEY L"Software\\Rime"
++#include "HagemiProductIdentity.hpp"
++
++#define WEASEL_CODE_NAME HAGEMI_PRODUCT_NAME_A
++#define WEASEL_REG_KEY HAGEMI_REG_INPUT_W
++#define RIME_REG_KEY HAGEMI_REG_ROOT_W
+ 
+ #define STRINGIZE(x) #x
+ #define VERSION_STR(x) STRINGIZE(x)
+diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
+index 27bfd63..54d29b5 100644
+--- a/include/WeaselIPC.h
++++ b/include/WeaselIPC.h
+@@ -6,8 +6,8 @@
+ #include <memory>
+ #include <KeyEvent.h>
+ 
+-#define WEASEL_IPC_WINDOW L"WeaselIPCWindow_1.0"
+-#define WEASEL_IPC_PIPE_NAME L"WeaselNamedPipe"
++#define WEASEL_IPC_WINDOW HAGEMI_IPC_WINDOW_W
++#define WEASEL_IPC_PIPE_NAME HAGEMI_PIPE_W
+ 
+ #define WEASEL_IPC_METADATA_SIZE 1024
+ #define WEASEL_IPC_BUFFER_SIZE (4 * 1024)
+@@ -178,9 +178,15 @@ class Server {
+ inline std::wstring GetPipeName() {
+   std::wstring pipe_name;
+   pipe_name += L"\\\\.\\pipe\\";
+-  pipe_name += getUsername();
++  const auto user = getUsername();
++  DWORD session = 0;
++  if (user.empty() || !ProcessIdToSessionId(GetCurrentProcessId(), &session))
++    return {};
++  pipe_name += user;
+   pipe_name += L"\\";
+   pipe_name += WEASEL_IPC_PIPE_NAME;
++  pipe_name += L"-s";
++  pipe_name += std::to_wstring(session);
+   return pipe_name;
+ }
+ }  // namespace weasel
+diff --git a/include/WeaselUtility.h b/include/WeaselUtility.h
+index 6eb1969..64e3394 100755
+--- a/include/WeaselUtility.h
++++ b/include/WeaselUtility.h
+@@ -1,5 +1,6 @@
+ ﻿#pragma once
+ #include <atomic>
++#include "HagemiProductIdentity.hpp"
+ #include <filesystem>
+ #include <string>
+ #include <sstream>
+@@ -38,7 +39,7 @@ std::filesystem::path WeaselUserDataPath();
+ inline fs::path WeaselLogPath() {
+   WCHAR _path[MAX_PATH] = {0};
+   // default location
+-  ExpandEnvironmentStringsW(L"%TEMP%\\rime.weasel", _path, _countof(_path));
++  ExpandEnvironmentStringsW(HAGEMI_LOG_DIR_W, _path, _countof(_path));
+   fs::path path = fs::path(_path);
+   if (!fs::exists(path)) {
+     fs::create_directories(path);
+@@ -187,28 +188,17 @@ inline std::basic_string<CharT> unescape_string(
+ // resource
+ std::string GetCustomResource(const char* name, const char* type);
+ 
+-inline std::wstring get_weasel_ime_name() {
+-  LANGID langId = GetUserDefaultUILanguage();
+-
+-  if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL) ||
+-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED) ||
+-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
+-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE) ||
+-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
+-    return L"小狼毫";
+-  } else {
+-    return L"Weasel";
+-  }
+-}
++inline std::wstring get_weasel_ime_name() { return HAGEMI_PRODUCT_NAME_W; }
+ 
+ inline LONG RegGetStringValue(HKEY key,
+                               LPCWSTR lpSubKey,
+                               LPCWSTR lpValue,
+                               std::wstring& value) {
+   TCHAR szValue[MAX_PATH];
+-  DWORD dwBufLen = MAX_PATH;
++  DWORD dwBufLen = sizeof(szValue);
+ 
+-  LONG lRes = RegGetValue(key, lpSubKey, lpValue, RRF_RT_REG_SZ, NULL, szValue,
++  const DWORD flags = RRF_RT_REG_SZ | (key == HKEY_LOCAL_MACHINE ? RRF_SUBKEY_WOW6464KEY : 0);
++  LONG lRes = RegGetValue(key, lpSubKey, lpValue, flags, NULL, szValue,
+                           &dwBufLen);
+   if (lRes == ERROR_SUCCESS) {
+     value = std::wstring(szValue);
+@@ -218,7 +208,7 @@ inline LONG RegGetStringValue(HKEY key,
+ 
+ inline LANGID get_language_id() {
+   std::wstring lang{};
+-  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
++  if (RegGetStringValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+                         L"Language", lang) == ERROR_SUCCESS) {
+     if (lang == L"chs")
+       return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
+@@ -262,7 +252,7 @@ inline void SetWeaselLogLevel(int level) {
+ }
+ 
+ inline void LoadWeaselLogLevelFromRegistry() {
+-  constexpr const LPCWSTR key = L"Software\\Rime\\Weasel";
++  constexpr const LPCWSTR key = HAGEMI_REG_INPUT_W;
+   constexpr const LPCWSTR value = L"LogLevel";
+   DWORD type = 0;
+   DWORD data = 0;
+diff --git a/output/install.bat b/output/install.bat
+index 0c50c52..792a8ca 100644
+--- a/output/install.bat
++++ b/output/install.bat
+@@ -1,4 +1,6 @@
+ @echo off
++echo Hagemi preview: legacy installation is disabled.
++exit /b 1
+ 
+ rem argument 1: [ /s | /t ] register ime as zh_CN | zh_TW keyboard layout
+ set install_option=/s
+diff --git a/output/install.nsi b/output/install.nsi
+index b00ca91..246d7f8 100644
+--- a/output/install.nsi
++++ b/output/install.nsi
+@@ -1,4 +1,5 @@
+ ﻿; weasel installation script
++!error "Hagemi preview: legacy installer disabled; see project installer design."
+ !include FileFunc.nsh
+ !include LogicLib.nsh
+ !include MUI2.nsh
+diff --git a/output/uninstall.bat b/output/uninstall.bat
+index fa490b9..fb0d8fc 100644
+--- a/output/uninstall.bat
++++ b/output/uninstall.bat
+@@ -1,4 +1,6 @@
+ @echo off
++echo Hagemi preview: legacy installation is disabled.
++exit /b 1
+ 
+ set CD_BACK=%CD%
+ cd "%~dp0"
