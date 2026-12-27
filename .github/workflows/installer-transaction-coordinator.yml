@@ -1,0 +1,51 @@
+name: Installer transaction coordinator CI
+on:
+  push:
+    branches: ["ai/**", main]
+    paths:
+      - "src/installer_transaction/**"
+      - "src/installer_journal/**"
+      - "tests/test_installer_coordinator.cpp"
+      - ".github/workflows/installer-transaction-coordinator.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/installer_transaction/**"
+      - "src/installer_journal/**"
+      - "tests/test_installer_coordinator.cpp"
+      - ".github/workflows/installer-transaction-coordinator.yml"
+permissions:
+  contents: read
+jobs:
+  model:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Debug and Release model test (no system mutation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for config in Debug Release; do
+            cmake -S src/installer_transaction -B "build-coordinator-$config" -DCMAKE_BUILD_TYPE="$config"
+            cmake --build "build-coordinator-$config" --config "$config"
+            ctest --test-dir "build-coordinator-$config" -C "$config" --output-on-failure --no-tests=error
+          done
