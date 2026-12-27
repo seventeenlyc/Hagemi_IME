@@ -272,6 +272,9 @@ void test_root_trailing_separator_and_dot() {
     }
     AppSettingsStore traversal(tmp.path / ".." / tmp.path.filename(),target);
     REQUIRE(traversal.load().status == SettingsStatus::PathRejected);
+    AppSettingsStore target_traversal(tmp.path,tmp.path / "child" / ".." / "settings.cfg");
+    REQUIRE(target_traversal.load().status == SettingsStatus::PathRejected);
+    REQUIRE(target_traversal.save(AppSettings::safe_defaults()).status == SettingsStatus::PathRejected);
 #ifndef _WIN32
     const auto sub = tmp.path / "real";
     std::filesystem::create_directory(sub);

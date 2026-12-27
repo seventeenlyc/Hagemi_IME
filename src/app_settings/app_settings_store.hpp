@@ -205,6 +205,10 @@ private:
     bool locate(std::filesystem::path& root,std::string& name) const {
         if (root_.empty()||target_.empty()) return false;
         std::error_code ec;
+        // On Windows absolute() can collapse parent traversal, so reject the
+        // original lexical components before any platform normalization.
+        for (const auto& part:root_) if (part=="..") return false;
+        for (const auto& part:target_) if (part=="..") return false;
         const auto original_root=std::filesystem::absolute(root_);
         for (const auto& part:original_root) if (part=="..") return false;
         root=original_root.lexically_normal();
