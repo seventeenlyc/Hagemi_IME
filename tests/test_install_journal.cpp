@@ -34,6 +34,16 @@ Record advance(Record r) {
   check(recover(r,before)==(r.direction==Direction::forward?Recovery::execute_forward:Recovery::execute_reverse));
   check(pending_step(r).has_value());check(!complete(r,before));
   check(!start_rollback(r,before));
+  if(r.direction==Direction::forward){
+    const auto rb0=reconcile_and_start_rollback(r,before);
+    const auto rb1=reconcile_and_start_rollback(r,after);
+    check(rb0&&rb1&&rb0->direction==Direction::rollback&&rb1->direction==Direction::rollback);
+    check(rb0->phase==Phase::ready&&rb0->completed==r.completed&&legal_successor(r,*rb0));
+    check(rb1->phase==Phase::ready&&rb1->completed==r.completed+1&&legal_successor(r,*rb1));
+    check(!reconcile_and_start_rollback(r,{Image::foreign,Image::foreign,Image::foreign,Image::foreign}));
+    auto invalid=*rb0;invalid.completed=r.completed+2;check(!legal_successor(r,invalid));
+    check(restarted(*rb1).direction==Direction::rollback);
+  }
   check(recover(r,after)==Recovery::record_completion);
   check(!clear_unapplied(r,after));
   auto done=complete(r,after);check(bool(done)&&legal_successor(r,*done));return restarted(*done);
