@@ -25,6 +25,7 @@ $SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 $StageDir = [IO.Path]::GetFullPath($StageDir)
 $Lock = Get-Content (Join-Path $PSScriptRoot 'nsis_toolchain.lock.json') -Raw | ConvertFrom-Json
 if ($Lock.pinned_version -ne '3.10' -or $Lock.official_source_url -ne 'https://prdownloads.sourceforge.net/nsis/nsis-3.10-setup.exe?download' -or
+    $Lock.official_mirror_url -ne 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.10/nsis-3.10-setup.exe' -or
     $Lock.installer_sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid NSIS lock' }
 & python (Join-Path $Repo 'scripts/installer_package_slice.py') $SpecPath --source-root $SourceRoot --stage-dir $StageDir
 if ($LASTEXITCODE -ne 0) { throw "Staging failed: $LASTEXITCODE" }
@@ -35,10 +36,20 @@ if ($Scratch -match '\s' -or $Scratch -match '[^\x21-\x7e]') { throw 'Unexpected
 New-Item -ItemType Directory -Path $Scratch | Out-Null
 $Installer = Join-Path $Scratch 'nsis-3.10-setup.exe'
 $ToolDir = Join-Path $Scratch 'tool'
-Invoke-WebRequest -Uri $Lock.official_source_url -OutFile $Installer -TimeoutSec 120
-if ((Get-FileHash $Installer -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Lock.installer_sha256) {
-    throw 'Pinned NSIS installer checksum mismatch'
+# The SourceForge web landing endpoint sometimes returns HTML instead of the
+# binary. Try only the two pinned official URLs; never change/skip the hash.
+$Verified = $false
+foreach ($Url in @($Lock.official_mirror_url, $Lock.official_source_url)) {
+    try {
+        Invoke-WebRequest -Uri $Url -OutFile $Installer -TimeoutSec 120
+        $Actual = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host ("NSIS download candidate: bytes={0}, sha256={1}" -f (Get-Item $Installer).Length, $Actual)
+        if ($Actual -ceq $Lock.installer_sha256) { $Verified = $true; break }
+    } catch {
+        Write-Warning 'Official NSIS download attempt failed'
+    }
 }
+if (!$Verified) { throw 'No official NSIS download matched the pinned installer checksum' }
 $Process = Start-Process -FilePath $Installer -ArgumentList @('/S', "/D=$ToolDir") -PassThru
 if (!$Process.WaitForExit(120000)) { $Process.Kill(); throw 'NSIS tool setup timed out' }
 if ($Process.ExitCode -ne 0) { throw "NSIS tool setup failed: $($Process.ExitCode)" }
