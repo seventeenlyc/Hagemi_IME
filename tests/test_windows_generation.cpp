@@ -104,15 +104,28 @@ int main(){
     {
       const auto junction=fs::path(env(L"HAGEMI_GENERATION_JUNCTION"));
       const auto target=fs::path(env(L"HAGEMI_GENERATION_JUNCTION_TARGET"));
+      const auto sentinel=target.parent_path()/L"sentinel.txt";
+      check(target.filename()==L"outside"&&junction.filename()==L"junction"&&
+            target.parent_path()==junction.parent_path()&&target.parent_path().parent_path()==fs::path(env(L"RUNNER_TEMP"))&&
+            target.parent_path().filename().wstring().find(L"hagemi-gen-input-")==0,"unexpected isolated fixture paths");
       const auto attr=GetFileAttributesW(junction.c_str());
-      check(attr!=INVALID_FILE_ATTRIBUTES&&(attr&FILE_ATTRIBUTE_REPARSE_POINT),"fixture junction");
-      check(read_fixture(target/L"sentinel.txt")=="junction-safe","before junction sentinel");
+      const auto target_attr=GetFileAttributesW(target.c_str());
+      check(attr!=INVALID_FILE_ATTRIBUTES&&(attr&FILE_ATTRIBUTE_REPARSE_POINT)&&
+            target_attr!=INVALID_FILE_ATTRIBUTES&&(target_attr&FILE_ATTRIBUTE_DIRECTORY)&&
+            !(target_attr&FILE_ATTRIBUTE_REPARSE_POINT),"fixture junction");
+      // Match the real bin's contents and ACL, so an inventory mismatch is
+      // not an alternative explanation for rejecting the substituted junction.
+      check(fs::is_empty(target),"unexpected junction target contents");
+      check(SetFileSecurityW(target.c_str(),OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,d.sd)!=FALSE,"protect junction target");
+      write(target/L"sample.bin","hello");
+      check(read_fixture(sentinel)=="junction-safe"&&read_fixture(target/L"sample.bin")=="hello","before junction sentinel and file");
       check(MoveFileExW((root/L"bin").c_str(),(owned/L"real-bin").c_str(),0)!=FALSE,"park fixture bin");
       check(MoveFileExW(junction.c_str(),(root/L"bin").c_str(),0)!=FALSE,"install fixture junction");
       rejects();
       check(MoveFileExW((root/L"bin").c_str(),junction.c_str(),0)!=FALSE,"return fixture junction");
       check(MoveFileExW((owned/L"real-bin").c_str(),(root/L"bin").c_str(),0)!=FALSE,"restore fixture bin");
-      check(read_fixture(target/L"sentinel.txt")=="junction-safe","after junction sentinel");
+      check(read_fixture(sentinel)=="junction-safe"&&read_fixture(target/L"sample.bin")=="hello","after junction sentinel and file");
+      check(fs::remove(target/L"sample.bin"),"remove fixture target file for repeat");
     }
     write(payload,"HELLO",TRUNCATE_EXISTING);rejects();
     write(payload,"hello",TRUNCATE_EXISTING);check(fs::remove(payload),"missing remove");rejects();write(payload,"hello");

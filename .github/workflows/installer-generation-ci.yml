@@ -75,7 +75,7 @@ jobs:
           $target = Join-Path $fixture "outside"
           $junction = Join-Path $fixture "junction"
           New-Item -ItemType Directory -Path $target | Out-Null
-          [IO.File]::WriteAllText((Join-Path $target "sentinel.txt"),"junction-safe")
+          [IO.File]::WriteAllText((Join-Path $fixture "sentinel.txt"),"junction-safe")
           New-Item -ItemType Junction -Path $junction -Target $target | Out-Null
           $env:HAGEMI_GENERATION_JUNCTION = $junction
           $env:HAGEMI_GENERATION_JUNCTION_TARGET = $target
