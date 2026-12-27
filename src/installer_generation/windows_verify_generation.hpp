@@ -31,6 +31,27 @@ inline bool unnamed_stream_only(const fs::path& path,bool directory){
   }while(FindNextStreamW(h.handle,&data));
   return GetLastError()==ERROR_HANDLE_EOF&&seen;
 }
+inline bool hash_manifest_bytes(std::string_view bytes,Digest& output){
+  hagemi::installer_payload::detail::Alg alg;
+  if(bytes.empty()||bytes.size()>kMaxManifestBytes||
+     BCryptOpenAlgorithmProvider(&alg.value,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0)return false;
+  DWORD got=0,digest_size=0,object_size=0;
+  if(BCryptGetProperty(alg.value,BCRYPT_HASH_LENGTH,reinterpret_cast<PUCHAR>(&digest_size),sizeof(digest_size),&got,0)<0||
+     got!=sizeof(digest_size)||digest_size!=output.size()||
+     BCryptGetProperty(alg.value,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&object_size),sizeof(object_size),&got,0)<0||
+     got!=sizeof(object_size)||!object_size||object_size>1024*1024)return false;
+  std::vector<unsigned char> object(object_size);
+  hagemi::installer_payload::detail::Hash hash;
+  if(BCryptCreateHash(alg.value,&hash.value,object.data(),object_size,nullptr,0,0)<0)return false;
+  auto* input=reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data()));
+  return BCryptHashData(hash.value,input,static_cast<ULONG>(bytes.size()),0)>=0&&
+         BCryptFinishHash(hash.value,output.data(),static_cast<ULONG>(output.size()),0)>=0;
+}
+inline std::optional<Manifest> authenticated_manifest(std::string_view bytes,const Digest& expected){
+  Digest actual{};
+  if(!hash_manifest_bytes(bytes,actual)||actual!=expected)return std::nullopt;
+  return parse_manifest(bytes);
+}
 inline bool enumerate(const fs::path& root,const Manifest& manifest){
   // All expected files and their ancestors are held and ACL-checked
   // before enumeration. The caller must hold the product operation lease.
@@ -80,7 +101,7 @@ class VerifiedGeneration {
                                                 std::string_view expected_digest) noexcept {
     try{
       using namespace win_detail;
-      Digest expected{},actual{};
+      Digest expected{};
       if(!hagemi::installer_payload::detail::parse(expected_digest,expected))return std::nullopt;
       auto guard=ProtectedRoot::open(root);
       if(!guard)return std::nullopt;
@@ -88,10 +109,21 @@ class VerifiedGeneration {
       LARGE_INTEGER size{};
       if(!mf||!GetFileSizeEx(*mf,&size)||size.QuadPart<=0||static_cast<std::uint64_t>(size.QuadPart)>kMaxManifestBytes)return std::nullopt;
       const auto len=static_cast<std::uint64_t>(size.QuadPart);
-      if(!hagemi::installer_payload::detail::digest_handle(*mf,len,actual)||actual!=expected)return std::nullopt;
-      std::string bytes(static_cast<size_t>(len),'\0');DWORD got=0;
-      if(!ReadFile(*mf,bytes.data(),static_cast<DWORD>(len),&got,nullptr)||got!=len)return std::nullopt;
-      auto manifest=parse_manifest(bytes);if(!manifest)return std::nullopt;
+      LARGE_INTEGER zero{};
+      if(!SetFilePointerEx(*mf,zero,nullptr,FILE_BEGIN))return std::nullopt;
+      std::string bytes(static_cast<size_t>(len),'\0');
+      size_t offset=0;
+      while(offset<bytes.size()){
+        DWORD got=0;const auto want=static_cast<DWORD>(bytes.size()-offset);
+        if(!ReadFile(*mf,bytes.data()+offset,want,&got,nullptr)||!got||got>want)return std::nullopt;
+        offset+=got;
+      }
+      DWORD tail=0;char extra=0;
+      if(!ReadFile(*mf,&extra,1,&tail,nullptr)||tail||!GetFileSizeEx(*mf,&size)||
+         size.QuadPart<0||static_cast<std::uint64_t>(size.QuadPart)!=len)return std::nullopt;
+      // One immutable local byte buffer is both authenticated and parsed.
+      // No second file read can supply a different parser input.
+      auto manifest=authenticated_manifest(bytes,expected);if(!manifest)return std::nullopt;
       for(const auto& entry:manifest->files)
         if(!hagemi::installer_payload::verify_payload(*guard,native_path(entry.path),entry.bytes,entry.sha256))return std::nullopt;
       if(!enumerate(root,*manifest))return std::nullopt;
