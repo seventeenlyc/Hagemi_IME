@@ -100,7 +100,9 @@ public:
     // reload of still-enabled settings may enable another, newer generation.
     void revoke_all() {
         std::lock_guard<std::mutex> lock(mutex_);
-        authority_.revoke_all();
+        (void)observe_authority_locked();
+        try { authority_.revoke_all(); }
+        catch (...) { available_ = false; current_result_ = BridgeResult::make(BridgeStatus::ContractError); }
         // A real failure remains unavailable. A reversible local revoke is
         // disabled, not an expired or failed publication.
         if (available_)
@@ -188,7 +190,7 @@ public:
 private:
     // Deterministic model tests can probe otherwise unreachable counter/codec
     // states through this friend. There is no production snapshot input API.
-#ifdef HAGEMI_BROKER_SNAPSHOT_ENABLE_TEST_ACCESS
+#if defined(HAGEMI_BROKER_SNAPSHOT_ENABLE_TEST_ACCESS) && HAGEMI_BROKER_SNAPSHOT_ENABLE_TEST_ACCESS
     friend struct BrokerSnapshotBridgeTestAccess;
 #endif
     using Token = std::array<char, BridgeLimits::kServiceTokenHexLen>;
@@ -230,8 +232,8 @@ private:
                 return fail(BridgeStatus::GenerationConflict);
             // An identical replay must never renew a revoked or expired
             // authority, nor mislabel a prior rejected/disabled publication.
-            // Only an otherwise-active publication needs an expiry observation.
-            if (current_result_.ok())
+            // A disabled/revoked publication is still available until TTL or clock failure.
+            if (available_)
                 (void)observe_authority_locked();
             return current_result_;
         }
@@ -302,17 +304,15 @@ private:
         } catch (...) {
             available_ = false;
             current_result_ = BridgeResult::make(BridgeStatus::ContractError);
-            authority_.revoke_all();
+            try { authority_.revoke_all(); } catch (...) {}
             view.broker_instance_id = local_instance_id_;
             return view;
         }
         if (available_ && !view.available) {
             available_ = false;
-            if (current_result_.ok()) {
-                current_result_ = clock_.anomaly()
-                    ? BridgeResult::make(BridgeStatus::ContractError, contract::ContractStatus::ClockAnomaly)
-                    : BridgeResult::make(BridgeStatus::SnapshotExpired, contract::ContractStatus::SnapshotExpired);
-            }
+            current_result_ = clock_.anomaly()
+                ? BridgeResult::make(BridgeStatus::ContractError, contract::ContractStatus::ClockAnomaly)
+                : BridgeResult::make(BridgeStatus::SnapshotExpired, contract::ContractStatus::SnapshotExpired);
         }
         // The bridge exclusively owns the contract and its gates. Its local
         // publication state closes both the view and request APIs on failure

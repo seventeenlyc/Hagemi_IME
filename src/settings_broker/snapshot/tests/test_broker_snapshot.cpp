@@ -605,6 +605,34 @@ void test_replay_preserves_disabled_failure_revoke_and_clock_status() {
             ContractStatus::ClockAnomaly);
 }
 
+void test_disabled_or_revoked_publication_observes_expiry_and_rollback() {
+    for (bool revoked : {false, true}) {
+        for (bool rollback : {false, true}) {
+            for (bool observe_first : {false, true}) {
+                TempDir tmp("disabled_observation");
+                AppSettingsStore store(tmp.path, tmp.path / "settings.cfg");
+                DummyCredQuery creds;
+                FakeClock clock;
+                BrokerSnapshotBridge bridge(store, creds, clock, 2000U);
+                REQUIRE(bridge.begin_service_instance(kTokenA).ok());
+                const auto snap = fixture(5U, revoked ? make_mock_enabled() : AppSettings::safe_defaults());
+                REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, snap).status ==
+                        (revoked ? BridgeStatus::Ok : BridgeStatus::AuthorityDisabled));
+                if (revoked) bridge.revoke_all();
+                REQUIRE(bridge.current_view().authority.available);
+                if (rollback) clock.ms = 900U;
+                else clock.advance(2000U);
+                if (observe_first) bridge.revoke_all(); // cannot overwrite a fault with disabled
+                const auto replay = BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, snap);
+                REQUIRE(replay.status == (rollback ? BridgeStatus::ContractError : BridgeStatus::SnapshotExpired));
+                REQUIRE(replay.contract_status == (rollback ? ContractStatus::ClockAnomaly : ContractStatus::SnapshotExpired));
+                require_unavailable(bridge);
+                REQUIRE(BrokerSnapshotBridgeTestAccess::apply(bridge, kTokenA, 1U, snap).status == replay.status);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -618,6 +646,7 @@ int main() {
     test_token_history_capacity_latches_off();
     test_cloud_permission_and_invalid_settings_fail_closed();
     test_replay_preserves_disabled_failure_revoke_and_clock_status();
+    test_disabled_or_revoked_publication_observes_expiry_and_rollback();
     std::cout << "test_broker_snapshot: ALL CHECKS PASSED (Release-safe REQUIRE)\n";
     return 0;
 }
