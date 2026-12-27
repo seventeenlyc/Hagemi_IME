@@ -1,8 +1,8 @@
 {
   "tool": "NSIS",
-  "pinned_version": "3.10",
-  "official_source_url": "https://prdownloads.sourceforge.net/nsis/nsis-3.10-setup.exe?download",
-  "official_mirror_url": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.10/nsis-3.10-setup.exe",
-  "installer_sha256": "4313d352e0dafd1f22b6517126a655cae3b444fa758d2845eddfbe72f24f7bdd",
-  "hash_source": "https://github.com/microsoft/winget-pkgs/blob/61560386dc7f29c65b574ffc0896e5f5a8ec9b4d/manifests/n/NSIS/NSIS/3.10/NSIS.NSIS.installer.yaml"
+  "pinned_version": "3.13",
+  "official_source_url": "https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13-setup.exe/download",
+  "official_mirror_url": "https://master.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe",
+  "installer_sha256": "db9a1038bbc0e53fef24f423fd609979bd578e942f1be1198db186d1c42652a3",
+  "hash_source": "https://github.com/microsoft/winget-pkgs/blob/ca8886c3aef0edcbb4f29552f23a4a5b9599305f/manifests/n/NSIS/NSIS/3.13/NSIS.NSIS.installer.yaml"
 }

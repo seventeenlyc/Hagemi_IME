@@ -24,8 +24,8 @@ $SpecPath = [IO.Path]::GetFullPath($SpecPath)
 $SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 $StageDir = [IO.Path]::GetFullPath($StageDir)
 $Lock = Get-Content (Join-Path $PSScriptRoot 'nsis_toolchain.lock.json') -Raw | ConvertFrom-Json
-if ($Lock.pinned_version -ne '3.10' -or $Lock.official_source_url -ne 'https://prdownloads.sourceforge.net/nsis/nsis-3.10-setup.exe?download' -or
-    $Lock.official_mirror_url -ne 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.10/nsis-3.10-setup.exe' -or
+if ($Lock.pinned_version -ne '3.13' -or $Lock.official_source_url -ne 'https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13-setup.exe/download' -or
+    $Lock.official_mirror_url -ne 'https://master.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe' -or
     $Lock.installer_sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid NSIS lock' }
 & python (Join-Path $Repo 'scripts/installer_package_slice.py') $SpecPath --source-root $SourceRoot --stage-dir $StageDir
 if ($LASTEXITCODE -ne 0) { throw "Staging failed: $LASTEXITCODE" }
@@ -34,7 +34,7 @@ if (!(Test-Path $NsiScript -PathType Leaf)) { throw 'Missing generated NSIS scri
 $Scratch = Join-Path $env:RUNNER_TEMP ('hagemi-nsis-' + [guid]::NewGuid().ToString('N'))
 if ($Scratch -match '\s' -or $Scratch -match '[^\x21-\x7e]') { throw 'Unexpected tool path' }
 New-Item -ItemType Directory -Path $Scratch | Out-Null
-$Installer = Join-Path $Scratch 'nsis-3.10-setup.exe'
+$Installer = Join-Path $Scratch 'nsis-3.13-setup.exe'
 $ToolDir = Join-Path $Scratch 'tool'
 # The SourceForge web landing endpoint sometimes returns HTML instead of the
 # binary. Try only the two pinned official URLs; never change/skip the hash.
