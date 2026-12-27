@@ -104,14 +104,59 @@ def data_files(root):
             rel = p.relative_to(root).as_posix()
             yield rel, checked_file(root, rel)
 
-def package(repo, native, destination, sha):
+def reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate static data report key")
+        result[key] = value
+    return result
+
+
+def read_static_data_report(path):
+    # This separate report is generated in the same exclusive hosted build.
+    # Bind the actual archive bytes to its exact path/size/digest entries.
+    with pathlib.Path(path).open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if not raw or len(raw) > 1024 * 1024:
+        raise ValueError("Static data report size invalid")
+    report = json.loads(raw, object_pairs_hook=reject_duplicate_keys)
+    if (not isinstance(report, dict) or
+        set(report) != {"static_data_only", "license_payload_verified", "assets"} or
+        report["static_data_only"] is not True or report["license_payload_verified"] is not False or
+        not isinstance(report["assets"], list) or len(report["assets"]) != 68):
+        raise ValueError("Static data report contract invalid")
+    entries = {}
+    for item in report["assets"]:
+        if not isinstance(item, dict) or set(item) != {"source", "target", "size", "sha256"}:
+            raise ValueError("Static data report member invalid")
+        name, target, size, digest = (item[k] for k in ("source", "target", "size", "sha256"))
+        if (not isinstance(name, str) or not re.fullmatch(
+                r"data/(?:[A-Za-z0-9_.-]+\.(?:yaml|txt|gram)|opencc/[A-Za-z0-9_.-]+\.(?:json|ocd2))", name)
+                or target != "x64/" + name or type(size) is not int or size <= 0 or
+                not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest) or
+                name in entries):
+            raise ValueError("Static data report member invalid")
+        entries[name] = (size, digest)
+    if len({name.casefold() for name in entries}) != len(entries):
+        raise ValueError("Static data report path collision")
+    return entries, hashlib.sha256(raw).hexdigest()
+
+
+def package(repo, native, destination, sha, static_data_report=None):
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
         raise ValueError("Expected exact hexadecimal commit SHA (40 or 64 characters)")
     repo, native, destination = (pathlib.Path(x).resolve(strict=True) for x in (repo, native, destination))
     files = []
     for rel in ROOT_FILES + WIN32_FILES:
         files.append((rel, checked_file(native, rel)))
-    files.extend(data_files(native))
+    data_members = list(data_files(native))
+    report_entries = report_digest = None
+    if static_data_report is not None:
+        report_entries, report_digest = read_static_data_report(static_data_report)
+        if {rel for rel, _ in data_members} != set(report_entries):
+            raise ValueError("Static data report does not match actual input paths")
+    files.extend(data_members)
     for rel in REPO_FILES:
         files.append(("Source/" + rel, checked_file(repo, rel)))
     names = [rel.casefold() for rel, _ in files]
@@ -139,13 +184,19 @@ def package(repo, native, destination, sha):
                     if arch not in PE_MACHINES[rel]:
                         raise ValueError(f"Unexpected PE machine for {rel}: {arch:04x}")
                     machines[rel] = f"0x{arch:04X}"
-                manifest[rel] = hashlib.sha256(data).hexdigest()
+                digest = hashlib.sha256(data).hexdigest()
+                if report_entries is not None and rel.startswith("data/"):
+                    if report_entries[rel] != (len(data), digest):
+                        raise ValueError("Static data report byte mismatch: " + rel)
+                manifest[rel] = digest
                 deterministic_entry(archive, rel, data)
             info = {
                 "commit": sha, "build": "Windows developer preview",
                 "installation_performed": False, "cloud_provider_enabled": False,
                 "pe_machine": machines, "file_sha256": manifest,
             }
+            if report_digest is not None:
+                info["static_data_report_sha256"] = report_digest
             deterministic_entry(archive, "PREVIEW_README.txt", PREVIEW_NOTE.encode("utf-8"))
             deterministic_entry(archive, "BUILD_INFO.json",
                 (json.dumps(info, indent=2, sort_keys=True) + "\n").encode("utf-8"))
@@ -176,5 +227,7 @@ if __name__ == "__main__":
     parser.add_argument("--native-output", type=pathlib.Path, required=True)
     parser.add_argument("--destination", type=pathlib.Path, required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--static-data-report", type=pathlib.Path, required=True,
+                        help="Exact report from the pinned static data verifier")
     args = parser.parse_args()
-    package(args.repo, args.native_output, args.destination, args.commit)
+    package(args.repo, args.native_output, args.destination, args.commit, args.static_data_report)

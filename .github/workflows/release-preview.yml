@@ -92,11 +92,30 @@ jobs:
         env:
           HAGEMI_NATIVE_PROVIDER_FIXTURE: "0"
         run: ./scripts/build_weasel_native.ps1
+      - name: Verify actual pinned static data inventory (read-only)
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'hagemi-static-data-report.json'
+          python scripts/verify_installer_data.py --native-output vendor/weasel/output > $report
+          if ($LASTEXITCODE -ne 0) { throw 'Actual static data verification failed' }
+          $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          if (($result.static_data_only -isnot [bool]) -or (-not $result.static_data_only) -or
+              ($result.license_payload_verified -isnot [bool]) -or $result.license_payload_verified -or
+              ($result.assets -isnot [array]) -or $result.assets.Count -ne 68) {
+            throw 'Incorrect static data report contract'
+          }
+          Write-Output ("Verified actual static data: {0}/68 entries; license payload not verified" -f $result.assets.Count)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hagemi-static-data-production-${{ github.sha }}
+          path: ${{ runner.temp }}/hagemi-static-data-report.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Validate PE targets and assemble preview bundle
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path preview-artifacts | Out-Null
-          python scripts/package_release_preview.py --repo . --native-output vendor/weasel/output --destination preview-artifacts --commit $env:GITHUB_SHA
+          python scripts/package_release_preview.py --repo . --native-output vendor/weasel/output --destination preview-artifacts --commit $env:GITHUB_SHA --static-data-report (Join-Path $env:RUNNER_TEMP 'hagemi-static-data-report.json')
           if ($LASTEXITCODE -ne 0) { throw 'Preview packaging failed' }
       - name: Archive exact project source and generate checksums
         shell: bash
