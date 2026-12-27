@@ -1,0 +1,86 @@
+#include "install_journal.hpp"
+#include <iostream>
+#include <stdexcept>
+using namespace hagemi::install_journal;
+namespace {
+void check(bool v) { if(!v) throw std::runtime_error("installer journal check failed"); }
+Record initial(Operation op) {
+  return {op,Direction::forward,Phase::ready,0,std::string(32,'1'),
+          op==Operation::fresh?"-":std::string(64,'a'),
+          op==Operation::remove?"-":std::string(64,'b')};
+}
+Record restarted(const Record& r) {
+  const auto text=encode(r);check(bool(text));
+  const auto parsed=decode(*text);check(bool(parsed)&&encode(*parsed)==text);
+  return *parsed;
+}
+Snapshot snapshot(const Record& r) { return *expected(r.operation,r.completed); }
+void verify_manual_variants(const Record& r,Snapshot before,Snapshot after,bool has_after) {
+  for (auto a:{Image::absent,Image::previous,Image::incoming,Image::foreign})
+    for (auto b:{Image::absent,Image::previous,Image::incoming,Image::foreign})
+      for (auto c:{Image::absent,Image::previous,Image::incoming,Image::foreign})
+        for (auto d:{Image::absent,Image::previous,Image::incoming,Image::foreign}) {
+          Snapshot x{a,b,c,d};
+          if (x!=before&&(!has_after||x!=after)) check(recover(r,x)==Recovery::manual);
+        }
+}
+Record advance(Record r) {
+  const auto before=snapshot(r);
+  check(recover(r,before)==Recovery::persist_intent);
+  auto pending=intent(r,before);check(bool(pending)&&legal_successor(r,*pending));r=restarted(*pending);
+  const auto next=r.direction==Direction::forward?r.completed+1:r.completed-1;
+  const auto after=*expected(r.operation,next);
+  verify_manual_variants(r,before,after,true);
+  check(recover(r,before)==(r.direction==Direction::forward?Recovery::execute_forward:Recovery::execute_reverse));
+  check(pending_step(r).has_value());check(!complete(r,before));
+  check(!start_rollback(r,before));
+  check(recover(r,after)==Recovery::record_completion);
+  check(!clear_unapplied(r,after));
+  auto done=complete(r,after);check(bool(done)&&legal_successor(r,*done));return restarted(*done);
+}
+void each_operation(Operation op) {
+  auto r=initial(op);const auto n=step_count(op);
+  verify_manual_variants(r,snapshot(r),snapshot(r),false);
+  for(unsigned count=0;count<n;++count) {
+    auto pending=intent(r,snapshot(r));check(bool(pending));
+    auto cancelled=clear_unapplied(*pending,snapshot(r));check(bool(cancelled)&&cancelled->completed==r.completed);
+    r=advance(r);
+  }
+  check(recover(r,snapshot(r))==Recovery::commit_ready);
+  auto committed=finish(r,snapshot(r));check(bool(committed));
+  auto cleaned=snapshot(*committed);cleaned.parked=cleaned.staged=Image::absent;
+  check(recover(*committed,cleaned)==Recovery::done);
+  check(recover(*committed,snapshot(*committed))==(cleaned==snapshot(*committed)?Recovery::done:Recovery::cleanup_ready));
+  verify_manual_variants(*committed,snapshot(*committed),cleaned,true);
+  check(!start_rollback(*committed,snapshot(*committed)));
+  for(unsigned stop=0;stop<=n;++stop) {
+    auto x=initial(op);for(unsigned i=0;i<stop;++i)x=advance(x);
+    auto rollback=start_rollback(x,snapshot(x));check(bool(rollback));x=restarted(*rollback);
+    while(x.completed)x=advance(x);
+    check(recover(x,snapshot(x))==Recovery::rollback_complete);
+    auto reverted=finish(x,snapshot(x));check(bool(reverted));
+    auto clean=snapshot(*reverted);clean.parked=clean.staged=Image::absent;
+    check(recover(*reverted,clean)==Recovery::done);
+    verify_manual_variants(*reverted,snapshot(*reverted),clean,true);
+  }
+}
+}
+int main() {
+  try {
+    for(auto op:{Operation::fresh,Operation::upgrade,Operation::remove}) each_operation(op);
+    auto r=initial(Operation::upgrade);
+    check(legal_successor(std::nullopt,r));
+    auto skipped=r;skipped.completed=1;check(!legal_successor(r,skipped));
+    auto foreign=r;foreign.nonce=std::string(32,'c');check(!legal_successor(r,foreign));
+    auto original=*encode(r),bad=original;
+    bad.pop_back();check(!decode(bad));check(!decode(original+"x"));check(!decode(std::string(300,'x')));
+    r.nonce=std::string(32,'0');check(!encode(r));check(recover(r,{Image::absent,Image::absent,Image::absent,Image::absent})==Recovery::manual);
+    r=initial(Operation::upgrade);r.incoming_digest=r.previous_digest;check(!encode(r));
+    r=initial(Operation::remove);r.completed=3;check(!encode(r));
+    r=initial(Operation::fresh);r.phase=Phase::committed;check(!encode(r));
+    r=initial(Operation::fresh);r.direction=Direction::rollback;r.phase=Phase::intent;check(!encode(r));
+    r=initial(Operation::fresh);r.operation=static_cast<Operation>(99);check(!encode(r));
+    std::cout<<"Installer journal model, crash/rollback boundaries and codec PASS\n";
+    return 0;
+  } catch(const std::exception&e) {std::cerr<<e.what()<<'\n';return 1;}
+}
