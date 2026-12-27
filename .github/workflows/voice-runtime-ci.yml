@@ -1,0 +1,48 @@
+name: Voice runtime offline CI
+on:
+  push:
+    branches: ["ai/**"]
+    paths:
+      - "src/voice_runtime/**"
+      - "src/voice_session/**"
+      - ".github/workflows/voice-runtime-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/voice_runtime/**"
+      - "src/voice_session/**"
+      - ".github/workflows/voice-runtime-ci.yml"
+permissions:
+  contents: read
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+        configuration: [Debug, Release]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Configure independent offline module
+        run: cmake -S src/voice_runtime -B module-build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
+      - name: Compile
+        run: cmake --build module-build --config ${{ matrix.configuration }} --parallel 2
+      - name: Test
+        run: ctest --test-dir module-build -C ${{ matrix.configuration }} --output-on-failure
+
