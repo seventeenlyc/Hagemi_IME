@@ -21,6 +21,10 @@ int wmain(int argc,wchar_t** argv) {
     struct Cleanup {std::filesystem::path p;~Cleanup(){std::error_code e;std::filesystem::remove_all(p,e);}} cleanup{root};
     auto client=std::make_shared<WindowsSettingsControlClient>(std::filesystem::absolute(argv[1]),root);
     REQUIRE(!client->instance().empty());
+    const auto initial_instance=client->instance();
+    REQUIRE(client->credential_status(static_cast<ProviderChoice>(-1))==CredentialStatus::Unavailable);
+    REQUIRE(client->instance()==initial_instance);
+    REQUIRE(client->credential_status(ProviderChoice::MockLocal)==CredentialStatus::NotRequired);
     FormalSettingsModel model(root,client);
     model.reset_worker_connection(client->instance());
     REQUIRE(!model.load_from_disk().ok());

@@ -19,6 +19,11 @@ enum class ProviderChoice {
     GeminiApi = 2,
 };
 
+inline bool is_valid_provider(ProviderChoice p) noexcept {
+    return p == ProviderChoice::MockLocal || p == ProviderChoice::OpenAiCompat ||
+           p == ProviderChoice::GeminiApi;
+}
+
 inline const char* provider_to_string(ProviderChoice p) noexcept {
     switch (p) {
         case ProviderChoice::MockLocal: return "mock_local";
@@ -220,9 +225,7 @@ inline SettingsStatus validate_settings(const AppSettings& s) noexcept {
     if (s.schema_version != kSchemaVersion) {
         return SettingsStatus::UnsupportedVersion;
     }
-    if (s.provider != ProviderChoice::MockLocal &&
-        s.provider != ProviderChoice::OpenAiCompat &&
-        s.provider != ProviderChoice::GeminiApi) {
+    if (!is_valid_provider(s.provider)) {
         return SettingsStatus::InvalidValue;
     }
     if (!is_valid_model_id_for_provider(s.provider, s.model_id)) {

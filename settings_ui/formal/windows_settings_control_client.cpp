@@ -158,6 +158,8 @@ ReloadResponse WindowsSettingsControlClient::reload() {
     impl_->stop();return {};
 }
 CredentialStatus WindowsSettingsControlClient::credential_status(hagemi::app_settings::ProviderChoice provider)const {
+    // Invalid draft enum is a local validation issue, not an IPC fault.
+    if (!hagemi::app_settings::is_valid_provider(provider)) return CredentialStatus::Unavailable;
     std::lock_guard<std::mutex> lock(impl_->mutex);
     try{
         if(impl_->identity.empty())return CredentialStatus::Unavailable;

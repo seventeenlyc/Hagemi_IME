@@ -49,6 +49,7 @@ public:
     bool throw_on_reload = false;
     bool throw_on_cred = false;
     int reload_calls = 0;
+    mutable int credential_calls = 0;
 
     ReloadResponse reload() override {
         ++reload_calls;
@@ -59,6 +60,7 @@ public:
     }
 
     CredentialStatus credential_status(ProviderChoice /*provider*/) const override {
+        ++credential_calls;
         if (throw_on_cred) {
             throw std::runtime_error("SENSITIVE_CRED_EXCEPTION");
         }
@@ -396,6 +398,27 @@ void test_disk_save_failure_preserves_draft_and_no_echo() {
     model.set_simulate_replace_failure_for_test(false);
 }
 
+void test_worker_unavailable_invalidates_prior_confirmation() {
+    UniqueTempDir tmp("worker_unavailable");
+    auto fake=std::make_shared<FakeControlClient>();
+    FormalSettingsModel model(tmp.dir, fake);
+    model.set_draft_ai_features_enabled(true);
+    fake->next_reload.ok = true;
+    fake->next_reload.worker_instance = "worker-1";
+    fake->next_reload.active_generation = 1;
+    fake->next_reload.status_code = ControlStatusCode::Ok;
+    fake->next_reload.effective_settings = model.draft();
+    const auto result=model.save_and_apply();
+    REQUIRE(result.state == SaveOutcomeState::AppliedConfirmed);
+    REQUIRE(model.applied_known());
+    model.note_worker_unavailable();
+    REQUIRE(!model.applied_known());
+    REQUIRE(model.persisted().ai_features_enabled);
+    REQUIRE(model.last_active_generation()==1U);
+    REQUIRE(model.last_outcome().state==SaveOutcomeState::SavedDiskNotApplied);
+    REQUIRE(model.last_outcome().control_status==ControlStatusCode::Unavailable);
+}
+
 void test_credential_status_enums_and_placeholders_and_themes() {
     auto fake = std::make_shared<FakeControlClient>();
     FormalSettingsModel model({}, fake);
@@ -413,6 +436,9 @@ void test_credential_status_enums_and_placeholders_and_themes() {
         REQUIRE(std::string(credential_status_name(s)).size() > 0U);
         REQUIRE(std::string(credential_status_label_zh(s)).size() > 0U);
     }
+    const auto before_invalid = fake->credential_calls;
+    REQUIRE(model.query_credential_status(static_cast<ProviderChoice>(-1)) == CredentialStatus::Unavailable);
+    REQUIRE(fake->credential_calls == before_invalid);
     // Out-of-range enum collapses safely to Unavailable.
     fake->next_cred = static_cast<CredentialStatus>(42);
     REQUIRE(model.query_credential_status(ProviderChoice::GeminiApi) ==
@@ -447,6 +473,7 @@ int main() {
     test_instance_binding_explicit_reset_and_exceptions();
     test_load_from_disk_preserves_raw_and_unsaved_draft();
     test_disk_save_failure_preserves_draft_and_no_echo();
+    test_worker_unavailable_invalidates_prior_confirmation();
     test_credential_status_enums_and_placeholders_and_themes();
     std::cout << "test_formal_settings: ALL CHECKS PASSED (Release-safe REQUIRE)\n";
     return 0;

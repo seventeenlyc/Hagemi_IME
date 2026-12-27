@@ -261,6 +261,28 @@ void test_links_and_invalid_cloud() {
     REQUIRE(invalid.effective_cloud_calls());
 }
 
+void test_root_trailing_separator_and_dot() {
+    TempDir tmp("normalized_root");
+    const auto target = tmp.path / "settings.cfg";
+    for (auto root : {tmp.path / "", tmp.path / "."}) {
+        AppSettingsStore store(root, root / "settings.cfg");
+        REQUIRE(store.save(AppSettings::safe_defaults()).ok());
+        REQUIRE(store.load().ok());
+        REQUIRE(AppSettingsStore(tmp.path,target).load().ok());
+    }
+    AppSettingsStore traversal(tmp.path / ".." / tmp.path.filename(),target);
+    REQUIRE(traversal.load().status == SettingsStatus::PathRejected);
+#ifndef _WIN32
+    const auto sub = tmp.path / "real";
+    std::filesystem::create_directory(sub);
+    const auto link=tmp.path / "link";
+    std::filesystem::create_directory_symlink(sub,link);
+    AppSettingsStore through_link(link / "",link / "settings.cfg");
+    REQUIRE(through_link.save(AppSettings::safe_defaults()).status==SettingsStatus::PathRejected);
+    REQUIRE(!std::filesystem::exists(sub / "settings.cfg"));
+#endif
+}
+
 void test_concurrent_save_load() {
     TempDir tmp("concurrent");
     const auto cfg_path = tmp.path / "settings.cfg";
@@ -302,6 +324,7 @@ int main() {
     test_invalid_inputs_fall_back_to_safe_defaults();
     test_path_escape_and_atomic_replace_failure();
     test_links_and_invalid_cloud();
+    test_root_trailing_separator_and_dot();
     test_concurrent_save_load();
     std::printf("test_app_settings: ALL CHECKS PASSED (Release-safe REQUIRE)\n");
     return 0;

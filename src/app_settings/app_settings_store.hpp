@@ -205,7 +205,15 @@ private:
     bool locate(std::filesystem::path& root,std::string& name) const {
         if (root_.empty()||target_.empty()) return false;
         std::error_code ec;
-        root=std::filesystem::absolute(root_).lexically_normal();
+        const auto original_root=std::filesystem::absolute(root_);
+        for (const auto& part:original_root) if (part=="..") return false;
+        root=original_root.lexically_normal();
+        // Normalization preserves a trailing empty path component ("dir/" or
+        // "dir/."). Compare the actual directory path, without following a
+        // root symlink by passing a trailing separator to symlink_status.
+        while (root.has_relative_path() && root.filename().empty())
+            root=root.parent_path();
+        if (root==root.root_path()) return false;
         const auto original=std::filesystem::absolute(target_);
         for (const auto& part:original) if (part=="..") return false;
         const auto target=original.lexically_normal();
