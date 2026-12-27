@@ -8,30 +8,31 @@ librime-predict 920bd41. The librime 1.19.0 tag resolves to
 49c36d6d1b637962900ac0be4e9fc78b5c09ef33; the fixed source tree has the dependency
 submodule references recorded in deps_source.lock.json.
 
-The locked x64 dependencies archive contains actual OpenCC 1.4.2+g025f371,
+Both independently locked x86 and x64 dependency archives contain actual OpenCC 1.4.2+g025f371,
 LevelDB 1.23.0, Marisa 0.3.1, yaml-cpp 0.9.0 and GoogleTest 1.18.0
 CMake package-version files. All are preserved as text evidence (never executed).
 GoogleTest is marked test-only, not a production payload.
-The same archive's actual Darts-clone COPYING member is included byte-for-byte.
+The five CMake version files report the same versions in both architectures, but their
+actual bytes differ; distinct exact x86/x64 evidence copies are pinned. Both actual
+Darts-clone COPYING members are byte-identical and share one retained evidence copy.
 Additional exact source license texts cover the observed plugins, leveldb, Marisa,
 OpenCC, yaml-cpp, and test-only GoogleTest. Upstream librime build defaults reference
 Boost 1.92.0; its license source text equals our existing Boost License 1.0, but the
 default version is not an observed binary archive member and is not claimed as a
 proven embedded build input.
 
-The source evidence lock pins the three observed binary archives and the separately
-locked x86 deps archive. Source archive SHA-256 fields remain null, not invented.
+The source evidence lock pins all four observed core/dependency binary archives. Source archive SHA-256 fields remain null, not invented.
 It explicitly says production_release_ready=false, complete_corresponding_source_verified=false,
 source_rebuild_required=true. The Lua plugin's nested action-install actually uses a mutable
 thirdparty branch; metadata does not identify the nested Lua runtime commit. Exact corresponding
-source, OpenCC dictionary attribution, remaining transitive dependencies and x86 deps metadata
+source, OpenCC dictionary attribution, remaining transitive dependencies
 remain open. This is a retained preview provenance/partial license input, not legal advice or
 a claim that all listed sources were linked into a package.
 
 Run `python scripts/verify_librime_evidence.py` to check the exact evidence bytes and source
 license blobs, observed plugin/version fields and archive-lock consistency. The native dependency
 acquisition checks the independently reviewed archive pins before downloading or extracting;
-core and dependency archives each have their own fresh extraction root. All eight actual members
+core and dependency archives each have their own fresh extraction root. All fourteen actual members
 are verified from their declared archive before publishing any Rime headers/DLLs/data. No new downloads or execution are added
 by this verification. No evidence file is copied into the binary preview or installer yet.
 

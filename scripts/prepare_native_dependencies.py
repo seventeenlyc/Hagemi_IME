@@ -127,7 +127,8 @@ def rime_archive_name(arch, deps):
 
 def install_rime(vendor, stage, archives, paths):
     from verify_librime_evidence import load_reviewed_lock, verify_archive_pins, verify_extracted
-    verify_archive_pins(archives, load_reviewed_lock())
+    reviewed_lock = load_reviewed_lock()
+    verify_archive_pins(archives, reviewed_lock)
     extracts = {}
     for arch in RIME_ARCHES:
         for is_deps in (True, False):
@@ -140,7 +141,10 @@ def install_rime(vendor, stage, archives, paths):
     # The independent pins were checked before unpacking. Each reference now
     # comes from the specific source archive, never a last-writer overlay.
     provenance = verify_extracted(extracts)
-    print(f"Verified actual librime source-evidence members: {len(provenance)}/8 (preview only)")
+    expected_count = len(reviewed_lock["archive_members"])
+    if len(provenance) != expected_count:
+        raise ValueError("source evidence member count mismatch")
+    print(f"Verified actual librime source-evidence members: {len(provenance)}/{expected_count} (preview only)")
     x86 = extracts[("x86", "core")]
     headers = sorted((x86 / "dist" / "include").glob("rime_*.h"))
     if not any(f.name == "rime_api.h" for f in headers):
