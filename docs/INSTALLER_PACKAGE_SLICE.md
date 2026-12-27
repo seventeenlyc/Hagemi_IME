@@ -20,6 +20,7 @@ Offline, deterministic Windows installer staging/packaging prototype.
   - File-vs-directory prefix collision (`PATH_TYPE_CONFLICT`)
   - Exact bytes used for PE inspection and SHA-256; staged bytes are re-hashed, and staging refuses any existing directory
   - Bounds/import terminator checks, strict schema and duplicate JSON keys, symlink/reparse refusal
+  - Import and delay-import descriptors and DLL names must be wholly inside both the declared `VirtualSize` and the initialized `SizeOfRawData` of a unique section; raw alignment padding and virtual zero-fill are not trusted metadata. This conservative rule follows the [Microsoft PE format section-header definitions](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#section-table-section-headers), not a complete emulation of Windows loader behavior.
   - Third-party license file must be included explicitly in the staging spec
   - Declared arch vs actual PE machine/magic match (`ARCH_MISMATCH`)
   - Same-arch import/delay-import, missing deps, explicit Windows system DLL allowlist, cycle detection

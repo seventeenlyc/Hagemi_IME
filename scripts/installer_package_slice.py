@@ -57,14 +57,20 @@ MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_PACKAGE_BYTES = 1024 * 1024 * 1024
 
 def _map_rva(rva: int, size: int, sections: list[tuple[int, int, int, int]], file_size: int) -> tuple[int, int]:
-    """Map the entire requested range to exactly one raw section."""
+    """Map a full range to exactly one declared, file-backed virtual section.
+
+    Raw padding beyond VirtualSize and virtual zero-fill beyond SizeOfRawData
+    are not admissible sources for import metadata. This deliberately
+    conservative audit is not a Windows loader emulator.
+    """
     if not rva or size <= 0 or rva + size > 2**32:
         raise PeParseError("invalid RVA range")
     matches = []
     for va, vs, rp, rs in sections:
         rel = rva - va
-        if 0 <= rel and rel + size <= rs and rp + rs <= file_size:
-            matches.append((rp + rel, rp + rs))
+        backed = min(vs, rs)
+        if 0 <= rel and rel + size <= backed and rp + rs <= file_size:
+            matches.append((rp + rel, rp + backed))
     if len(matches) != 1:
         raise PeParseError("RVA range not uniquely mapped to raw section")
     return matches[0]
