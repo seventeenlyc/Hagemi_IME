@@ -35,7 +35,7 @@ class EvidenceTests(unittest.TestCase):
         names=[n+".ocd2" for n in sorted(v.NAMES)]
         return {"arch":arch,"git_sha":"a"*64,"production_release_ready":False,
                 "complete_corresponding_source_verified":False,
-                "generated_opencc_data":[{"path":n,"sha256":"b"*64,"size":12} for n in names+["t2s.json"]],
+                "generated_opencc_data":[{"path":n,"sha256":"b"*64,"size":12} for n in names+[n+".json" for n in sorted(v.CONFIGS)]],
                 "opencc_dictionary_semantics":{n:{"entries":1,"semantic_sha256":"c"*64} for n in names}}
 
     def test_binary_difference_retained(self):
@@ -67,6 +67,17 @@ class EvidenceTests(unittest.TestCase):
         a=self.report("x86")
         a["generated_opencc_data"].append(copy.copy(a["generated_opencc_data"][0]))
         with self.assertRaises(ValueError):v.compare(a,b,"a"*64)
+
+    def test_identical_missing_config(self):
+        a,b=self.report("x86"),self.report("x64")
+        for r in (a,b):
+            r["generated_opencc_data"].pop()
+        with self.assertRaises(ValueError):v.compare(a,b,"a"*64)
+
+    def test_duplicate_json_keys(self):
+        for raw in (b'{"arch":"x86","arch":"x64"}', b'{"opencc_dictionary_semantics":{"a":{},"a":{}}}'):
+            self.path.write_bytes(raw)
+            with self.assertRaises(ValueError):v.read_report(self.path)
 
 
 if __name__=="__main__":

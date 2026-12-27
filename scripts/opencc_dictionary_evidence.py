@@ -17,6 +17,9 @@ TSCharactersExt STPhrases_GeneratedFromRegionalPhrases TWVariantsRev
 HKVariantsRev JPShinjitaiCharactersRev
 """.split())
 NAMES = RAW | GENERATED
+CONFIGS = frozenset("""
+hk2s hk2sp hk2t jp2t s2hk s2hkp s2t s2tw s2twp t2hk t2jp t2s t2tw tw2s tw2sp tw2t
+""".split())
 MAX_TEXT = 32 * 1024 * 1024
 
 
@@ -93,8 +96,8 @@ def compare(left, right, expected_git):
         expected = {s+".ocd2" for s in NAMES}
         if set(semantics)!=expected or {p for p in parsed if p.endswith(".ocd2")}!=expected:
             raise ValueError("incomplete dictionary evidence")
-        if not any(p.endswith(".json") for p in parsed):
-            raise ValueError("missing configuration evidence")
+        if {p for p in parsed if p.endswith(".json")} != {n+".json" for n in CONFIGS}:
+            raise ValueError("incomplete configuration evidence")
         for v in semantics.values():
             if (type(v["entries"]) is not int or v["entries"]<=0
                 or not re.fullmatch(r"[0-9a-f]{64}",v["semantic_sha256"])):
@@ -114,6 +117,23 @@ def compare(left, right, expected_git):
             "production_release_ready":False}
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate report JSON key")
+        result[key] = value
+    return result
+
+
+def read_report(path):
+    with path.open("rb") as f:
+        raw = f.read(1024*1024+1)
+    if len(raw)>1024*1024:
+        raise ValueError("report too large")
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--x86",type=Path,required=True)
@@ -121,13 +141,7 @@ def main():
     p.add_argument("--git-sha",required=True)
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
-    def read(path):
-        with path.open("rb") as f:
-            raw=f.read(1024*1024+1)
-        if len(raw)>1024*1024:
-            raise ValueError("report too large")
-        return json.loads(raw)
-    report=compare(read(a.x86),read(a.x64),a.git_sha)
+    report=compare(read_report(a.x86),read_report(a.x64),a.git_sha)
     a.output.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(report))
 
