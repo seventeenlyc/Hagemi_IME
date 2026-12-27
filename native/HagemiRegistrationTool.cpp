@@ -143,7 +143,13 @@ bool only_named_subkey(HKEY key,const std::wstring& allowed) {
     DWORD len=256;
     const LONG rc=RegEnumKeyExW(key,i,name,&len,nullptr,nullptr,nullptr,nullptr);
     if (rc==ERROR_NO_MORE_ITEMS) return true;
-    if (rc!=ERROR_SUCCESS || !equal_path(std::wstring(name,len),allowed)) return false;
+    if (rc!=ERROR_SUCCESS || !equal_path(std::wstring(name,len),allowed)) {
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+      std::wcerr<<L"fixture unexpected TIP subkey: rc="<<rc<<L" observed="<<std::wstring(name,rc==ERROR_SUCCESS?len:0)
+                <<L" expected="<<allowed<<L'\n';
+#endif
+      return false;
+    }
   }
   return false;
 }
@@ -205,7 +211,12 @@ class WindowsBackend final: public RegistrationBackend {
       if (rc==ERROR_SUCCESS) {
         // DllUnregisterServer removes the whole product TIP subtree. A
         // user shadow or an unexpected language/profile must halt that path.
-        if (hive==HKEY_CURRENT_USER) return Profile::unknown;
+        if (hive==HKEY_CURRENT_USER) {
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+          std::cerr<<"fixture rejected current-user TIP tree in view "<<(a==Arch::x64?"64":"32")<<'\n';
+#endif
+          return Profile::unknown;
+        }
         Key languages;
         const LONG lr=RegOpenKeyExW(k.h,L"LanguageProfile",0,KEY_READ|view(a),&languages.h);
         if (lr!=ERROR_SUCCESS && !missing(lr)) return Profile::unknown;

@@ -375,6 +375,30 @@ try {
     Assert-CleanRegistration
     Require-Code (Run-Bounded $smoke @('--absent')) 'Product class absent after paired unregistration'
 } finally {
+    # Read-only evidence limited to product-specific registry keys on this
+    # disposable hosted runner; print key paths and value names, not data.
+    function Show-FixtureTipTree {
+        param([Microsoft.Win32.RegistryKey]$Key,[int]$Depth=0)
+        if ($Depth -gt 4) { return }
+        Write-Host "fixture TIP key $($Key.Name) value names: $($Key.GetValueNames() -join ',')"
+        foreach ($sub in ($Key.GetSubKeyNames() | Select-Object -First 32)) {
+            $child=$Key.OpenSubKey($sub)
+            if ($null -ne $child) {
+                try { Show-FixtureTipTree $child ($Depth+1) } finally { $child.Dispose() }
+            }
+        }
+    }
+    foreach ($hive in @('LocalMachine','CurrentUser')) {
+        foreach ($view in @('Registry64','Registry32')) {
+            $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]$hive,[Microsoft.Win32.RegistryView]$view)
+            try {
+                $tip=$base.OpenSubKey("Software\Microsoft\CTF\TIP\$clsid")
+                if ($null -ne $tip) {
+                    try { Write-Host "fixture TIP tree $hive/$view"; Show-FixtureTipTree $tip } finally { $tip.Dispose() }
+                }
+            } finally { $base.Dispose() }
+        }
+    }
     # This job runs on a disposable hosted Windows runner. Do not issue
     # raw unregistration commands against ambiguous/partially restored state.
     # Leave the evidence intact; runner disposal owns emergency cleanup.
