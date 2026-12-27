@@ -1,6 +1,7 @@
 #include "../src/installer_root/windows_install_lease.hpp"
 #include <sddl.h>
 #include <iostream>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,6 +24,10 @@ struct Descriptor {
   }
   ~Descriptor() { if(sd) LocalFree(sd); }
 };
+bool create_scratch(const fs::path& candidate,fs::path& owned) {
+  if(!owned.empty()||!CreateDirectoryW(candidate.c_str(),nullptr)) return false;
+  owned=candidate;return true;
+}
 void root_dir(const fs::path& p) {
   Descriptor d(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)");
   require(CreateDirectoryW(p.c_str(),&d.sa)!=FALSE,"root creation");
@@ -60,8 +65,16 @@ int wmain(int argc,wchar_t** argv) {
       return 13;
     }
     require(argc==1,"unexpected args");
-    scratch=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-install-lease-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
-    require(CreateDirectoryW(scratch.c_str(),nullptr)!=FALSE,"fresh scratch");
+    const auto candidate=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-install-lease-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    require(create_scratch(candidate,scratch),"fresh scratch");
+    const auto collision=scratch/L"collision";
+    require(CreateDirectoryW(collision.c_str(),nullptr)!=FALSE,"collision fixture");
+    const auto sentinel=collision/L"sentinel";
+    {std::ofstream out(sentinel,std::ios::binary);out<<"must survive";require(bool(out),"sentinel write");}
+    fs::path borrowed;
+    require(!create_scratch(collision,borrowed)&&borrowed.empty(),"collision took cleanup ownership");
+    {std::ifstream in(sentinel,std::ios::binary);std::string value;std::getline(in,value);
+     require(value=="must survive","collision sentinel changed");}
     const auto root=scratch/L"product";
     root_dir(root);const auto path=root/L"hagemi-install.lock";
     require(!InstallLease::try_acquire(root),"missing lock accepted");
