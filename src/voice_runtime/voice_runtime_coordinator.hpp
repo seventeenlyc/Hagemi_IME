@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <limits>
@@ -23,7 +24,13 @@ namespace hagemi::voice_runtime {
 //   cryptographic credential). Only one active coordinator should manage ASR on a
 //   given VoiceSessionModel instance at a time.
 // - Input source and transcriber callbacks (open, read_next_chunk, feed_chunk, close)
-//   MUST NOT re-enter this coordinator.
+//   MUST NOT re-enter this coordinator. The model, services and clock must
+//   outlive all coordinator calls; join in-flight calls before destruction.
+// - An I/O lease serializes callbacks without holding the state mutex. Host
+//   cancellation invalidates the exact model handle immediately. If a callback
+//   is in flight, its owner defers exactly-once cleanup until that callback
+//   returns; new starts/pumps cannot borrow the same resources meanwhile.
+//   Logical cancellation does not promise physical interruption of a callback.
 // - An inactive coordinator (or one that does not own an active ASR session) NEVER
 //   calls model_.stop_session() on stop() or destruction, so it cannot revoke another
 //   pending confirmation token.
@@ -56,7 +63,9 @@ public:
           transcriber_(transcriber) {}
 
     ~AsrVoiceRuntimeCoordinator() noexcept {
-        stop();
+        // Normal C++ lifetime rule: callers must have joined in-flight methods
+        // before destroying this object or its borrowed services.
+        try { stop(); } catch (...) {}
     }
 
     AsrVoiceRuntimeCoordinator(const AsrVoiceRuntimeCoordinator&) = delete;
@@ -68,31 +77,31 @@ public:
     }
 
     bool is_session_active() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return check_active_locked();
+        std::unique_lock<std::mutex> lock(mutex_);
+        return check_active_locked(lock);
     }
 
-    std::size_t total_bytes_fed() const noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
+    std::size_t total_bytes_fed() const {
+        std::unique_lock<std::mutex> lock(mutex_);
         return total_bytes_fed_;
     }
 
-    std::uint64_t next_frame_seq() const noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
+    std::uint64_t next_frame_seq() const {
+        std::unique_lock<std::mutex> lock(mutex_);
         return next_frame_seq_;
     }
 
-    std::uint64_t last_result_seq() const noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
+    std::uint64_t last_result_seq() const {
+        std::unique_lock<std::mutex> lock(mutex_);
         return last_result_seq_;
     }
 
     // Returns at most ONE item: the single latest unconsumed, unexpired, model-current
     // ASR candidate. Historical candidates are replaced and never exposed to the UI.
     std::vector<hagemi::voice_session::VirtualCandidate> current_candidates() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         std::vector<hagemi::voice_session::VirtualCandidate> out;
-        if (!check_active_locked() || !has_candidate_ || latest_candidate_.selected) {
+        if (!check_active_locked(lock) || !has_candidate_ || latest_candidate_.selected) {
             return out;
         }
         const auto& cand = latest_candidate_.candidate;
@@ -101,9 +110,12 @@ public:
         }
         const std::uint64_t now = clock_.now_ms();
         if (now >= cand.expires_at_ms) {
+            teardown_locked(lock, true);
             return out;
         }
         if (!model_.candidate_is_current(cand)) {
+            // candidate_is_current itself can observe expiry/rollback.
+            (void)check_active_locked(lock);
             return out;
         }
         out.push_back(cand);
@@ -113,7 +125,7 @@ public:
     // Starts a new user-initiated ASR session using a valid single-use confirmation.
     // Never opens source or transcriber unless model_.start_session() succeeds.
     RuntimeOpResult start_asr(const hagemi::voice_session::SessionConfirmation& confirm) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (confirm.kind != hagemi::voice_session::SessionKind::Asr) {
             return RuntimeOpResult::make(
                 RuntimeStatus::InvalidState,
@@ -123,11 +135,15 @@ public:
             return RuntimeOpResult::make(RuntimeStatus::ServiceUnavailable);
         }
 
-        // Switching sessions immediately terminates and discards any previous runtime state
-        // owned by this coordinator.
-        if (active_ || owns_model_session_) {
-            teardown_locked(true);
+        // A duplicate or stale consent cannot tear down a live session.
+        // If the old handle really expired or was superseded, clean up only
+        // our resources. An in-flight callback must finish before a restart.
+        if (check_active_locked(lock)) {
+            return RuntimeOpResult::make(RuntimeStatus::InvalidState,
+                hagemi::voice_session::VoiceStatus::SessionAlreadyActive);
         }
+        if (io_in_flight_)
+            return RuntimeOpResult::make(RuntimeStatus::OperationInFlight);
 
         hagemi::voice_session::SessionHandle handle;
         const auto st = model_.start_session(confirm, handle);
@@ -136,16 +152,25 @@ public:
         }
         if (handle.kind != hagemi::voice_session::SessionKind::Asr) {
             try {
-                (void)model_.stop_session(hagemi::voice_session::SessionKind::Asr);
+                (void)model_.stop_session_if_current(handle);
             } catch (...) {
             }
             return RuntimeOpResult::make(
                 RuntimeStatus::InvalidState,
                 hagemi::voice_session::VoiceStatus::UnknownKind);
         }
+        // Copy operation identity while locked; cancellation may clear the
+        // member while callbacks use the separate local handle.
+        try {
+            active_handle_ = handle;
+        } catch (...) {
+            active_handle_ = hagemi::voice_session::SessionHandle{};
+            (void)model_.stop_session_if_current(handle);
+            return RuntimeOpResult::make(RuntimeStatus::InternalError);
+        }
         owns_model_session_ = true;
         active_ = true;
-        active_handle_ = handle;
+        ScopedIo lease(*this, lock);
 
         // Mark source open_attempted BEFORE calling open() so a false return or throw
         // after partial allocation still triggers idempotent close(). Do NOT mark or
@@ -153,17 +178,15 @@ public:
         source_open_attempted_ = true;
         bool src_opened = false;
         try {
-            src_opened = source_->open(handle, confirm.config);
+            src_opened = without_lock(lock, [&]() { return source_->open(handle, confirm.config); });
         } catch (...) {
             src_opened = false;
         }
-        if (!src_opened) {
-            teardown_locked(true);
-            return RuntimeOpResult::make(RuntimeStatus::SourceOpenFailed);
-        }
-
-        if (!check_active_locked()) {
+        if (!matches_active_asr_handle_locked(handle) || !check_active_locked(lock))
             return RuntimeOpResult::make(RuntimeStatus::StaleDropped);
+        if (!src_opened) {
+            teardown_locked(lock, true);
+            return RuntimeOpResult::make(RuntimeStatus::SourceOpenFailed);
         }
 
         // Mark transcriber open_attempted BEFORE calling open() so a false return or
@@ -171,17 +194,15 @@ public:
         transcriber_open_attempted_ = true;
         bool tr_opened = false;
         try {
-            tr_opened = transcriber_->open(handle, confirm.config);
+            tr_opened = without_lock(lock, [&]() { return transcriber_->open(handle, confirm.config); });
         } catch (...) {
             tr_opened = false;
         }
-        if (!tr_opened) {
-            teardown_locked(true);
-            return RuntimeOpResult::make(RuntimeStatus::TranscriberOpenFailed);
-        }
-
-        if (!check_active_locked()) {
+        if (!matches_active_asr_handle_locked(handle) || !check_active_locked(lock))
             return RuntimeOpResult::make(RuntimeStatus::StaleDropped);
+        if (!tr_opened) {
+            teardown_locked(lock, true);
+            return RuntimeOpResult::make(RuntimeStatus::TranscriberOpenFailed);
         }
         source_exhausted_ = false;
         next_frame_seq_ = 1U;
@@ -197,45 +218,51 @@ public:
     // On SourceExhausted, capture & transcriber resources are closed immediately while the
     // last still-valid candidate remains explicitly selectable until its original expiry.
     RuntimeOpResult pump_one_frame() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (io_in_flight_)
+            return RuntimeOpResult::make(RuntimeStatus::OperationInFlight);
         if (!active_) {
             return RuntimeOpResult::make(RuntimeStatus::NoActiveSession);
         }
         const auto tick_st = model_.tick();
         if (tick_st != hagemi::voice_session::VoiceStatus::Ok ||
-            !model_.indicators().asr_active) {
-            teardown_locked(false);
+            !model_.session_is_current(active_handle_)) {
+            teardown_locked(lock, false);
             return RuntimeOpResult::make(RuntimeStatus::StaleDropped, tick_st);
         }
         if (source_exhausted_) {
             return RuntimeOpResult::make(RuntimeStatus::SourceExhausted);
         }
 
+        // Capture a complete operation handle before giving up the mutex.
+        const auto operation_handle = active_handle_;
+        ScopedIo lease(*this, lock);
         SyntheticPcmChunk chunk;
         RuntimeStatus read_st = RuntimeStatus::SourceReadFailed;
         try {
-            read_st = source_->read_next_chunk(chunk);
+            read_st = without_lock(lock, [&]() { return source_->read_next_chunk(chunk); });
         } catch (...) {
-            teardown_locked(true);
-            return RuntimeOpResult::make(RuntimeStatus::SourceReadFailed);
+            read_st = RuntimeStatus::SourceReadFailed;
         }
+        if (!matches_active_asr_handle_locked(operation_handle) || !check_active_locked(lock))
+            return RuntimeOpResult::make(RuntimeStatus::StaleDropped);
 
         if (read_st == RuntimeStatus::SourceExhausted) {
             // Release capture & transcriber immediately, but keep model session and
             // latest still-valid candidate selectable until original expiry or stop().
-            close_resources_noexcept_locked();
             source_exhausted_ = true;
+            schedule_close_locked(lock);
             return RuntimeOpResult::make(RuntimeStatus::SourceExhausted);
         }
         if (read_st != RuntimeStatus::Ok) {
-            teardown_locked(true);
+            teardown_locked(lock, true);
             return RuntimeOpResult::make(read_st);
         }
 
         // Enforce aggregate byte budget before passing frame downstream.
         if (chunk.pcm_bytes.size() > RuntimeLimits::kMaxFrameBytes ||
             chunk.pcm_bytes.size() > RuntimeLimits::kMaxTotalBytesPerSession - total_bytes_fed_) {
-            teardown_locked(true);
+            teardown_locked(lock, true);
             return RuntimeOpResult::make(
                 RuntimeStatus::ByteBudgetExceeded,
                 hagemi::voice_session::VoiceStatus::FrameLimitExceeded);
@@ -245,7 +272,7 @@ public:
         const auto frame_st = model_.accept_audio_frame(
             active_handle_, frame_seq, chunk.to_frame_metadata());
         if (frame_st != hagemi::voice_session::VoiceStatus::Ok) {
-            teardown_locked(true);
+            teardown_locked(lock, true);
             return RuntimeOpResult::make(RuntimeStatus::FrameRejected, frame_st);
         }
 
@@ -256,26 +283,24 @@ public:
         std::string text;
         RuntimeStatus tr_st = RuntimeStatus::TranscriberFailed;
         try {
-            tr_st = transcriber_->feed_chunk(
-                active_handle_, frame_seq, chunk, has_candidate, text);
+            tr_st = without_lock(lock, [&]() {
+                return transcriber_->feed_chunk(operation_handle, frame_seq, chunk, has_candidate, text);
+            });
         } catch (...) {
-            teardown_locked(true);
-            return RuntimeOpResult::make(RuntimeStatus::TranscriberFailed);
+            tr_st = RuntimeStatus::TranscriberFailed;
         }
-        if (tr_st != RuntimeStatus::Ok) {
-            teardown_locked(true);
-            return RuntimeOpResult::make(tr_st);
-        }
-
-        if (!check_active_locked()) {
+        if (!matches_active_asr_handle_locked(operation_handle) || !check_active_locked(lock))
             return RuntimeOpResult::make(RuntimeStatus::StaleDropped);
+        if (tr_st != RuntimeStatus::Ok) {
+            teardown_locked(lock, true);
+            return RuntimeOpResult::make(tr_st);
         }
         if (!has_candidate) {
             return RuntimeOpResult::make(RuntimeStatus::Ok);
         }
 
         if (last_result_seq_ == std::numeric_limits<std::uint64_t>::max()) {
-            teardown_locked(true);
+            teardown_locked(lock, true);
             return RuntimeOpResult::make(
                 RuntimeStatus::ResultRejected,
                 hagemi::voice_session::VoiceStatus::ResultLimitExceeded);
@@ -285,7 +310,7 @@ public:
         const auto ing_st = model_.ingest_virtual_result(
             active_handle_, result_seq, text, cand);
         if (ing_st != hagemi::voice_session::VoiceStatus::Ok) {
-            handle_model_ingest_error_locked(ing_st);
+            handle_model_ingest_error_locked(lock, ing_st);
             return RuntimeOpResult::make(RuntimeStatus::ResultRejected, ing_st);
         }
         if (cand.kind != hagemi::voice_session::SessionKind::Asr ||
@@ -294,7 +319,7 @@ public:
             cand.result_seq != result_seq ||
             cand.text != text ||
             !model_.candidate_is_current(cand)) {
-            teardown_locked(true);
+            teardown_locked(lock, true);
             return RuntimeOpResult::make(
                 RuntimeStatus::StaleDropped,
                 hagemi::voice_session::VoiceStatus::StaleSessionResultDropped);
@@ -315,12 +340,14 @@ public:
         const hagemi::voice_session::SessionHandle& handle,
         std::uint64_t result_seq,
         const std::string& text) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (!active_) {
             return RuntimeOpResult::make(
                 RuntimeStatus::StaleDropped,
                 hagemi::voice_session::VoiceStatus::StaleSessionResultDropped);
         }
+        if (io_in_flight_)
+            return RuntimeOpResult::make(RuntimeStatus::OperationInFlight);
         if (!matches_active_asr_handle_locked(handle) || source_exhausted_) {
             return RuntimeOpResult::make(
                 RuntimeStatus::StaleDropped,
@@ -328,8 +355,8 @@ public:
         }
         const auto tick_st = model_.tick();
         if (tick_st != hagemi::voice_session::VoiceStatus::Ok ||
-            !model_.indicators().asr_active) {
-            teardown_locked(false);
+            !model_.session_is_current(active_handle_)) {
+            teardown_locked(lock, false);
             return RuntimeOpResult::make(RuntimeStatus::StaleDropped, tick_st);
         }
         if (result_seq == 0U || result_seq <= last_result_seq_) {
@@ -341,7 +368,7 @@ public:
         hagemi::voice_session::VirtualCandidate cand;
         const auto ing_st = model_.ingest_virtual_result(handle, result_seq, text, cand);
         if (ing_st != hagemi::voice_session::VoiceStatus::Ok) {
-            handle_model_ingest_error_locked(ing_st);
+            handle_model_ingest_error_locked(lock, ing_st);
             if (ing_st == hagemi::voice_session::VoiceStatus::StaleSessionResultDropped) {
                 return RuntimeOpResult::make(RuntimeStatus::StaleDropped, ing_st);
             }
@@ -353,7 +380,7 @@ public:
             cand.result_seq != result_seq ||
             cand.text != text ||
             !model_.candidate_is_current(cand)) {
-            teardown_locked(true);
+            teardown_locked(lock, true);
             return RuntimeOpResult::make(
                 RuntimeStatus::StaleDropped,
                 hagemi::voice_session::VoiceStatus::StaleSessionResultDropped);
@@ -374,14 +401,14 @@ public:
                                                 std::uint64_t result_seq,
                                                 std::string& out_selected_text) {
         out_selected_text.clear();
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (!active_) {
             return RuntimeOpResult::make(RuntimeStatus::StaleDropped);
         }
         const auto tick_st = model_.tick();
         if (tick_st != hagemi::voice_session::VoiceStatus::Ok ||
-            !model_.indicators().asr_active) {
-            teardown_locked(false);
+            !model_.session_is_current(active_handle_)) {
+            teardown_locked(lock, false);
             return RuntimeOpResult::make(RuntimeStatus::StaleDropped, tick_st);
         }
         if (active_handle_.kind != hagemi::voice_session::SessionKind::Asr ||
@@ -403,70 +430,118 @@ public:
         }
         const std::uint64_t now = clock_.now_ms();
         if (now >= cand.expires_at_ms) {
-            teardown_locked(true);
+            teardown_locked(lock, true);
             return RuntimeOpResult::make(RuntimeStatus::CandidateExpired);
         }
         if (latest_candidate_.selected) {
             return RuntimeOpResult::make(RuntimeStatus::CandidateAlreadySelected);
         }
         if (!model_.candidate_is_current(cand)) {
+            (void)check_active_locked(lock);
             return RuntimeOpResult::make(RuntimeStatus::StaleDropped);
         }
 
+        // Allocate the output first so allocation failure cannot silently
+        // consume an otherwise valid candidate.
+        std::string selected = cand.text;
+        out_selected_text = std::move(selected);
         latest_candidate_.selected = true;
-        out_selected_text = cand.text;
         return RuntimeOpResult::make(RuntimeStatus::Ok);
     }
 
     // Host lifecycle hooks: immediately terminate session and drop buffered candidate.
     void on_focus_change(const std::string& new_focus_id) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         model_.on_focus_change(new_focus_id);
-        teardown_locked(false);
+        teardown_locked(lock, false);
     }
 
     void on_permission_change(std::uint64_t new_permission_epoch,
                               bool asr_granted,
                               bool live_granted) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         model_.on_permission_change(new_permission_epoch, asr_granted, live_granted);
-        teardown_locked(false);
+        teardown_locked(lock, false);
     }
 
     void on_lock_screen() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         model_.on_lock_screen();
-        teardown_locked(false);
+        teardown_locked(lock, false);
     }
 
     void on_disable_asr() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         model_.set_enabled(hagemi::voice_session::SessionKind::Asr, false);
-        teardown_locked(false);
+        teardown_locked(lock, false);
     }
 
     void on_tick() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (model_.tick() != hagemi::voice_session::VoiceStatus::Ok ||
-            !model_.indicators().asr_active) {
-            teardown_locked(false);
+            !model_.session_is_current(active_handle_)) {
+            teardown_locked(lock, false);
         }
     }
 
     // Idempotent stop & resource cleanup (safe to call multiple times and from destructor).
     // Does NOT call model_.stop_session() unless this coordinator owns an active ASR session,
     // so an inactive coordinator never revokes another pending confirmation token.
-    void stop() noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
-        teardown_locked(true);
+    void stop() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        teardown_locked(lock, true);
     }
 
 private:
-    bool check_active_locked() {
+    using Lock = std::unique_lock<std::mutex>;
+
+    // An operation owns the services through callback return and deferred
+    // close. Other calls may invalidate state but may never race close/open.
+    class ScopedIo {
+    public:
+        ScopedIo(AsrVoiceRuntimeCoordinator& owner, Lock& lock) noexcept
+            : owner_(owner), lock_(lock), exceptions_on_entry_(std::uncaught_exceptions()) {
+            owner_.io_in_flight_ = true;
+        }
+        ~ScopedIo() noexcept {
+            // If a model/string operation unexpectedly throws while owning
+            // the lease, fail closed and still retire opened resources.
+            try {
+                if (std::uncaught_exceptions() > exceptions_on_entry_)
+                    owner_.teardown_locked(lock_, true);
+                owner_.finish_io_locked(lock_);
+            } catch (...) {
+                // A mutex failure while reacquiring during cleanup cannot
+                // be repaired safely here. Never release the borrow flag
+                // in that case or admit another callback to those resources.
+            }
+        }
+        ScopedIo(const ScopedIo&) = delete;
+        ScopedIo& operator=(const ScopedIo&) = delete;
+    private:
+        AsrVoiceRuntimeCoordinator& owner_;
+        Lock& lock_;
+        int exceptions_on_entry_;
+    };
+
+    template <typename Callback>
+    static auto without_lock(Lock& lock, Callback&& callback) -> decltype(callback()) {
+        lock.unlock();
+        try {
+            auto value = callback();
+            lock.lock();
+            return value;
+        } catch (...) {
+            if (!lock.owns_lock()) lock.lock();
+            throw;
+        }
+    }
+
+    bool check_active_locked(Lock& lock) {
         if (!active_) return false;
         if (model_.tick() != hagemi::voice_session::VoiceStatus::Ok ||
-            !model_.indicators().asr_active) {
-            teardown_locked(false);
+            !model_.session_is_current(active_handle_)) {
+            teardown_locked(lock, false);
             return false;
         }
         return true;
@@ -491,12 +566,12 @@ private:
                cand.result_seq == last_result_seq_;
     }
 
-    void handle_model_ingest_error_locked(hagemi::voice_session::VoiceStatus st) noexcept {
+    void handle_model_ingest_error_locked(Lock& lock, hagemi::voice_session::VoiceStatus st) {
         const bool still_active =
             (model_.tick() == hagemi::voice_session::VoiceStatus::Ok &&
-             model_.indicators().asr_active);
+             model_.session_is_current(active_handle_));
         if (!still_active) {
-            teardown_locked(false);
+            teardown_locked(lock, false);
             return;
         }
         if (st == hagemi::voice_session::VoiceStatus::StaleSessionResultDropped ||
@@ -509,27 +584,39 @@ private:
             st == hagemi::voice_session::VoiceStatus::PermissionDenied ||
             st == hagemi::voice_session::VoiceStatus::ScreenLocked ||
             st == hagemi::voice_session::VoiceStatus::NoActiveSession) {
-            teardown_locked(true);
+            teardown_locked(lock, true);
         }
     }
 
-    void close_resources_noexcept_locked() noexcept {
-        if (source_ && source_open_attempted_) {
-            source_->close();
+    // Mark close pending while a callback lease exists; its owner is the
+    // sole permitted closer. No lock is held during close itself. A concurrent
+    // cancellation can only change logical state; no new borrow is admitted.
+    void schedule_close_locked(Lock& lock) {
+        if (source_open_attempted_ || transcriber_open_attempted_) close_pending_ = true;
+        if (!io_in_flight_ && close_pending_) {
+            ScopedIo close_lease(*this, lock);
         }
-        source_open_attempted_ = false;
-        if (transcriber_ && transcriber_open_attempted_) {
-            transcriber_->close();
-        }
-        transcriber_open_attempted_ = false;
     }
 
-    void teardown_locked(bool stop_model) noexcept {
-        close_resources_noexcept_locked();
+    void finish_io_locked(Lock& lock) {
+        if (close_pending_) {
+            const bool close_source = std::exchange(source_open_attempted_, false);
+            const bool close_transcriber = std::exchange(transcriber_open_attempted_, false);
+            close_pending_ = false;
+            lock.unlock();
+            if (source_ && close_source) source_->close();
+            if (transcriber_ && close_transcriber) transcriber_->close();
+            lock.lock();
+            // No new opens are allowed while io_in_flight_ is true, so any
+            // concurrent cancel during close cannot schedule a second close.
+        }
+        io_in_flight_ = false;
+    }
+
+    void teardown_locked(Lock& lock, bool stop_model) {
         if (stop_model && owns_model_session_) {
             try {
-                if (model_.tick() == hagemi::voice_session::VoiceStatus::Ok && model_.indicators().asr_active)
-                    (void)model_.stop_session(hagemi::voice_session::SessionKind::Asr);
+                (void)model_.stop_session_if_current(active_handle_);
             } catch (...) {
             }
         }
@@ -542,6 +629,7 @@ private:
         total_bytes_fed_ = 0U;
         has_candidate_ = false;
         latest_candidate_ = RuntimeCandidateEntry{};
+        schedule_close_locked(lock);
     }
 
     const hagemi::voice_session::IClock& clock_;
@@ -552,6 +640,8 @@ private:
     mutable std::mutex mutex_;
     bool active_ = false;
     bool owns_model_session_ = false;
+    bool io_in_flight_ = false;
+    bool close_pending_ = false;
     bool source_open_attempted_ = false;
     bool transcriber_open_attempted_ = false;
     bool source_exhausted_ = false;

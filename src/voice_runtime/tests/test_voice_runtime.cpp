@@ -1,6 +1,12 @@
 #include "synthetic_fixture.hpp"
 #include "voice_runtime_coordinator.hpp"
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <future>
+#include <mutex>
+#include <thread>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -519,6 +525,369 @@ void test_external_sequence_is_not_result_count_and_eof_drops_late_result() {
     REQUIRE(after.size()==1U && after[0].result_seq==before[0].result_seq);
     REQUIRE(src.close_count==1 && tr.close_count==1);
 }
+void test_duplicate_or_stale_start_preserves_active_session() {
+    FakeClock clock;
+    VoiceSessionModel model(clock);
+    SyntheticPcm16Source src;
+    FakeVirtualTranscriber tr;
+    AsrVoiceRuntimeCoordinator runtime(clock, model, &src, &tr);
+    model.update_host_context(make_valid_ctx());
+    REQUIRE(model.configure(make_asr_cfg()) == VoiceStatus::Ok);
+    model.set_enabled(SessionKind::Asr, true);
+    SessionConfirmation confirm;
+    REQUIRE(model.request_confirmation(SessionKind::Asr, confirm) == VoiceStatus::Ok);
+    REQUIRE(runtime.start_asr(confirm).ok());
+    REQUIRE(runtime.pump_one_frame().ok());
+    const auto candidate = runtime.current_candidates().at(0);
+    const auto duplicate = runtime.start_asr(confirm);
+    REQUIRE(duplicate.status == RuntimeStatus::InvalidState);
+    REQUIRE(duplicate.session_status == VoiceStatus::SessionAlreadyActive);
+    SessionConfirmation stale;
+    stale.token_id = "fake";
+    stale.kind = SessionKind::Asr;
+    REQUIRE(!runtime.start_asr(stale).ok());
+    REQUIRE(runtime.is_session_active());
+    REQUIRE(src.open_count == 1 && src.close_count == 0);
+    REQUIRE(tr.open_count == 1 && tr.close_count == 0);
+    REQUIRE(runtime.current_candidates().at(0).text == candidate.text);
+    std::string selected;
+    REQUIRE(runtime.verify_and_select_candidate(candidate.session_seq, candidate.result_seq, selected).ok());
+    REQUIRE(selected == candidate.text);
+}
+
+void test_owned_handle_does_not_stop_new_model_session() {
+    FakeClock clock;
+    VoiceSessionModel model(clock);
+    SyntheticPcm16Source src;
+    FakeVirtualTranscriber tr;
+    AsrVoiceRuntimeCoordinator runtime(clock, model, &src, &tr);
+    model.update_host_context(make_valid_ctx());
+    REQUIRE(model.configure(make_asr_cfg()) == VoiceStatus::Ok);
+    model.set_enabled(SessionKind::Asr, true);
+
+    SessionConfirmation c;
+    REQUIRE(model.request_confirmation(SessionKind::Asr, c) == VoiceStatus::Ok);
+    REQUIRE(runtime.start_asr(c).ok());
+    const auto old_handle = src.last_handle;
+    REQUIRE(model.session_is_current(old_handle));
+    REQUIRE(model.stop_session_if_current(old_handle) == VoiceStatus::Ok);
+    REQUIRE(model.request_confirmation(SessionKind::Asr, c) == VoiceStatus::Ok);
+    // Conditional stop, unlike channel-wide stop, cannot revoke a pending token.
+    REQUIRE(model.stop_session_if_current(old_handle) == VoiceStatus::StaleSessionResultDropped);
+    SessionHandle new_handle;
+    REQUIRE(model.start_session(c, new_handle) == VoiceStatus::Ok);
+    REQUIRE(model.session_is_current(new_handle));
+    REQUIRE(!model.session_is_current(old_handle));
+    REQUIRE(model.stop_session_if_current(old_handle) == VoiceStatus::StaleSessionResultDropped);
+    runtime.stop();
+    REQUIRE(!runtime.is_session_active());
+    REQUIRE(model.session_is_current(new_handle));
+    REQUIRE(src.close_count == 1 && tr.close_count == 1);
+    REQUIRE(model.stop_session_if_current(new_handle) == VoiceStatus::Ok);
+}
+
+// A controllable fixture latch ensures cancellation returns while a callback
+// is still blocked. No real sleep/device/network is needed in the callbacks.
+class CallbackGate {
+public:
+    void block() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        entered_ = true;
+        changed_.notify_all();
+        changed_.wait(lock, [&] { return released_; });
+    }
+    bool wait_entered() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return changed_.wait_for(lock, std::chrono::seconds(2), [&] { return entered_; });
+    }
+    void release() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        released_ = true;
+        changed_.notify_all();
+    }
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool entered_ = false;
+    bool released_ = false;
+};
+
+struct BlockingSource final : ISyntheticAudioSource {
+    CallbackGate* open_gate = nullptr;
+    CallbackGate* read_gate = nullptr;
+    CallbackGate* close_gate = nullptr;
+    bool eof = false;
+    std::atomic<int> opens{0}, reads{0}, closes{0};
+    std::atomic<bool> callback_active{false};
+    SessionHandle last_handle;
+    bool open(const SessionHandle& handle, const SessionConfig&) override {
+        REQUIRE(!callback_active.exchange(true));
+        ++opens;
+        last_handle = handle;
+        if (open_gate) open_gate->block();
+        callback_active = false;
+        return true;
+    }
+    RuntimeStatus read_next_chunk(SyntheticPcmChunk& out) override {
+        REQUIRE(!callback_active.exchange(true));
+        ++reads;
+        if (read_gate) read_gate->block();
+        out.pcm_bytes.assign(32U, 0);
+        callback_active = false;
+        return eof ? RuntimeStatus::SourceExhausted : RuntimeStatus::Ok;
+    }
+    void close() noexcept override {
+        REQUIRE(!callback_active.exchange(true));
+        ++closes;
+        if (close_gate) close_gate->block();
+        callback_active = false;
+    }
+};
+struct BlockingTranscriber final : IVirtualTranscriber {
+    CallbackGate* open_gate = nullptr;
+    CallbackGate* feed_gate = nullptr;
+    std::atomic<int> opens{0}, feeds{0}, closes{0};
+    std::atomic<bool> callback_active{false};
+    bool open(const SessionHandle&, const SessionConfig&) override {
+        REQUIRE(!callback_active.exchange(true));
+        ++opens;
+        if (open_gate) open_gate->block();
+        callback_active = false;
+        return true;
+    }
+    RuntimeStatus feed_chunk(const SessionHandle&, std::uint64_t, const SyntheticPcmChunk&,
+                             bool& has_candidate, std::string& text) override {
+        REQUIRE(!callback_active.exchange(true));
+        ++feeds;
+        if (feed_gate) feed_gate->block();
+        has_candidate = true;
+        text = "synthetic result";
+        callback_active = false;
+        return RuntimeStatus::Ok;
+    }
+    void close() noexcept override {
+        REQUIRE(!callback_active.exchange(true));
+        ++closes;
+        callback_active = false;
+    }
+};
+
+void setup_model(VoiceSessionModel& model) {
+    REQUIRE(model.update_host_context(make_valid_ctx()) == VoiceStatus::Ok);
+    REQUIRE(model.configure(make_asr_cfg()) == VoiceStatus::Ok);
+    model.set_enabled(SessionKind::Asr, true);
+}
+SessionConfirmation confirm_asr(VoiceSessionModel& model) {
+    SessionConfirmation c;
+    REQUIRE(model.request_confirmation(SessionKind::Asr, c) == VoiceStatus::Ok);
+    return c;
+}
+
+template<class Callback>
+void require_before_release(Callback&& callback, CallbackGate& gate) {
+    auto task = std::async(std::launch::async, std::forward<Callback>(callback));
+    const bool returned = task.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    // On a regression, unblock the in-flight callback before waiting/reporting.
+    if (!returned) gate.release();
+    task.get();
+    REQUIRE(returned);
+}
+
+void test_cancel_during_source_open_and_transcriber_open() {
+    for (const bool during_source : {true, false}) {
+        FakeClock clock;
+        VoiceSessionModel model(clock);
+        BlockingSource src;
+        BlockingTranscriber tr;
+        AsrVoiceRuntimeCoordinator runtime(clock, model, &src, &tr);
+        setup_model(model);
+        CallbackGate gate;
+        if (during_source) src.open_gate = &gate;
+        else tr.open_gate = &gate;
+        const auto confirm = confirm_asr(model);
+        auto start = std::async(std::launch::async, [&] { return runtime.start_asr(confirm); });
+        REQUIRE(gate.wait_entered());
+        require_before_release([&] {
+            runtime.on_lock_screen();
+            REQUIRE(!runtime.is_session_active());
+            REQUIRE(runtime.current_candidates().empty());
+        }, gate);
+        REQUIRE(src.closes == 0 && tr.closes == 0);  // no close racing blocked callback
+        if (during_source) REQUIRE(tr.opens == 0);
+        // Reauthorize context, but the old lease still owns the services.
+        REQUIRE(model.update_host_context(make_valid_ctx()) == VoiceStatus::Ok);
+        const auto next = confirm_asr(model);
+        require_before_release([&] {
+            REQUIRE(runtime.start_asr(next).status == RuntimeStatus::OperationInFlight);
+            REQUIRE(runtime.pump_one_frame().status == RuntimeStatus::OperationInFlight);
+        }, gate);
+        gate.release();
+        REQUIRE(start.get().status == RuntimeStatus::StaleDropped);
+        REQUIRE(src.closes == 1);
+        REQUIRE(tr.closes == (during_source ? 0 : 1));
+        src.open_gate = nullptr; tr.open_gate = nullptr;
+        REQUIRE(runtime.start_asr(next).ok());  // Busy did not consume consent
+        runtime.stop();
+        REQUIRE(src.closes == 2);
+        REQUIRE(tr.closes == (during_source ? 1 : 2));
+    }
+}
+
+void test_cancel_during_read_or_feed_drops_late_completion() {
+    for (const bool during_read : {true, false}) {
+        FakeClock clock;
+        VoiceSessionModel model(clock);
+        BlockingSource src;
+        BlockingTranscriber tr;
+        AsrVoiceRuntimeCoordinator runtime(clock, model, &src, &tr);
+        setup_model(model);
+        REQUIRE(runtime.start_asr(confirm_asr(model)).ok());
+        CallbackGate gate;
+        if (during_read) src.read_gate = &gate;
+        else tr.feed_gate = &gate;
+        auto pump = std::async(std::launch::async, [&] { return runtime.pump_one_frame(); });
+        REQUIRE(gate.wait_entered());
+        // No second pump can borrow the same source/transcriber.
+        require_before_release([&] {
+            REQUIRE(runtime.pump_one_frame().status == RuntimeStatus::OperationInFlight);
+            REQUIRE(runtime.ingest_external_virtual_result(src.last_handle, 3U, "late").status ==
+                    RuntimeStatus::OperationInFlight);
+            runtime.on_permission_change(2U, false, false);
+            REQUIRE(!runtime.is_session_active());
+            REQUIRE(runtime.current_candidates().empty());
+            std::string text = "sentinel";
+            REQUIRE(!runtime.verify_and_select_candidate(src.last_handle.session_seq, 1U, text).ok());
+            REQUIRE(text.empty());
+        }, gate);
+        REQUIRE(src.closes == 0 && tr.closes == 0);
+        gate.release();
+        REQUIRE(pump.get().status == RuntimeStatus::StaleDropped);
+        REQUIRE(src.closes == 1 && tr.closes == 1);
+        REQUIRE(tr.feeds == (during_read ? 0 : 1));
+        REQUIRE(runtime.current_candidates().empty());
+        REQUIRE(runtime.total_bytes_fed() == 0U && runtime.last_result_seq() == 0U);
+        runtime.stop();
+        REQUIRE(src.closes == 1 && tr.closes == 1);
+    }
+}
+
+void test_new_out_of_band_session_rejects_old_in_flight_result() {
+    FakeClock clock;
+    VoiceSessionModel model(clock);
+    BlockingSource src;
+    BlockingTranscriber tr;
+    AsrVoiceRuntimeCoordinator runtime(clock, model, &src, &tr);
+    setup_model(model);
+    REQUIRE(runtime.start_asr(confirm_asr(model)).ok());
+    const auto old_handle = src.last_handle;
+    CallbackGate gate;
+    tr.feed_gate = &gate;
+    auto pump = std::async(std::launch::async, [&] { return runtime.pump_one_frame(); });
+    REQUIRE(gate.wait_entered());
+    REQUIRE(model.stop_session_if_current(old_handle) == VoiceStatus::Ok);
+    SessionHandle new_handle;
+    REQUIRE(model.start_session(confirm_asr(model), new_handle) == VoiceStatus::Ok);
+    REQUIRE(model.session_is_current(new_handle));
+    gate.release();
+    REQUIRE(pump.get().status == RuntimeStatus::StaleDropped);
+    REQUIRE(src.closes == 1 && tr.closes == 1);
+    REQUIRE(runtime.current_candidates().empty());
+    REQUIRE(!runtime.is_session_active());
+    REQUIRE(model.session_is_current(new_handle));
+    runtime.stop();
+    REQUIRE(model.session_is_current(new_handle));
+    REQUIRE(model.stop_session_if_current(new_handle) == VoiceStatus::Ok);
+}
+
+void test_close_never_holds_state_lock_and_blocks_new_borrow() {
+    FakeClock clock;
+    VoiceSessionModel model(clock);
+    BlockingSource src;
+    BlockingTranscriber tr;
+    AsrVoiceRuntimeCoordinator runtime(clock, model, &src, &tr);
+    setup_model(model);
+    REQUIRE(runtime.start_asr(confirm_asr(model)).ok());
+    CallbackGate gate;
+    src.close_gate = &gate;
+    auto closing = std::async(std::launch::async, [&] { runtime.stop(); });
+    REQUIRE(gate.wait_entered());
+    const auto next = confirm_asr(model);
+    require_before_release([&] {
+        REQUIRE(!runtime.is_session_active());
+        REQUIRE(runtime.start_asr(next).status == RuntimeStatus::OperationInFlight);
+        runtime.stop(); // idempotent while the previous closer is blocked
+        REQUIRE(runtime.current_candidates().empty());
+    }, gate);
+    gate.release();
+    closing.get();
+    REQUIRE(src.closes == 1 && tr.closes == 1);
+    src.close_gate = nullptr;
+    REQUIRE(runtime.start_asr(next).ok());
+    runtime.stop();
+    REQUIRE(src.closes == 2 && tr.closes == 2);
+}
+
+class StepClock final : public IClock {
+public:
+    mutable std::atomic<std::uint64_t> ms{1000U};
+    std::atomic<bool> stepping{false};
+    std::uint64_t now_ms() const noexcept override {
+        return stepping.load() ? ms.fetch_add(1U) : ms.load();
+    }
+};
+
+void test_expiry_during_candidate_reverification() {
+    for (const bool selecting : {false, true}) {
+        StepClock clock;
+        VoiceSessionModel model(clock);
+        SyntheticPcm16Source src;
+        FakeVirtualTranscriber tr;
+        AsrVoiceRuntimeCoordinator rt(clock, model, &src, &tr);
+        setup_model(model);
+        REQUIRE(model.configure(make_asr_cfg(500U)) == VoiceStatus::Ok);
+        REQUIRE(rt.start_asr(confirm_asr(model)).ok());
+        REQUIRE(rt.pump_one_frame().ok());
+        const auto candidate = rt.current_candidates().at(0);
+        // tick and session_is_current see 1497/1498. The direct check sees
+        // 1499; model.candidate_is_current now sees the exact 1500 deadline.
+        clock.ms = candidate.expires_at_ms - 3U;
+        clock.stepping = true;
+        if (selecting) {
+            std::string out = "sentinel";
+            REQUIRE(!rt.verify_and_select_candidate(candidate.session_seq, candidate.result_seq, out).ok());
+            REQUIRE(out.empty());
+        } else {
+            REQUIRE(rt.current_candidates().empty());
+        }
+        // No future tick/query is required to release resources.
+        REQUIRE(src.close_count == 1 && tr.close_count == 1);
+    }
+}
+
+void test_expiry_during_eof_read_closes_without_stale_candidate() {
+    StepClock clock;
+    VoiceSessionModel model(clock);
+    BlockingSource src;
+    BlockingTranscriber tr;
+    AsrVoiceRuntimeCoordinator rt(clock, model, &src, &tr);
+    setup_model(model);
+    REQUIRE(model.configure(make_asr_cfg(500U)) == VoiceStatus::Ok);
+    REQUIRE(rt.start_asr(confirm_asr(model)).ok());
+    REQUIRE(rt.pump_one_frame().ok());
+    const auto candidate = rt.current_candidates().at(0);
+    src.eof = true;
+    CallbackGate gate;
+    src.read_gate = &gate;
+    auto pump = std::async(std::launch::async, [&] { return rt.pump_one_frame(); });
+    REQUIRE(gate.wait_entered());
+    clock.ms = candidate.expires_at_ms;
+    gate.release();
+    REQUIRE(pump.get().status == RuntimeStatus::StaleDropped);
+    REQUIRE(src.closes == 1 && tr.closes == 1);
+    REQUIRE(!rt.is_session_active());
+    REQUIRE(rt.current_candidates().empty());
+}
+
 }  // namespace
 
 int main() {
@@ -532,6 +901,14 @@ int main() {
     test_query_expiry_releases_and_pending_confirmation_survives();
     test_expiry_during_partial_open_never_opens_transcriber();
     test_external_sequence_is_not_result_count_and_eof_drops_late_result();
+    test_duplicate_or_stale_start_preserves_active_session();
+    test_owned_handle_does_not_stop_new_model_session();
+    test_cancel_during_source_open_and_transcriber_open();
+    test_cancel_during_read_or_feed_drops_late_completion();
+    test_new_out_of_band_session_rejects_old_in_flight_result();
+    test_close_never_holds_state_lock_and_blocks_new_borrow();
+    test_expiry_during_candidate_reverification();
+    test_expiry_during_eof_read_closes_without_stale_candidate();
     std::cout << "test_voice_runtime: ALL CHECKS PASSED (Release-safe REQUIRE)\n";
     return 0;
 }

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace hagemi::voice_runtime {
@@ -27,6 +28,7 @@ enum class RuntimeStatus {
     CandidateAlreadySelected,
     InvalidState,
     InternalError,
+    OperationInFlight,
 };
 
 inline const char* runtime_status_name(RuntimeStatus s) noexcept {
@@ -48,6 +50,7 @@ inline const char* runtime_status_name(RuntimeStatus s) noexcept {
         case RuntimeStatus::CandidateAlreadySelected: return "candidate_already_selected";
         case RuntimeStatus::InvalidState: return "invalid_state";
         case RuntimeStatus::InternalError: return "internal_error";
+        case RuntimeStatus::OperationInFlight: return "operation_in_flight";
     }
     return "internal_error";
 }
@@ -87,7 +90,10 @@ struct SyntheticPcmChunk {
 };
 
 // Injected synthetic PCM16 input source interface.
-// close() MUST be idempotent and noexcept.
+// close() MUST be idempotent and noexcept. All callbacks are serialized by
+// the coordinator; cancellation invalidates logical state immediately but
+// defers close until an in-flight callback returns. There is no physical
+// interrupt contract here: never adapt these fixtures directly to real I/O.
 class ISyntheticAudioSource {
 public:
     virtual ~ISyntheticAudioSource() = default;
@@ -102,7 +108,10 @@ public:
 };
 
 // Injected virtual transcription service interface (NO real network/ASR calls).
-// close() MUST be idempotent and noexcept.
+// close() MUST be idempotent and noexcept. All callbacks are serialized by
+// the coordinator; cancellation invalidates logical state immediately but
+// defers close until an in-flight callback returns. There is no physical
+// interrupt contract here: never adapt these fixtures directly to real I/O.
 class IVirtualTranscriber {
 public:
     virtual ~IVirtualTranscriber() = default;
@@ -130,13 +139,13 @@ struct RuntimeOpResult {
     RuntimeStatus status = RuntimeStatus::Ok;
     hagemi::voice_session::VoiceStatus session_status =
         hagemi::voice_session::VoiceStatus::Ok;
-    std::string status_code = "ok";
+    std::string_view status_code = "ok";
 
     bool ok() const noexcept { return status == RuntimeStatus::Ok; }
 
     static RuntimeOpResult make(RuntimeStatus rs,
                                 hagemi::voice_session::VoiceStatus vs =
-                                    hagemi::voice_session::VoiceStatus::Ok) {
+                                    hagemi::voice_session::VoiceStatus::Ok) noexcept {
         RuntimeOpResult r;
         r.status = rs;
         r.session_status = vs;

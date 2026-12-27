@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Threads REQUIRED)
 
-# Read-only reuse of src/voice_session public headers.
+# Reuse of src/voice_session public headers.
 set(HAGEMI_VOICE_SESSION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../voice_session"
     CACHE PATH "Path to src/voice_session headers")
 
@@ -41,3 +41,4 @@ endif()
 enable_testing()
 add_test(NAME test_voice_runtime COMMAND test_voice_runtime)
 add_test(NAME voice_runtime_fixture COMMAND voice_runtime_fixture)
+set_tests_properties(test_voice_runtime voice_runtime_fixture PROPERTIES TIMEOUT 30)
