@@ -1,0 +1,33 @@
+# Installer static data inventory (development slice)
+
+This read-only preflight introduces an explicit inventory for the future
+installer's static input-method data, not a production installer. It does
+not write, copy, install, register or execute any native binary.
+
+- 38 OpenCC JSON/OCD2 members are individually pinned by byte size and SHA-256.
+  Their source is the already locked x64 librime 1.19.0 MSVC dependency
+  archive, verified against SHA-256
+  `07723ebc2936dc0e711ed82551c3590348ebcd70cdf80ac76f3e747b5ddb09cc`.
+  Member hashes were calculated from the original archive after its whole-file
+  digest matched. The existing vendor acquisition publishes these exact paths
+  beneath `output/data/opencc/`.
+- 29 Rime recipe data files reuse the Git blob IDs and sizes in
+  `native-dependencies.lock.json`. The upstream `data/weasel.yaml`
+  Git blob and size are pinned from the exact Weasel 0.18.0 commit.
+- The seven recipe LICENSE blob IDs/sizes are historical source references,
+  not proof of complete corresponding-source or license payload distribution.
+  They must be acquired from the same commits and independently checked
+  before their notices can be shipped.
+- `verify_installer_data.py --native-output <fresh-build-output>` lists only
+  the 68 expected static data entries and reports the target `x64/data/`
+  path (data adjacent to the x64 service/deployer), exact observed size and
+  SHA-256. No user dictionaries, generated cache, fixture files, extra
+  subdirectories, links, case aliases, or altered bytes are accepted.
+- The code is not wired to the current developer preview. Its report is
+  input to a subsequent byte-verified staging implementation; it is not a
+  final package or a claim of complete PE loader, license, source, or
+  registration closure. Run only against an isolated new hosted build
+  output, never user profiles or installed software.
+- Offline tests cover synthetic valid/missing/extra/altered/linked
+  files, lock consistency, reserved paths and case collisions. The real
+  full 68-member hosted output check remains a future integration gate.
