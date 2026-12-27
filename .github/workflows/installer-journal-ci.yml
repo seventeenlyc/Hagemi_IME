@@ -1,0 +1,85 @@
+name: Installer transaction journal CI
+on:
+  push:
+    branches: ["ai/**", main]
+    paths:
+      - "src/installer_journal/**"
+      - "tests/test_install_journal*.cpp"
+      - ".github/workflows/installer-journal-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/installer_journal/**"
+      - "tests/test_install_journal*.cpp"
+      - ".github/workflows/installer-journal-ci.yml"
+permissions:
+  contents: read
+jobs:
+  journal:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+        if: runner.os == 'Windows'
+      - name: Build journal Debug and Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          for config in Debug Release; do
+            out="build-journal-$config"
+            cmake -S src/installer_journal -B "$out" -DCMAKE_BUILD_TYPE="$config"
+            cmake --build "$out" --config "$config" --parallel 2
+          done
+      - name: Linux journal model tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for config in Debug Release; do
+            ctest --test-dir "build-journal-$config" -C "$config" --output-on-failure --no-tests=error
+          done
+      - name: Windows model and actual journal store tests with isolated junction
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP ('hagemi-journal-junction-' + [guid]::NewGuid().ToString('N'))
+          $target = Join-Path $fixture 'target'
+          $link = Join-Path $fixture 'alias'
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          try {
+            New-Item -ItemType Directory -Path (Join-Path $target 'child') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $target 'child/sentinel.txt') -Value 'junction-safe' -Encoding ascii
+            New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+            $env:HAGEMI_JOURNAL_JUNCTION = $link
+            $env:HAGEMI_JOURNAL_JUNCTION_TARGET = $target
+            foreach ($config in @('Debug', 'Release')) {
+              ctest --test-dir "build-journal-$config" -C $config --output-on-failure --no-tests=error
+              if ($LASTEXITCODE -ne 0) { throw "Journal test failed: $config" }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $link) { [IO.Directory]::Delete($link) }
+            if ((Get-Content -LiteralPath (Join-Path $target 'child/sentinel.txt')) -ne 'junction-safe') {
+              throw 'Junction target sentinel changed'
+            }
+            Remove-Item -LiteralPath $fixture -Recurse
+          }
