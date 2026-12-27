@@ -72,17 +72,34 @@ try {
     $RuntimeAudit = @((Join-Path $PSScriptRoot 'verify_native_msvc_runtime.py'), '--components-dir', (Join-Path $NativeComponents 'Release'))
     if ($fixtureMode) { $RuntimeAudit += '--fixture' }
     $RuntimeEvidence = (Run-Native 'python' $RuntimeAudit | Out-String) | ConvertFrom-Json
-    $ExpectedRuntimeCount = if ($fixtureMode) { 4 } else { 2 }
+    $ExpectedRuntimeNames = @('hagemi_worker.exe', 'HagemiRegistrationTool.exe')
+    if ($fixtureMode) { $ExpectedRuntimeNames += @('hagemi_provider_fixture_worker.exe', 'HagemiRegistrationFixture.exe') }
     if ($RuntimeEvidence.direct_and_delay_known_msvc_families_absent -isnot [bool] -or
         -not $RuntimeEvidence.direct_and_delay_known_msvc_families_absent -or
-        $RuntimeEvidence.components -isnot [array] -or $RuntimeEvidence.components.Count -ne $ExpectedRuntimeCount) {
+        $RuntimeEvidence.loader_closure_verified -isnot [bool] -or $RuntimeEvidence.loader_closure_verified -or
+        $RuntimeEvidence.components -isnot [array] -or $RuntimeEvidence.components.Count -ne $ExpectedRuntimeNames.Count) {
         throw 'Native runtime audit report contract mismatch'
+    }
+    foreach ($ExpectedName in $ExpectedRuntimeNames) {
+        $Matched = @($RuntimeEvidence.components | Where-Object { $_.name -is [string] -and $_.name -ceq $ExpectedName })
+        if ($Matched.Count -ne 1 -or $Matched[0].sha256 -isnot [string] -or $Matched[0].sha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw "Invalid runtime audit digest for $ExpectedName"
+        }
     }
     Write-Host ($RuntimeEvidence | ConvertTo-Json -Depth 8)
     function Assert-RuntimeAuditedCopy {
         param([string]$SourceName, [string]$Destination)
         $Matched = @($RuntimeEvidence.components | Where-Object { $_.name -ceq $SourceName })
-        if ($Matched.Count -ne 1 -or $Matched[0].sha256 -notmatch '^[a-f0-9]{64}    $Weasel = Join-Path $Root 'vendor\weasel' 
+        if ($Matched.Count -ne 1 -or $Matched[0].sha256 -isnot [string] -or $Matched[0].sha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw "Missing runtime audit digest for $SourceName"
+        }
+        $Observed = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash
+        if ($Observed -ne $Matched[0].sha256) {
+            throw "Native runtime audited copy digest mismatch: $SourceName"
+        }
+        Write-Host "Native runtime audited copy digest matches: $SourceName"
+    }
+    $Weasel = Join-Path $Root 'vendor\weasel' 
     Push-Location $Weasel
     try {
         Run-Native 'git' @('submodule','update','--init','--recursive')
@@ -144,88 +161,6 @@ try {
         if ($fixtureMode) {
             Copy-Item (Join-Path $NativeComponents 'Release\HagemiRegistrationFixture.exe') output\
             Assert-RuntimeAuditedCopy 'HagemiRegistrationFixture.exe' (Join-Path $Weasel 'output\HagemiRegistrationFixture.exe')
-        } elseif (Test-Path 'output\HagemiRegistrationFixture.exe') {
-            throw 'Registration fixture unexpectedly present in production build'
-        }
-        foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe','output\hagemi_worker.exe','output\HagemiPreviewTestHost.exe')) {
-            if (!(Test-Path $file -PathType Leaf)) { throw "Expected native artifact missing: $file" }
-            $info = Get-Item $file
-            if ($info.Length -le 0) { throw "Empty native artifact: $file" }
-            Write-Host "Built $($info.Name), $($info.Length) bytes"
-        }
-        Write-Host 'Native Weasel x86/x64 experimental bridge build succeeded; no system registration performed.'
-    } finally { Pop-Location }
-} finally {
-    if ($Acquired) { $Mutex.ReleaseMutex() }
-    $Mutex.Dispose()
-}
-) {
-            throw "Missing runtime audit digest for $SourceName"
-        }
-        $Observed = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash
-        if ($Observed -ne $Matched[0].sha256) {
-            throw "Native runtime audited copy digest mismatch: $SourceName"
-        }
-        Write-Host "Native runtime audited copy digest matches: $SourceName"
-    }
-    $Weasel = Join-Path $Root 'vendor\weasel' 
-    Push-Location $Weasel
-    try {
-        Run-Native 'git' @('submodule','update','--init','--recursive')
-        Copy-Item env.vs2022.bat env.bat
-        $env:boost_version = '1.84.0'
-        $env:BOOST_ROOT = Join-Path $Weasel 'deps\boost_1_84_0'
-        $env:RELEASE_BUILD = '1'
-        $DependencyHelper = Join-Path $Root 'scripts\prepare_native_dependencies.py'
-        Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','boost')
-        if ($Toolchain.Major -eq 18) {
-            Build-HagemiBoostOnVs2026 $Toolchain $env:BOOST_ROOT
-        } else {
-            Run-Native 'cmd.exe' @('/c','build.bat','boost')
-        }
-        Assert-HagemiBoostReleaseLibraries $env:BOOST_ROOT
-        # Stable WinSparkle source and pinned patch from the Weasel commit.
-        Run-Native 'git' @('clone','--depth','1','--branch','v0.9.2','https://github.com/vslavik/winsparkle.git','winsparkle')
-        Push-Location winsparkle
-        try {
-            $sha = (& git rev-parse HEAD).Trim()
-            if ($LASTEXITCODE -ne 0 -or $sha -ne '9f43e81c1dfcdacd4e8f24a2503d332870ae6ab8') { throw "WinSparkle pin mismatch: $sha" }
-            Run-Native 'git' @('submodule','update','--init','--recursive')
-            Run-Native 'git' @('apply','..\bundled_winsparkle.patch')
-            Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','winsparkle')
-            Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=x64','-p:PlatformToolset=v143','WinSparkle.sln')
-            Run-Native 'msbuild' @('-m','-t:Build','-p:Configuration=Release','-p:Platform=Win32','-p:PlatformToolset=v143','WinSparkle.sln')
-        } finally { Pop-Location }
-        Copy-Item winsparkle\x64\Release\WinSparkle.dll output\
-        Copy-Item winsparkle\x64\Release\WinSparkle.lib lib64\
-        Copy-Item winsparkle\Release\WinSparkle.dll output\Win32\
-        Copy-Item winsparkle\Release\WinSparkle.lib lib\
-        # Verify the exact locked x86/x64 core/deps archives before extracting;
-        # never invoke upstream get-rime.ps1 (user config / running-server side effects).
-        Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','rime')
-        # Install the same default data package set from pinned Git objects, no mutable
-        # recipe download or execution. Required files prevent build.bat fallback.
-        Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','data')
-        Run-Native 'cmd.exe' @('/c','build.bat','weasel')
-        if (Test-Path -LiteralPath 'output\WeaselLanguageProfile.ps1') {
-            throw 'Retired language-profile script unexpectedly copied during native build'
-        }
-        if ($fixtureMode) {
-            $fixtureWorker = Join-Path $NativeComponents 'Release\hagemi_provider_fixture_worker.exe'
-            $destination = Join-Path $Weasel 'output\hagemi_worker.exe'
-            Copy-Item -LiteralPath $fixtureWorker -Destination $destination
-            if ((Get-FileHash $fixtureWorker).Hash -ne (Get-FileHash $destination).Hash) {
-                throw 'Fixture Worker copy digest mismatch'
-            }
-            Write-Host 'Hosted isolated provider runtime fixture Worker selected (no live transport)'
-        } else {
-            Copy-Item (Join-Path $NativeComponents 'Release\hagemi_worker.exe') output\
-        }
-        Copy-Item (Join-Path $NativeComponents 'Release\HagemiPreviewTestHost.exe') output\
-        Copy-Item (Join-Path $NativeComponents 'Release\HagemiTsfRegistrationSmoke.exe') output\
-        Copy-Item (Join-Path $NativeComponents 'Release\HagemiRegistrationTool.exe') output\
-        if ($fixtureMode) {
-            Copy-Item (Join-Path $NativeComponents 'Release\HagemiRegistrationFixture.exe') output\
         } elseif (Test-Path 'output\HagemiRegistrationFixture.exe') {
             throw 'Registration fixture unexpectedly present in production build'
         }
