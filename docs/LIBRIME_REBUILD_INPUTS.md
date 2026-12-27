@@ -19,7 +19,11 @@ Run `python scripts/verify_librime_rebuild_inputs.py --archive-dir <fresh-dir>`.
 The verifier hashes each archive before inspecting it, checks bounded tar entry
 inventory and archive-root identity, rejects invalid or colliding Windows paths
 and non-regular members, and validates exact license bytes. It invokes 7-Zip only
-for the exact reviewed official Boost archive's license member, not installation.
+for the exact reviewed official Boost archive's license member, not installation. Windows
+holds a no-write/no-delete shared-read handle across the hash and external decode,
+compares file/parent identity before and after, and limits decoder stdout. The
+external decoder still reopens the path, not the original handle; the workflow uses
+a fresh caller-controlled directory and does not claim hostile-directory isolation.
 `--poc-only` restricts verification to the eight PoC inputs; it still cannot declare
 production readiness. Hosted PR/main CI archives only the JSON evidence report.
 This workflow does not compile any dependency, extract a payload tree, change the
@@ -34,3 +38,4 @@ archive license members are included in the candidate evidence. The vendored
 RapidJSON and TCLAP notice/source inventory and other transitive dependencies still
 need independent review. OpenCC dictionary generation/attribution, full corresponding
 source and final installer output binding remain unproven. No public formal distribution.
+

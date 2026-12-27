@@ -1,5 +1,6 @@
 import hashlib
 import io
+import os
 import pathlib
 import sys
 import tarfile
@@ -47,6 +48,61 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(lock["enable_librime_lua"])
         self.assertEqual(len(lock["archives"]), 10)
         self.assertEqual(sum(a["role"] == "poc_runtime" for a in lock["archives"]), 8)
+
+    def test_lock_crlf_variant_rejected(self):
+        raw = v.LOCK.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), v.LOCK_SHA256)
+        self.assertNotIn(b"\r\n", raw)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "lock.json"
+            path.write_bytes(raw.replace(b"\n", b"\r\n"))
+            with self.assertRaisesRegex(ValueError, "lock digest mismatch"):
+                v.load_lock(path)
+
+    def test_hardlink_rejected_before_decoding(self):
+        data = fixture(ROWS)
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d).resolve()
+            path = root / "fixture.tar.gz"
+            path.write_bytes(data)
+            os.link(path, root / "alias")
+            with patch.object(v, "verify_tar") as decoder:
+                with self.assertRaisesRegex(ValueError, "linked or unexpected"):
+                    v.verify_archive(path, entry(data))
+                decoder.assert_not_called()
+
+    def test_archive_replacement_during_decode(self):
+        data = b"fixture archive only"
+        e = {**entry(data), "name": "boost_1_92_0.7z", "format": "7z"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory).resolve()
+            p = root / e["name"]
+            other = root / "replacement"
+            p.write_bytes(data)
+            other.write_bytes(data[:-1] + b"!")
+            def attempt(args, limit):
+                if os.name == "nt":
+                    with self.assertRaises(OSError):
+                        other.replace(p)
+                    with self.assertRaises(OSError):
+                        with p.open("r+b"):
+                            pass
+                    self.assertEqual(p.read_bytes(), data)
+                else:
+                    other.replace(p)
+                return LICENSE
+            with patch.object(v, "bounded_output", side_effect=attempt):
+                if os.name == "nt":
+                    self.assertEqual(v.verify_archive(p, e)["licenses"], {"LICENSE": REF["sha256"]})
+                else:
+                    with self.assertRaisesRegex(ValueError, "archive (changed|identity changed)"):
+                        v.verify_archive(p, e)
+
+    def test_decoder_output_bound(self):
+        args = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'1234')"]
+        self.assertEqual(v.bounded_output(args, 4), b"1234")
+        with self.assertRaisesRegex(ValueError, "output exceeded"):
+            v.bounded_output(args, 3)
 
     def test_valid_and_mutated_archive(self):
         data = fixture(ROWS)
@@ -98,8 +154,7 @@ class ArchiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             p = pathlib.Path(directory).resolve()/e["name"]
             p.write_bytes(data)
-            with patch.object(v.subprocess, "run") as call:
-                call.return_value.stdout = LICENSE
+            with patch.object(v, "bounded_output", return_value=LICENSE) as call:
                 self.assertEqual(v.verify_archive(p,e)["licenses"], {"LICENSE":REF["sha256"]})
                 call.assert_called_once()
                 p.write_bytes(data[:-1]+b"!")

@@ -4,6 +4,8 @@ A successful check describes these *candidate* inputs only. It cannot establish
 the corresponding source for the legacy binary preview or authorize publication.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -41,7 +43,66 @@ def load_lock(path=LOCK):
 
 
 def file_id(st):
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_nlink)
+
+
+def snapshot(st):
+    # Compare timestamps only within the same metadata API, not lstat vs fstat.
+    return (file_id(st), st.st_mtime_ns, st.st_ctime_ns)
+
+
+@contextmanager
+def locked_archive(path):
+    if os.name != "nt":
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            yield stream
+        return
+
+    # Windows: hold a read handle with no write/delete sharing while hashing
+    # and (for Boost only) the separately opened 7-Zip decoder reads this file.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                       ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    handle = create(str(path), 0x80000000, 0x00000001, None, 3, 0x00200080, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        close(handle)
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        yield stream
+
+
+def bounded_output(args, limit, timeout=120):
+    """Read at most limit+1 bytes; terminate on excess output or timeout."""
+    if type(limit) is not int or not 0 < limit <= 256 * 1024:
+        raise ValueError("unexpected decoder output bound")
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(proc.stdout.read, limit + 1)
+            try:
+                raw = future.result(timeout=timeout)
+                if len(raw) > limit:
+                    raise ValueError("candidate decoder output exceeded")
+                if proc.wait(timeout=timeout) != 0:
+                    raise ValueError("candidate decoder failed")
+                return raw
+            except BaseException:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                raise
 
 
 def ordinary(path, directory=False):
@@ -123,16 +184,15 @@ def verify_tar(stream, entry):
 
 def verify_archive(path, entry, sevenzip="7z"):
     path = Path(path).absolute()
-    for parent in reversed(path.parents):
-        ordinary(parent, True)
+    parent_ids = {parent: file_id(ordinary(parent, True))[:2] for parent in reversed(path.parents)}
     if path.name != entry["name"]:
         raise ValueError("candidate archive filename mismatch")
     before = ordinary(path)
     if before.st_size != entry["size"]:
         raise ValueError("candidate archive size mismatch")
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
-        if file_id(os.fstat(stream.fileno())) != file_id(before):
+    with locked_archive(path) as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or file_id(opened) != file_id(before):
             raise ValueError("candidate archive identity mismatch")
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if digest != entry["sha256"]:
@@ -145,19 +205,18 @@ def verify_archive(path, entry, sevenzip="7z"):
             licenses = {}
             for ref in entry["license_members"]:
                 name = entry["root"] + "/" + ref["path"]
-                result = subprocess.run([sevenzip, "e", "-so", "-bd", str(path), name],
-                                        check=True, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, timeout=120)
-                digest_member(result.stdout, ref)
+                raw = bounded_output([sevenzip, "e", "-so", "-bd", str(path), name], ref["size"])
+                digest_member(raw, ref)
                 licenses[ref["path"]] = ref["sha256"]
         else:
             raise ValueError("unsupported reviewed archive format")
-        if file_id(os.fstat(stream.fileno())) != file_id(before):
+        if snapshot(os.fstat(stream.fileno())) != snapshot(opened):
             raise ValueError("candidate archive changed")
-    for parent in reversed(path.parents):
-        ordinary(parent, True)
-    if file_id(ordinary(path)) != file_id(before):
-        raise ValueError("candidate archive identity changed")
+        for parent, expected in parent_ids.items():
+            if file_id(ordinary(parent, True))[:2] != expected:
+                raise ValueError("candidate parent identity changed")
+        if snapshot(ordinary(path)) != snapshot(before):
+            raise ValueError("candidate archive identity changed")
     return {"name": entry["name"], "commit": entry["commit"], "role": entry["role"],
             "sha256": digest, "size": entry["size"], "licenses": licenses}
 
