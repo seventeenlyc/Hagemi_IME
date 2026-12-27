@@ -69,6 +69,36 @@ try {
             '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF', '-DHAGEMI_BUILD_INSTALLER_REGISTRATION_FIXTURE=OFF')
     }
     Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
+    $RuntimeAudit = @((Join-Path $PSScriptRoot 'verify_native_msvc_runtime.py'), '--components-dir', (Join-Path $NativeComponents 'Release'))
+    if ($fixtureMode) { $RuntimeAudit += '--fixture' }
+    $RuntimeEvidence = (Run-Native 'python' $RuntimeAudit | Out-String) | ConvertFrom-Json
+    $ExpectedRuntimeNames = @('hagemi_worker.exe', 'HagemiRegistrationTool.exe')
+    if ($fixtureMode) { $ExpectedRuntimeNames += @('hagemi_provider_fixture_worker.exe', 'HagemiRegistrationFixture.exe') }
+    if ($RuntimeEvidence.direct_and_delay_known_msvc_families_absent -isnot [bool] -or
+        -not $RuntimeEvidence.direct_and_delay_known_msvc_families_absent -or
+        $RuntimeEvidence.loader_closure_verified -isnot [bool] -or $RuntimeEvidence.loader_closure_verified -or
+        $RuntimeEvidence.components -isnot [array] -or $RuntimeEvidence.components.Count -ne $ExpectedRuntimeNames.Count) {
+        throw 'Native runtime audit report contract mismatch'
+    }
+    foreach ($ExpectedName in $ExpectedRuntimeNames) {
+        $Matched = @($RuntimeEvidence.components | Where-Object { $_.name -is [string] -and $_.name -ceq $ExpectedName })
+        if ($Matched.Count -ne 1 -or $Matched[0].sha256 -isnot [string] -or $Matched[0].sha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw "Invalid runtime audit digest for $ExpectedName"
+        }
+    }
+    Write-Host ($RuntimeEvidence | ConvertTo-Json -Depth 8)
+    function Assert-RuntimeAuditedCopy {
+        param([string]$SourceName, [string]$Destination)
+        $Matched = @($RuntimeEvidence.components | Where-Object { $_.name -ceq $SourceName })
+        if ($Matched.Count -ne 1 -or $Matched[0].sha256 -isnot [string] -or $Matched[0].sha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw "Missing runtime audit digest for $SourceName"
+        }
+        $Observed = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash
+        if ($Observed -ne $Matched[0].sha256) {
+            throw "Native runtime audited copy digest mismatch: $SourceName"
+        }
+        Write-Host "Native runtime audited copy digest matches: $SourceName"
+    }
     $Weasel = Join-Path $Root 'vendor\weasel' 
     Push-Location $Weasel
     try {
@@ -118,15 +148,19 @@ try {
             if ((Get-FileHash $fixtureWorker).Hash -ne (Get-FileHash $destination).Hash) {
                 throw 'Fixture Worker copy digest mismatch'
             }
+            Assert-RuntimeAuditedCopy 'hagemi_provider_fixture_worker.exe' $destination
             Write-Host 'Hosted isolated provider runtime fixture Worker selected (no live transport)'
         } else {
             Copy-Item (Join-Path $NativeComponents 'Release\hagemi_worker.exe') output\
+            Assert-RuntimeAuditedCopy 'hagemi_worker.exe' (Join-Path $Weasel 'output\hagemi_worker.exe')
         }
         Copy-Item (Join-Path $NativeComponents 'Release\HagemiPreviewTestHost.exe') output\
         Copy-Item (Join-Path $NativeComponents 'Release\HagemiTsfRegistrationSmoke.exe') output\
         Copy-Item (Join-Path $NativeComponents 'Release\HagemiRegistrationTool.exe') output\
+        Assert-RuntimeAuditedCopy 'HagemiRegistrationTool.exe' (Join-Path $Weasel 'output\HagemiRegistrationTool.exe')
         if ($fixtureMode) {
             Copy-Item (Join-Path $NativeComponents 'Release\HagemiRegistrationFixture.exe') output\
+            Assert-RuntimeAuditedCopy 'HagemiRegistrationFixture.exe' (Join-Path $Weasel 'output\HagemiRegistrationFixture.exe')
         } elseif (Test-Path 'output\HagemiRegistrationFixture.exe') {
             throw 'Registration fixture unexpectedly present in production build'
         }
