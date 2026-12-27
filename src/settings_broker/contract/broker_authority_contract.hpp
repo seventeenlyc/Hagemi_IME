@@ -58,6 +58,8 @@ public:
         clear_tracked_locked();
         snapshot_ = AuthoritySnapshot{};
         snapshot_.broker_instance_id = new_instance_id;
+        published_snapshot_ = snapshot_;
+        publication_status_ = ContractStatus::Uninitialized;
         highest_seen_instance_ = new_instance_id;
         current_session_seq_ = 0U;
         current_revision_ = 0U;
@@ -105,45 +107,51 @@ public:
             fail_closed_locked();
             return ContractResult::make(ContractStatus::GenerationOutOfOrder);
         }
-        if (snapshot_.config_generation != 0U &&
-            next.config_generation == snapshot_.config_generation) {
-            if (next != snapshot_) {
+        if (published_snapshot_.config_generation != 0U &&
+            next.config_generation == published_snapshot_.config_generation) {
+            if (next != published_snapshot_) {
                 fail_closed_locked();
                 return ContractResult::make(ContractStatus::GenerationConflict);
             }
-            // Identical idempotent replay: re-check availability & expiry.
-            if (!next.available) {
-                fail_closed_locked();
-                return ContractResult::make(ContractStatus::AuthorityUnavailable);
+            // An exact replay never changes runtime state or extends the TTL.
+            // A rejected publication stays rejected; revoke/fault cannot be undone by replay.
+            if (publication_status_ != ContractStatus::Ok) {
+                return ContractResult::make(publication_status_);
             }
             if (next.expires_at_ms <= now) {
                 fail_closed_locked();
                 return ContractResult::make(ContractStatus::SnapshotExpired);
             }
+            if (!snapshot_.available) {
+                return ContractResult::make(ContractStatus::AuthorityUnavailable);
+            }
+            if (next.effective_enabled && !snapshot_.effective_enabled) {
+                return ContractResult::make(ContractStatus::AuthorityDisabled);
+            }
             return ContractResult::make(ContractStatus::Ok);
         }
 
-        // Advance generation. If disabling or unavailable or expired, fail-closed & revoke all.
+        // Keep the exact published record immutable throughout this generation.
+        // Runtime revocation/failure modifies only the effective copy.
         highest_seen_generation_ = next.config_generation;
-        if (!next.available) {
-            snapshot_ = next;
-            snapshot_.effective_enabled = false;
-            clear_tracked_locked();
-            return ContractResult::make(ContractStatus::AuthorityUnavailable);
-        }
-        if (next.expires_at_ms <= now) {
-            snapshot_ = next;
-            snapshot_.effective_enabled = false;
-            clear_tracked_locked();
-            return ContractResult::make(ContractStatus::SnapshotExpired);
-        }
-
-        // Advancing to a new generation invalidates old-generation requests & candidates.
+        published_snapshot_ = next;
+        publication_status_ = ContractStatus::Ok;
         clear_tracked_locked();
         snapshot_ = next;
-        if (next.expires_at_ms - now > ContractLimits::kMaxAuthorityTtlMs) {
+        if (!next.available) {
+            publication_status_ = ContractStatus::AuthorityUnavailable;
             fail_closed_locked();
-            return ContractResult::make(ContractStatus::InvalidInput);
+            return ContractResult::make(publication_status_);
+        }
+        if (next.expires_at_ms <= now) {
+            publication_status_ = ContractStatus::SnapshotExpired;
+            fail_closed_locked();
+            return ContractResult::make(publication_status_);
+        }
+        if (next.expires_at_ms - now > ContractLimits::kMaxAuthorityTtlMs) {
+            publication_status_ = ContractStatus::InvalidInput;
+            fail_closed_locked();
+            return ContractResult::make(publication_status_);
         }
         return ContractResult::make(ContractStatus::Ok);
     }
@@ -188,12 +196,14 @@ public:
         snapshot_.effective_enabled = effective_enabled;
         snapshot_.available = true;
         snapshot_.expires_at_ms = now + ttl_ms;
+        published_snapshot_ = snapshot_;
+        publication_status_ = ContractStatus::Ok;
         out_new_generation = next_gen;
         return ContractResult::make(ContractStatus::Ok);
     }
 
     // Trusted controller revokes all issued requests AND pending candidates simultaneously.
-    void revoke_all() noexcept {
+    void revoke_all() {
         std::lock_guard<std::mutex> lock(mutex_);
         snapshot_.effective_enabled = false;
         clear_tracked_locked();
@@ -228,6 +238,9 @@ public:
         if (session_seq == 0U || revision == 0U || request_ttl_ms == 0U) {
             return ContractResult::make(ContractStatus::InvalidInput);
         }
+        if (request_ttl_ms > ContractLimits::kMaxRequestTtlMs) {
+            return ContractResult::make(ContractStatus::InvalidInput);
+        }
         if (next_request_id_ == 0U ||
             next_request_id_ == std::numeric_limits<std::uint64_t>::max()) {
             overflow_halted_ = true;
@@ -238,9 +251,6 @@ public:
             overflow_halted_ = true;
             fail_closed_locked();
             return ContractResult::make(ContractStatus::OverflowHalted);
-        }
-        if (request_ttl_ms > ContractLimits::kMaxRequestTtlMs) {
-            return ContractResult::make(ContractStatus::InvalidInput);
         }
         if (session_seq < current_session_seq_ ||
             (session_seq == current_session_seq_ && revision < current_revision_)) {
@@ -344,7 +354,7 @@ public:
         // Strict single-use commit.
         req->used = true;
         cand->consumed = true;
-        out_payload = cand->payload.text;
+        out_payload = std::move(cand->payload.text);
         return ContractResult::make(ContractStatus::Ok);
     }
 
@@ -439,7 +449,9 @@ private:
 
     const IMonotonicClock& clock_;
     mutable std::mutex mutex_;
-    AuthoritySnapshot snapshot_;
+    AuthoritySnapshot snapshot_;  // Effective runtime state.
+    AuthoritySnapshot published_snapshot_;  // Exact trusted publication, not mutated by failure.
+    ContractStatus publication_status_ = ContractStatus::Uninitialized;
     bool initialized_ = false;
     bool overflow_halted_ = false;
     bool has_last_now_ = false;

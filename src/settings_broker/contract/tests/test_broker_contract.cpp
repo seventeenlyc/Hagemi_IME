@@ -253,6 +253,69 @@ void test_current_snapshot_expiry_and_ttl_limit() {
     REQUIRE(c.update_snapshot({10,4,true,true,3000}).status==ContractStatus::OverflowHalted);
 }
 
+void test_publication_identity_survives_revocation_fault_and_expiry() {
+    FakeClock clock;
+    BrokerAuthorityContract c(clock);
+    REQUIRE(c.begin_new_instance(1).ok());
+    AuthoritySnapshot s{1,1,true,true,5000};
+    REQUIRE(c.update_snapshot(s).ok());
+    c.revoke_all();
+    REQUIRE(c.update_snapshot(s).status == ContractStatus::AuthorityDisabled);
+    auto mutated = s;
+    mutated.effective_enabled = false;
+    REQUIRE(c.update_snapshot(mutated).status == ContractStatus::GenerationConflict);
+    REQUIRE(c.update_snapshot(s).status == ContractStatus::AuthorityUnavailable);
+    REQUIRE(!c.current_snapshot().effective_enabled);
+    s.config_generation = 2;
+    REQUIRE(c.update_snapshot(s).ok());
+    clock.set(5000);
+    REQUIRE(!c.is_effective_enabled());
+    REQUIRE(c.update_snapshot(s).status == ContractStatus::SnapshotExpired);
+    auto conflict = s;
+    conflict.available = false;
+    REQUIRE(c.update_snapshot(conflict).status == ContractStatus::GenerationConflict);
+    s.config_generation = 3;
+    s.expires_at_ms = 7000;
+    REQUIRE(c.update_snapshot(s).ok());
+    c.revoke_all();
+    REQUIRE(c.update_snapshot(s).status == ContractStatus::AuthorityDisabled);
+    REQUIRE(!c.is_effective_enabled());
+}
+
+void test_rejected_publication_cannot_be_replayed_to_recover() {
+    FakeClock clock;
+    BrokerAuthorityContract c(clock);
+    REQUIRE(c.begin_new_instance(1).ok());
+    AuthoritySnapshot s{1,1,true,true,11001};
+    REQUIRE(c.update_snapshot(s).status == ContractStatus::InvalidInput);
+    clock.advance(1);
+    REQUIRE(c.update_snapshot(s).status == ContractStatus::InvalidInput);
+    REQUIRE(!c.is_effective_enabled());
+    s.config_generation = 2;
+    REQUIRE(c.update_snapshot(s).ok());
+    std::uint64_t gen = 0;
+    REQUIRE(c.advance_generation(true, 1000, gen).ok());
+    auto published = c.current_snapshot();
+    REQUIRE(gen == 3);
+    c.revoke_all();
+    REQUIRE(c.update_snapshot(published).status == ContractStatus::AuthorityDisabled);
+    REQUIRE(!c.is_effective_enabled());
+}
+
+void test_invalid_request_ttl_does_not_halt_authority() {
+    FakeClock clock;
+    clock.set(std::numeric_limits<std::uint64_t>::max()-500);
+    BrokerAuthorityContract c(clock);
+    REQUIRE(c.begin_new_instance(1).ok());
+    REQUIRE(c.update_snapshot({1,1,true,true,clock.ms+400}).ok());
+    BoundRequestId req;
+    REQUIRE(c.issue_request(1,1,std::numeric_limits<std::uint64_t>::max(),req).status ==
+            ContractStatus::InvalidInput);
+    REQUIRE(!req.is_well_formed());
+    REQUIRE(c.is_effective_enabled());
+    REQUIRE(c.issue_request(1,1,100,req).ok());
+}
+
 void test_concurrent_consume_exactly_once() {
     FakeClock clock;
     BrokerAuthorityContract c(clock);
@@ -283,6 +346,9 @@ int main() {
     test_overflow_halts_instead_of_wrapping();
     test_instance_aba_and_latest_request_gate();
     test_current_snapshot_expiry_and_ttl_limit();
+    test_publication_identity_survives_revocation_fault_and_expiry();
+    test_rejected_publication_cannot_be_replayed_to_recover();
+    test_invalid_request_ttl_does_not_halt_authority();
     test_concurrent_consume_exactly_once();
     std::cout << "test_broker_contract: ALL CHECKS PASSED (Release-safe REQUIRE)\n";
     return 0;
