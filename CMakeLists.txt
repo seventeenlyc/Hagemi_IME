@@ -5,6 +5,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# All targets in this CMake project share the same CRT to keep the
+# production worker and registration helper free of app-local MSVC DLLs.
+# CMP0091 is NEW under the minimum CMake version above.
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 add_library(hagemi_ime_headers INTERFACE)
 target_include_directories(hagemi_ime_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
