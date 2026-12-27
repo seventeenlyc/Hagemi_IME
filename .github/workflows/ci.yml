@@ -297,13 +297,16 @@ jobs:
           HAGEMI_NATIVE_PROVIDER_FIXTURE: "1"
         run: ./scripts/build_weasel_native.ps1
       - name: Verify actual pinned static data inventory (read-only)
+        id: static_data
         shell: pwsh
         run: |
           $report = Join-Path $env:RUNNER_TEMP 'hagemi-static-data-report.json'
           python scripts/verify_installer_data.py --native-output vendor/weasel/output > $report
           if ($LASTEXITCODE -ne 0) { throw 'Actual static data verification failed' }
           $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-          if (-not $result.static_data_only -or $result.license_payload_verified -or $result.assets.Count -ne 68) {
+          if (($result.static_data_only -isnot [bool]) -or (-not $result.static_data_only) -or
+              ($result.license_payload_verified -isnot [bool]) -or $result.license_payload_verified -or
+              ($result.assets -isnot [array]) -or $result.assets.Count -ne 68) {
             throw 'Incorrect static data report contract'
           }
           Write-Output ("Verified actual static data: {0}/68 entries; license payload not verified" -f $result.assets.Count)
@@ -323,6 +326,6 @@ jobs:
           & ./vendor/weasel/output/WeaselDeployer.exe --hagemi-panel-smoke
           if ($LASTEXITCODE -ne 0) { throw "Native panel smoke failed: $LASTEXITCODE" }
       - name: Isolated native registration and TSF scope test
-        if: ${{ !cancelled() && steps.native_build.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.native_build.conclusion == 'success' && steps.static_data.conclusion == 'success' }}
         shell: pwsh
         run: ./scripts/test_weasel_isolated.ps1
