@@ -48,7 +48,7 @@ bool safe_path(const fs::path& p,bool file) {
   }
   return true;
 }
-bool correct_pe(const fs::path& p,Arch a) {
+bool correct_pe(const fs::path& p,Arch a,bool dll_image=true) {
   std::ifstream in(p,std::ios::binary);
   std::array<unsigned char,64> dos{};
   if (!in.read(reinterpret_cast<char*>(dos.data()),dos.size()) || dos[0]!='M'||dos[1]!='Z') return false;
@@ -61,7 +61,7 @@ bool correct_pe(const fs::path& p,Arch a) {
   const unsigned machine=unsigned(pe[4]) | unsigned(pe[5])<<8;
   const unsigned magic=unsigned(pe[24]) | unsigned(pe[25])<<8;
   const unsigned flags=unsigned(pe[22]) | unsigned(pe[23])<<8;
-  return (flags&0x2000) && (a==Arch::x64 ? machine==0x8664&&magic==0x20b : machine==0x14c&&magic==0x10b);
+  return bool(flags&0x2000)==dll_image && (a==Arch::x64 ? machine==0x8664&&magic==0x20b : machine==0x14c&&magic==0x10b);
 }
 std::wstring value(HKEY key,LPCWSTR name,bool& ok) {
   DWORD type=0, bytes=0;
@@ -82,10 +82,17 @@ fs::path known_program_files() {
   fs::path result(raw); CoTaskMemFree(raw); return result;
 }
 fs::path system_directory(bool x86) {
+  // This helper is exclusively x64 (enforced by wmain). Use the machine
+  // Windows directory, not an inherited environment variable or a WOW64
+  // directory API result, and select the fixed architecture suffix. The
+  // same explicit two paths are exercised by the existing native smoke.
   wchar_t path[32768]{};
-  UINT len=x86?GetSystemWow64DirectoryW(path,32768):GetSystemDirectoryW(path,32768);
-  if (!len||len>=32768) throw std::runtime_error("Windows system directory unavailable");
-  return fs::path(path);
+  const UINT len=GetSystemWindowsDirectoryW(path,32768);
+  if (!len||len>=32768) throw std::runtime_error("Windows root unavailable");
+  const fs::path root(std::wstring(path,len));
+  if (!root.is_absolute() || !root.has_root_name())
+    throw std::runtime_error("Windows root not absolute");
+  return root/(x86?L"SysWOW64":L"System32");
 }
 // System executables can have Windows-managed reparse metadata (e.g.
 // servicing/compression). Resolve the OS-supplied path through a handle,
@@ -297,9 +304,10 @@ class WindowsBackend final: public RegistrationBackend {
       }
 #endif
       const auto program=system_directory(a==Arch::x86)/L"regsvr32.exe";
-      if (!verified_system_program(program)) {
+      if (!verified_system_program(program)||!correct_pe(program,a,false)) {
 #ifdef HAGEMI_REGISTRATION_FIXTURE
-        std::cerr << "fixture rejected system regsvr32 path\n";
+        std::wcerr << L"fixture rejected system regsvr32 path or architecture: "
+                   << program.wstring() << L"\n";
 #endif
         return false;
       }
