@@ -234,6 +234,26 @@ class InstallerPackageSliceTests(unittest.TestCase):
             self.assertEqual(m["status"], "fail")
             self.assertTrue(any(f["code"] == "MISSING_LICENSE" for f in m["findings"]))
 
+    def test_license_asset_must_be_independent_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tp.dll").write_bytes(build_synthetic_pe("x64"))
+            (root / "other.dll").write_bytes(build_synthetic_pe("x64"))
+            (root / "blank.txt").write_text("  \n", encoding="utf-8")
+            (root / "binary.txt").write_bytes(b"\x00\xff")
+            (root / "license.txt").write_text("MIT License\n", encoding="utf-8")
+            for name in ("tp.dll", "other.dll", "blank.txt", "binary.txt", "license.txt"):
+                with self.subTest(name=name):
+                    assets = [{"source_path": "tp.dll", "target_path": "tp.dll", "arch": "x64",
+                               "is_third_party": True, "license_id": "MIT", "license_file": name}]
+                    if name != "tp.dll":
+                        assets.append({"source_path": name, "target_path": name,
+                                       "arch": "x64" if name.endswith(".dll") else "data"})
+                    result = ips.build_and_verify_manifest({"assets": assets}, root)
+                    self.assertEqual(result["status"], "pass" if name == "license.txt" else "fail")
+                    if name != "license.txt":
+                        self.assertTrue(any(f["code"] == "MISSING_LICENSE" for f in result["findings"]))
+
     def test_bad_directory_size_and_missing_terminator(self):
         for arch, opt in (("x86", 96), ("x64", 112)):
             for delay, index, width in ((False, 1, 20), (True, 13, 32)):

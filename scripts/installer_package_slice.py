@@ -230,6 +230,7 @@ def build_and_verify_manifest(spec: Any, source_root: Path) -> dict[str, Any]:
 
     findings: list[dict[str, str]] = []
     records: list[dict[str, Any]] = []
+    text_sources: set[str] = set()
     audit_assets: list[dict[str, Any]] = []
     seen_targets: dict[str, str] = {}
     seen_sources: dict[str, str] = {}
@@ -304,15 +305,6 @@ def build_and_verify_manifest(spec: Any, source_root: Path) -> dict[str, Any]:
                 findings.append(
                     _finding("MISSING_LICENSE", dst_rel, f"invalid license_file: {lic_err}")
                 )
-            else:
-                try:
-                    lic_abs = _owned_file(root_resolved, license_file)
-                    if not _read_bounded(lic_abs).strip():
-                        raise ManifestInputError("empty license")
-                except (OSError, ManifestInputError):
-                    findings.append(
-                        _finding("MISSING_LICENSE", dst_rel, f"license_file not found: {license_file}")
-                    )
 
         size_bytes = len(data)
         sha256_hex = hashlib.sha256(data).hexdigest()
@@ -369,14 +361,20 @@ def build_and_verify_manifest(spec: Any, source_root: Path) -> dict[str, Any]:
                 }
             )
 
+        if not is_pe:
+            try:
+                decoded = data.decode("utf-8-sig")
+                if decoded.strip() and all(c.isprintable() or c in "\r\n\t" for c in decoded):
+                    text_sources.add(src_rel)
+            except UnicodeError:
+                pass
         records.append(rec)
 
     findings.extend(_detect_file_dir_conflicts(valid_targets))
 
-    packed_sources = {rec["source_path"] for rec in records}
     for rec in records:
-        if rec["is_third_party"] and rec["license_file"] not in packed_sources:
-            findings.append(_finding("MISSING_LICENSE", rec["target_path"], "license file must also be an explicitly packaged asset"))
+        if rec["is_third_party"] and (rec["license_file"] == rec["source_path"] or rec["license_file"] not in text_sources):
+            findings.append(_finding("MISSING_LICENSE", rec["target_path"], "license file must be a distinct, explicitly packaged, nonempty UTF-8 text asset"))
     if not audit_assets:
         findings.append(_finding("NO_PE_ASSETS", "", "at least one valid PE asset required"))
     else:
