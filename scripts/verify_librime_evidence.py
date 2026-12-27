@@ -12,7 +12,7 @@ import re
 import stat
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_BYTES_SHA256 = "1a8acee294df357d6ade2a1b8dfd980e9ade6804b9c722857cac1fd0fe55fa4b"
+LOCK_BYTES_SHA256 = "3183f6227692652e8e5a01c7097c97a04d6bb71c11de23abc0e264b657e09477"
 LOCK_PATH = "installer/deps_source.lock.json"
 
 
