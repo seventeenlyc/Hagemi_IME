@@ -291,3 +291,62 @@ patch:
     Assert-CleanRegistration
     if ($cleanupFailed) { throw 'TSF cleanup validation failed; runner remains disposable.' }
 }
+
+# Independent native installer registration transaction. Runs only after the
+# prior isolated TSF test returned to a clean registration state.
+Assert-CleanRegistration
+$installFixture = Join-Path $env:RUNNER_TEMP ('hagemi-registration-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $installFixture | Out-Null
+$fixtureExe = Join-Path $installFixture 'HagemiRegistrationFixture.exe'
+$prodExe = Join-Path $installFixture 'HagemiRegistrationTool.exe'
+$renamed64 = Join-Path $installFixture 'HagemiIMEx64.dll'
+$renamed32 = Join-Path $installFixture 'HagemiIME.dll'
+Copy-Item -LiteralPath (Join-Path $output 'HagemiRegistrationFixture.exe') -Destination $fixtureExe
+Copy-Item -LiteralPath (Join-Path $output 'HagemiRegistrationTool.exe') -Destination $prodExe
+Copy-Item -LiteralPath $dll64 -Destination $renamed64
+Copy-Item -LiteralPath $dll32 -Destination $renamed32
+# Production mutation is not yet enabled and the test-only helper is gated.
+$env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+if ((Run-Bounded $fixtureExe @('register')) -eq 0) { throw 'Fixture guard failed' }
+if ((Run-Bounded $prodExe @('register')) -eq 0) { throw 'Production mutation guard failed' }
+Assert-CleanRegistration
+$env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
+try {
+    Require-Code (Run-Bounded $fixtureExe @('status')) 'Initial clean registration status'
+    $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '1'
+    $rc = Run-Bounded $fixtureExe @('register') 120
+    $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
+    if ($rc -ne 67) { throw "Expected controlled second-architecture failure, got $rc" }
+    Assert-CleanRegistration
+    Require-Code (Run-Bounded $smoke @('--absent')) 'Failed fresh registration rollback'
+    Require-Code (Run-Bounded $fixtureExe @('register') 120) 'Paired registration transaction'
+    Assert-RegisteredDll 'Registry64' $renamed64
+    Assert-RegisteredDll 'Registry32' $renamed32
+    Require-Code (Run-Bounded $smoke @()) 'Exact profile and COM class after paired registration'
+    Require-Code (Run-Bounded $fixtureExe @('register') 120) 'Registration idempotence'
+    Require-Code (Run-Bounded $fixtureExe @('status')) 'Owned registration readback'
+    Require-Code (Run-Bounded $fixtureExe @('unregister') 120) 'Paired unregistration transaction'
+    Require-Code (Run-Bounded $fixtureExe @('unregister')) 'Unregistration idempotence'
+    Assert-CleanRegistration
+    Require-Code (Run-Bounded $smoke @('--absent')) 'Product class absent after paired unregistration'
+} finally {
+    # Explicit guard before emergency cleanup of these exclusively owned
+    # isolated DLLs; no cleanup of another product or arbitrary registration.
+    $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
+    foreach ($pair in @(@($reg32,$renamed32), @($reg64,$renamed64))) {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::ClassesRoot,
+            $(if($pair[0] -eq $reg32){[Microsoft.Win32.RegistryView]::Registry32}else{[Microsoft.Win32.RegistryView]::Registry64}))
+        try {
+            $key = $base.OpenSubKey("CLSID\$clsid\InprocServer32")
+            if ($null -ne $key) {
+                try {
+                    $ownedPath = [string]$key.GetValue('')
+                    if ($ownedPath -ine $pair[1]) { throw 'Refusing emergency cleanup of foreign registration' }
+                } finally { $key.Dispose() }
+                Require-Code (Run-Bounded $pair[0] @('/u','/s',$pair[1])) 'Emergency own-fixture cleanup'
+            }
+        } finally { $base.Dispose() }
+    }
+    $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+    Assert-CleanRegistration
+}

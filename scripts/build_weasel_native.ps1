@@ -63,10 +63,10 @@ try {
         $json = Join-Path $NativeComponents 'provider-json'
         Run-Native 'python' @((Join-Path $PSScriptRoot 'fetch_provider_json.py'), '--output-dir', $json)
         Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', $Toolchain.Generator, '-A', 'x64', '-T', 'v143', "-DCMAKE_GENERATOR_INSTANCE=$($Toolchain.Root)", '-DHAGEMI_BUILD_TESTS=OFF',
-            '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON', "-DHAGEMI_PROVIDER_JSON_INCLUDE=$json")
+            '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON', '-DHAGEMI_BUILD_INSTALLER_REGISTRATION_FIXTURE=ON', "-DHAGEMI_PROVIDER_JSON_INCLUDE=$json")
     } else {
         Run-Native 'cmake' @('-S', $Root, '-B', $NativeComponents, '-G', $Toolchain.Generator, '-A', 'x64', '-T', 'v143', "-DCMAKE_GENERATOR_INSTANCE=$($Toolchain.Root)", '-DHAGEMI_BUILD_TESTS=OFF',
-            '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF')
+            '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF', '-DHAGEMI_BUILD_INSTALLER_REGISTRATION_FIXTURE=OFF')
     }
     Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
     $Weasel = Join-Path $Root 'vendor\weasel' 
@@ -124,6 +124,12 @@ try {
         }
         Copy-Item (Join-Path $NativeComponents 'Release\HagemiPreviewTestHost.exe') output\
         Copy-Item (Join-Path $NativeComponents 'Release\HagemiTsfRegistrationSmoke.exe') output\
+        Copy-Item (Join-Path $NativeComponents 'Release\HagemiRegistrationTool.exe') output\
+        if ($fixtureMode) {
+            Copy-Item (Join-Path $NativeComponents 'Release\HagemiRegistrationFixture.exe') output\
+        } elseif (Test-Path 'output\HagemiRegistrationFixture.exe') {
+            throw 'Registration fixture unexpectedly present in production build'
+        }
         foreach ($file in @('output\weasel.dll','output\weaselx64.dll','output\WeaselServer.exe','output\hagemi_worker.exe','output\HagemiPreviewTestHost.exe')) {
             if (!(Test-Path $file -PathType Leaf)) { throw "Expected native artifact missing: $file" }
             $info = Get-Item $file

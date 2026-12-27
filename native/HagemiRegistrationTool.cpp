@@ -1,0 +1,268 @@
+// Installer-owned native registration helper. No administrator elevation,
+// installation, service start, data deletion or arbitrary DLL command.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shlobj.h>
+#include <msctf.h>
+#include <objbase.h>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <array>
+#include <vector>
+#include <string>
+#include <system_error>
+#include <stdexcept>
+#include "HagemiProductIdentity.hpp"
+#include "installer_registration/registration_transaction.hpp"
+
+namespace {
+using namespace hagemi::installer;
+namespace fs = std::filesystem;
+struct Key {
+  HKEY h{};
+  ~Key() { if (h) RegCloseKey(h); }
+  Key()=default; Key(const Key&)=delete; Key& operator=(const Key&)=delete;
+};
+std::wstring guid_text(const GUID& id) {
+  wchar_t s[40]{};
+  if (StringFromGUID2(id,s,40)!=39) throw std::runtime_error("GUID conversion failed");
+  return s;
+}
+bool equal_path(const std::wstring& a,const std::wstring& b) noexcept {
+  return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_EQUAL;
+}
+bool missing(LONG rc) { return rc==ERROR_FILE_NOT_FOUND || rc==ERROR_PATH_NOT_FOUND; }
+bool safe_path(const fs::path& p,bool file) {
+  if (!p.is_absolute() || p.has_root_name()==false) return false;
+  auto cur=p.root_path();
+  const auto rel=p.relative_path();
+  for (const auto& part: rel) {
+    if (part==L"." || part==L".." || part.empty()) return false;
+    cur/=part;
+    const DWORD attr=GetFileAttributesW(cur.c_str());
+    if (attr==INVALID_FILE_ATTRIBUTES || (attr&FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    if (cur==p && file) { if (attr&FILE_ATTRIBUTE_DIRECTORY) return false; }
+    else if (!(attr&FILE_ATTRIBUTE_DIRECTORY)) return false;
+  }
+  return true;
+}
+bool correct_pe(const fs::path& p,Arch a) {
+  std::ifstream in(p,std::ios::binary);
+  std::array<unsigned char,64> dos{};
+  if (!in.read(reinterpret_cast<char*>(dos.data()),dos.size()) || dos[0]!='M'||dos[1]!='Z') return false;
+  auto u32=[&](size_t n){ return DWORD(dos[n]) | DWORD(dos[n+1])<<8 | DWORD(dos[n+2])<<16 | DWORD(dos[n+3])<<24; };
+  const DWORD off=u32(60);
+  if (off<64 || off>1024*1024) return false;
+  in.seekg(off);
+  std::array<unsigned char,26> pe{};
+  if (!in.read(reinterpret_cast<char*>(pe.data()),pe.size()) || pe[0]!='P'||pe[1]!='E'||pe[2]||pe[3]) return false;
+  const unsigned machine=unsigned(pe[4]) | unsigned(pe[5])<<8;
+  const unsigned magic=unsigned(pe[24]) | unsigned(pe[25])<<8;
+  const unsigned flags=unsigned(pe[22]) | unsigned(pe[23])<<8;
+  return (flags&0x2000) && (a==Arch::x64 ? machine==0x8664&&magic==0x20b : machine==0x14c&&magic==0x10b);
+}
+std::wstring value(HKEY key,LPCWSTR name,bool& ok) {
+  DWORD type=0, bytes=0;
+  LONG rc=RegQueryValueExW(key,name,nullptr,&type,nullptr,&bytes);
+  if (rc!=ERROR_SUCCESS || type!=REG_SZ || bytes<sizeof(wchar_t) ||
+      bytes%sizeof(wchar_t) || bytes>65536) {ok=false;return {};}
+  std::vector<wchar_t> out(bytes/sizeof(wchar_t));
+  const DWORD expected=bytes;
+  rc=RegQueryValueExW(key,name,nullptr,&type,reinterpret_cast<BYTE*>(out.data()),&bytes);
+  if (rc!=ERROR_SUCCESS||type!=REG_SZ||bytes!=expected||out.back()!=L'\0') {ok=false;return {};}
+  for (size_t i=0;i+1<out.size();++i) if (!out[i]) {ok=false;return {};}
+  return std::wstring(out.data(),out.size()-1);
+}
+fs::path known_program_files() {
+  PWSTR raw=nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64,KF_FLAG_DEFAULT,nullptr,&raw))||!raw)
+    throw std::runtime_error("Program Files x64 not available");
+  fs::path result(raw); CoTaskMemFree(raw); return result;
+}
+fs::path system_directory(bool x86) {
+  wchar_t path[32768]{};
+  UINT len=x86?GetSystemWow64DirectoryW(path,32768):GetSystemDirectoryW(path,32768);
+  if (!len||len>=32768) throw std::runtime_error("Windows system directory unavailable");
+  return fs::path(path);
+}
+std::wstring getenv_w(const wchar_t* name) {
+  wchar_t buf[32768]{}; auto n=GetEnvironmentVariableW(name,buf,32768);
+  if (!n||n>=32768) return {};
+  return std::wstring(buf,n);
+}
+fs::path module_path() {
+  wchar_t buf[32768]{}; auto n=GetModuleFileNameW(nullptr,buf,32768);
+  if (!n||n>=32768) throw std::runtime_error("module path unavailable");
+  return fs::path(std::wstring(buf,n));
+}
+class WindowsBackend final: public RegistrationBackend {
+ public:
+  explicit WindowsBackend(fs::path root): root_(std::move(root)),
+    cls_(L"Software\\Classes\\CLSID\\" + guid_text(hagemi::identity::kTextService)),
+    tip_(L"Software\\Microsoft\\CTF\\TIP\\" + guid_text(hagemi::identity::kTextService)) {
+    if (!safe_path(root_,false)) throw std::runtime_error("unsafe installation directory");
+    for (auto a: {Arch::x64,Arch::x86})
+      if (!safe_path(dll(a),true)||!correct_pe(dll(a),a)) throw std::runtime_error("unsafe or wrong-architecture product DLL");
+  }
+  Snapshot inspect() noexcept override {
+    try {
+      if (poisoned_) return {Ownership::unknown,Ownership::unknown,Profile::unknown};
+      return {owner(Arch::x64),owner(Arch::x86),profile()};
+    } catch (...) {return {Ownership::unknown,Ownership::unknown,Profile::unknown};}
+  }
+  bool register_owned(Arch a) noexcept override { return invoke(a,false); }
+  bool unregister_owned(Arch a) noexcept override { return invoke(a,true); }
+ private:
+  fs::path root_;
+  std::wstring cls_,tip_;
+  bool poisoned_=false;
+  fs::path dll(Arch a) const {
+    return root_ / (a==Arch::x64?L"HagemiIMEx64.dll":L"HagemiIME.dll");
+  }
+  static REGSAM view(Arch a) { return a==Arch::x64?KEY_WOW64_64KEY:KEY_WOW64_32KEY; }
+  Ownership owner(Arch a) {
+    Key shadow;
+    const LONG user=RegOpenKeyExW(HKEY_CURRENT_USER,cls_.c_str(),0,KEY_READ|view(a),&shadow.h);
+    if (user==ERROR_SUCCESS) return Ownership::foreign;
+    if (!missing(user)) return Ownership::unknown;
+    Key k;
+    const LONG rc=RegOpenKeyExW(HKEY_LOCAL_MACHINE,cls_.c_str(),0,KEY_READ|view(a),&k.h);
+    if (missing(rc)) return Ownership::absent;
+    if (rc!=ERROR_SUCCESS) return Ownership::unknown;
+    Key server;
+    if (RegOpenKeyExW(k.h,L"InprocServer32",0,KEY_READ|view(a),&server.h)!=ERROR_SUCCESS)
+      return Ownership::unknown;
+    bool ok=true;
+    const auto path=value(server.h,nullptr,ok);
+    if (!ok) return Ownership::unknown;
+    if (!equal_path(path,dll(a).wstring())) return Ownership::foreign;
+    const auto model=value(server.h,L"ThreadingModel",ok);
+    return ok&&model==L"Apartment"?Ownership::owned:Ownership::unknown;
+  }
+  Profile profile() {
+    bool exists=false;
+    for (auto hive: {HKEY_LOCAL_MACHINE,HKEY_CURRENT_USER}) for (auto a:{Arch::x64,Arch::x86}) {
+      Key k;
+      const auto rc=RegOpenKeyExW(hive,tip_.c_str(),0,KEY_READ|view(a),&k.h);
+      if (rc==ERROR_SUCCESS) exists=true;
+      else if (!missing(rc)) return Profile::unknown;
+    }
+    if (!exists) return Profile::absent;
+    const auto& clsid=hagemi::identity::kTextService;
+    const auto& profile_id=hagemi::identity::kProfile;
+    for (int tries=0; tries<20; ++tries) {
+      ITfInputProcessorProfileMgr* mgr=nullptr;
+      auto hr=CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,
+        __uuidof(ITfInputProcessorProfileMgr),reinterpret_cast<void**>(&mgr));
+      if (SUCCEEDED(hr)&&mgr) {
+        TF_INPUTPROCESSORPROFILE p{};
+        hr=mgr->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,0x0804,clsid,profile_id,nullptr,&p);
+        bool match=hr==S_OK&&p.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&p.langid==0x0804&&
+            IsEqualGUID(p.clsid,clsid)&&IsEqualGUID(p.guidProfile,profile_id);
+        if (!match) {
+          IEnumTfInputProcessorProfiles* entries=nullptr;
+          if (mgr->EnumProfiles(0,&entries)==S_OK&&entries) {
+            for (int i=0;i<4096;++i) {
+              ULONG n=0;
+              if (entries->Next(1,&p,&n)!=S_OK||n!=1) break;
+              if (p.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&p.langid==0x0804&&
+                  IsEqualGUID(p.clsid,clsid)&&IsEqualGUID(p.guidProfile,profile_id)) {match=true;break;}
+            }
+            entries->Release();
+          }
+        }
+        mgr->Release();
+        if (match) return Profile::owned;
+      }
+      Sleep(200);
+    }
+    return Profile::unknown;
+  }
+  bool invoke(Arch a,bool unreg) noexcept {
+    try {
+      if (poisoned_||!safe_path(root_,false)||!safe_path(dll(a),true)||!correct_pe(dll(a),a)) return false;
+      const auto state=owner(a);
+      if (state==Ownership::unknown||state==Ownership::foreign) return false;
+      if (unreg&&state==Ownership::absent) return true;
+      const auto other=owner(a==Arch::x64?Arch::x86:Arch::x64);
+      if (other==Ownership::unknown||other==Ownership::foreign) return false;
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+      if (!unreg && a==Arch::x86 && getenv_w(L"HAGEMI_REG_FIXTURE_FAIL_X86")==L"1") return false;
+#endif
+      const auto program=system_directory(a==Arch::x86)/L"regsvr32.exe";
+      if (!safe_path(program,true)) return false;
+      // Static arguments; no shell or extra user command. Inherited profile
+      // selection is overwritten only in this short-lived helper.
+      if (!SetEnvironmentVariableW(L"TEXTSERVICE_PROFILE",L"hans")) return false;
+      auto cmd=L"\""+program.wstring()+L"\" /s "+(unreg?L"/u ":L"")+L"\""+dll(a).wstring()+L"\"";
+      STARTUPINFOW si{}; si.cb=sizeof(si);
+      PROCESS_INFORMATION pi{};
+      if (!CreateProcessW(program.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
+              nullptr,root_.c_str(),&si,&pi)) return false;
+      CloseHandle(pi.hThread);
+      auto wait=WaitForSingleObject(pi.hProcess,45000);
+      DWORD exit=1;
+      if (wait==WAIT_OBJECT_0) {
+        if (!GetExitCodeProcess(pi.hProcess,&exit)) exit=1;
+      } else {
+        // Do not retry after timeout; DLL code may still have partial effects.
+        poisoned_=true;
+        TerminateProcess(pi.hProcess,1);
+        WaitForSingleObject(pi.hProcess,5000);
+      }
+      CloseHandle(pi.hProcess);
+      return wait==WAIT_OBJECT_0&&exit==0;
+    } catch (...) {return false;}
+  }
+};
+const char* name(Ownership y) {
+ switch(y){case Ownership::absent:return "absent";case Ownership::owned:return "owned";case Ownership::foreign:return "foreign";default:return "unknown";}
+}
+const char* name(Profile y) {
+ switch(y){case Profile::absent:return "absent";case Profile::owned:return "owned";default:return "unknown";}
+}
+const char* name(Result y) {
+ switch(y){case Result::applied:return "applied";case Result::unchanged:return "unchanged";case Result::refused:return "refused";case Result::failed_restored:return "failed_restored";default:return "failed_not_restored";}
+}
+}
+int wmain(int argc,wchar_t** argv) {
+  try {
+    if (argc!=2) return 64;
+    const std::wstring verb=argv[1];
+    if (verb!=L"register"&&verb!=L"unregister"&&verb!=L"status") return 64;
+    if (sizeof(void*)!=8) return 65;
+    const auto exe=module_path();
+    fs::path root;
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+    if (getenv_w(L"GITHUB_ACTIONS")!=L"true"||getenv_w(L"RUNNER_ENVIRONMENT")!=L"github-hosted"||
+        getenv_w(L"GITHUB_REPOSITORY")!=L"seventeenlyc/Hagemi_IME"||
+        getenv_w(L"HAGEMI_LOCAL_MOCK_PREVIEW")!=L"1") return 65;
+    const fs::path temp=getenv_w(L"RUNNER_TEMP");
+    root=exe.parent_path();
+    if (temp.empty()||!equal_path(root.parent_path().wstring(),temp.wstring())||
+        root.filename().wstring().rfind(L"hagemi-registration-",0)!=0||
+        exe.filename()!=L"HagemiRegistrationFixture.exe") return 65;
+#else
+    // The installer-owned ACL, payload authenticity and transaction journal
+    // are not integrated yet. Production mutation stays disabled in this slice.
+    if (verb!=L"status") return 65;
+    root=known_program_files()/L"HagemiIME";
+    if (!equal_path(exe.wstring(),(root/L"HagemiRegistrationTool.exe").wstring())) return 65;
+#endif
+    if (!safe_path(exe,true)) return 65;
+    const HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    if (FAILED(hr)) return 65;
+    struct Uninitialize { ~Uninitialize(){CoUninitialize();} } uninit;
+    WindowsBackend backend(root);
+    if (verb==L"status") {
+      const auto s=backend.inspect();
+      std::cout<<"{\"x64\":\""<<name(s.x64)<<"\",\"x86\":\""<<name(s.x86)<<"\",\"profile\":\""<<name(s.profile)<<"\"}\n";
+      return s.registered()||s.absent()?0:66;
+    }
+    const auto result=transact(backend,verb==L"register"?Request::install:Request::uninstall);
+    std::cout<<"{\"result\":\""<<name(result)<<"\"}\n";
+    return result==Result::applied||result==Result::unchanged?0:67;
+  } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 65;}
+}
