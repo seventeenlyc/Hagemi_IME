@@ -170,6 +170,47 @@ class InstallerPackageSliceTests(unittest.TestCase):
                 self.assertNotIn(forbidden, nsi_text)
             self.assertEqual(nsi_text, ips.render_experimental_nsis(m2))
 
+    def test_import_metadata_must_be_inside_declared_virtual_and_raw_ranges(self) -> None:
+        for arch in ("x86", "x64"):
+            for directory in (1, 13):
+                with self.subTest(arch=arch, directory=directory):
+                    original = build_synthetic_pe(arch,
+                        imports=["kernel32.dll"] if directory == 1 else [],
+                        delay_imports=["kernel32.dll"] if directory == 13 else [])
+                    section = 0x40 + 24 + (240 if arch == "x64" else 224)
+                    dd = 0x40 + 24 + (112 if arch == "x64" else 96)
+                    raw_size = struct.unpack_from("<I", original, section + 16)[0]
+                    # Alignment padding is permitted when metadata remains inside VirtualSize.
+                    padded = bytearray(original + b"\0" * 64)
+                    struct.pack_into("<I", padded, section + 16, raw_size + 64)
+                    ips.parse_pe_bytes(bytes(padded))
+                    # Both directory kinds must reject a descriptor in raw-only padding.
+                    for virtual_size in (0, 1):
+                        changed = bytearray(padded)
+                        struct.pack_into("<I", changed, section + 8, virtual_size)
+                        with self.assertRaises(ips.PeParseError):
+                            ips.parse_pe_bytes(bytes(changed))
+                    # The full directory can fit, but the DLL name must not terminate
+                    # beyond VirtualSize. The old raw-only reader accepted this case.
+                    d_rva, _ = struct.unpack_from("<II", padded, dd + directory * 8)
+                    name_field = 12 if directory == 1 else 4
+                    changed = bytearray(padded)
+                    name = b"kernel32.dll\0"
+                    changed[0x200 + raw_size:0x200 + raw_size + len(name)] = name
+                    struct.pack_into("<I", changed, 0x200 + d_rva - 0x1000 + name_field, 0x1000 + raw_size)
+                    struct.pack_into("<I", changed, section + 8, raw_size + len(name) - 1)
+                    with self.assertRaisesRegex(ips.PeParseError, "unterminated DLL name"):
+                        ips.parse_pe_bytes(bytes(changed))
+                    # The same name is accepted when its terminating byte is within both ranges.
+                    struct.pack_into("<I", changed, section + 8, raw_size + len(name))
+                    ips.parse_pe_bytes(bytes(changed))
+                    # A virtual range larger than its raw backing cannot supply metadata.
+                    changed = bytearray(original)
+                    struct.pack_into("<I", changed, section + 8, raw_size + 64)
+                    struct.pack_into("<I", changed, section + 16, 1)
+                    with self.assertRaises(ips.PeParseError):
+                        ips.parse_pe_bytes(bytes(changed))
+
     def test_corrupt_pe_and_arch_mismatch_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
