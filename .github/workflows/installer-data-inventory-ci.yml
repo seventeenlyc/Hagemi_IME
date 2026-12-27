@@ -4,6 +4,7 @@ on:
     branches: ["ai/**", main]
     paths:
       - "scripts/verify_installer_data.py"
+      - "scripts/prepare_native_dependencies.py"
       - "tests/test_verify_installer_data.py"
       - "installer/production_data.lock.json"
       - "native-dependencies.lock.json"
@@ -13,6 +14,7 @@ on:
     branches: [main]
     paths:
       - "scripts/verify_installer_data.py"
+      - "scripts/prepare_native_dependencies.py"
       - "tests/test_verify_installer_data.py"
       - "installer/production_data.lock.json"
       - "native-dependencies.lock.json"

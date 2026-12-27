@@ -7,6 +7,8 @@ import pathlib
 import re
 import stat
 
+from prepare_native_dependencies import DEFAULT_RECIPES
+
 MAX_MEMBER = 32 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -32,12 +34,37 @@ def is_reparse(path):
         getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
+def plain_directory(path):
+    if ".." in path.parts:
+        raise ValueError("unsafe directory path")
+    path = path.absolute()
+    if path.drive.startswith("\\\\"):
+        raise ValueError("network directory path not allowed")
+    for component in [*reversed(path.parents), path]:
+        if is_reparse(component) or not component.is_dir():
+            raise ValueError("linked or non-directory path: " + str(component))
+    return path
+
+
+def plain_file_stat(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+            getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+        raise ValueError("unexpected or linked data member: " + path.name)
+    return info
+
+
+def identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_nlink,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
 def checked_entry(path, algorithm, digest, size):
     if not isinstance(path, str) or not re.fullmatch(
         r"data/(?:[A-Za-z0-9_.-]+\.(?:yaml|txt|gram)|opencc/[A-Za-z0-9_.-]+\.(?:json|ocd2))", path
     ):
         raise ValueError("unexpected static data path")
-    if any(part.endswith(".") or part.split(".")[0].upper() in
+    if any(len(part) > 255 or part.endswith(".") or part.split(".")[0].upper() in
            {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
             *(f"LPT{i}" for i in range(1, 10))} for part in path.split("/")):
         raise ValueError("unsafe Windows path")
@@ -60,8 +87,11 @@ def expected_inventory(native, production, upstream):
         raise ValueError("Weasel configuration pin does not agree")
     recipes = [(r["repo"], r["commit"]) for r in native["rime_recipes"]]
     license_pins = [(r["repo"], r["commit"]) for r in production["recipe_licenses"]]
-    if len(set(recipes)) != len(recipes) or recipes != license_pins:
-        raise ValueError("recipe license references do not agree")
+    expected_repos = ["rime/rime-" + name for name in DEFAULT_RECIPES]
+    if ([repo for repo, _ in recipes] != expected_repos or recipes != license_pins or
+            any(not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)
+                for _, commit in recipes)):
+        raise ValueError("recipe license references or fixed recipe set do not agree")
     for r in production["recipe_licenses"]:
         licenses = r["license"]
         if len(licenses) != 1 or licenses[0]["name"] != "LICENSE" or not re.fullmatch(
@@ -70,8 +100,11 @@ def expected_inventory(native, production, upstream):
             raise ValueError("invalid recipe license reference")
     entries = [checked_entry(weasel["path"], "git-blob-sha1", weasel["blob"], weasel["size"])]
     for recipe in native["rime_recipes"]:
+        if not isinstance(recipe["files"], list) or not recipe["files"]:
+            raise ValueError("empty or invalid recipe file list")
         for f in recipe["files"]:
-            if "/" in f["path"] or "\\" in f["path"]:
+            if ("/" in f["path"] or "\\" in f["path"] or
+                    f["path"].endswith((".custom.yaml", ".recipe.yaml")) or f["path"] == "recipe.yaml"):
                 raise ValueError("nested recipe path")
             entries.append(checked_entry("data/" + f["path"], "git-blob-sha1", f["blob"], f["size"]))
     for f in production["opencc"]:
@@ -87,12 +120,8 @@ def expected_inventory(native, production, upstream):
 
 
 def verify_data(output, native, production, upstream):
-    output = pathlib.Path(output).absolute()
-    if is_reparse(output) or not output.is_dir():
-        raise ValueError("invalid native output directory")
-    data = output / "data"
-    if is_reparse(data) or not data.is_dir():
-        raise ValueError("invalid data directory")
+    output = plain_directory(pathlib.Path(output))
+    data = plain_directory(output / "data")
     expected = expected_inventory(native, production, upstream)
     expected_names = {f["path"] for f in expected}
     actual = set()
@@ -104,8 +133,7 @@ def verify_data(output, native, production, upstream):
                 raise ValueError("unexpected or linked data directory")
         for name in files:
             p = base / name
-            if is_reparse(p) or not p.is_file():
-                raise ValueError("unexpected or linked data member")
+            plain_file_stat(p)
             actual.add(p.relative_to(output).as_posix())
     if actual != expected_names:
         raise ValueError("static data inventory mismatch: missing=%s extra=%s" %
@@ -113,10 +141,20 @@ def verify_data(output, native, production, upstream):
     observed = []
     for f in expected:
         p = output / pathlib.PurePosixPath(f["path"])
-        if is_reparse(p) or p.stat().st_size != f["size"]:
-            raise ValueError("static data size or link mismatch: " + f["path"])
-        with p.open("rb") as src:
+        plain_directory(p.parent)
+        before = plain_file_stat(p)
+        if before.st_size != f["size"]:
+            raise ValueError("static data size mismatch: " + f["path"])
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(p, flags), "rb") as src:
+            if identity(os.fstat(src.fileno())) != identity(before):
+                raise ValueError("static data identity changed: " + f["path"])
             raw = src.read(f["size"] + 1)
+            if identity(os.fstat(src.fileno())) != identity(before):
+                raise ValueError("static data identity changed: " + f["path"])
+        plain_directory(p.parent)
+        if identity(plain_file_stat(p)) != identity(before):
+            raise ValueError("static data identity changed: " + f["path"])
         if len(raw) != f["size"]:
             raise ValueError("static data size changed: " + f["path"])
         digest = hashlib.sha256(raw).hexdigest()

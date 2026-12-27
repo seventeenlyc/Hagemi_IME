@@ -22,12 +22,16 @@ not write, copy, install, register or execute any native binary.
   the 68 expected static data entries and reports the target `x64/data/`
   path (data adjacent to the x64 service/deployer), exact observed size and
   SHA-256. No user dictionaries, generated cache, fixture files, extra
-  subdirectories, links, case aliases, or altered bytes are accepted.
+  subdirectories, links, case aliases, hardlinks, or altered bytes are accepted. Every ancestor
+  of the input is checked for links/reparse points. The verifier compares
+  file identity before, during and after bounded reads; it assumes an
+  exclusive, quiescent build directory, not adversarial concurrent writers.
 - The code is not wired to the current developer preview. Its report is
   input to a subsequent byte-verified staging implementation; it is not a
   final package or a claim of complete PE loader, license, source, or
   registration closure. Run only against an isolated new hosted build
   output, never user profiles or installed software.
 - Offline tests cover synthetic valid/missing/extra/altered/linked
-  files, lock consistency, reserved paths and case collisions. The real
+  files, lock consistency, duplicate/empty recipe lists, reserved paths,
+  case collisions, ancestor links and Windows junctions. The real
   full 68-member hosted output check remains a future integration gate.
