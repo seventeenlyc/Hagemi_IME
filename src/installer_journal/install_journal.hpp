@@ -152,6 +152,18 @@ inline std::optional<Record> start_rollback(Record r,Snapshot observed) {
       observed!=*expected(r.operation,r.completed)) return std::nullopt;
   r.direction=Direction::rollback;return r;
 }
+// Reconcile a pending forward intent and persist the rollback direction
+// in the SAME record transition. There must be no durable forward/ready
+// gap after acknowledging rollback. Partial/foreign state remains blocked.
+inline std::optional<Record> reconcile_and_start_rollback(Record r,Snapshot observed) {
+  if (!valid(r)||r.direction!=Direction::forward) return std::nullopt;
+  if (r.phase==Phase::ready) return start_rollback(r,observed);
+  if (r.phase!=Phase::intent) return std::nullopt;
+  const auto action=recover(r,observed);
+  if (action==Recovery::record_completion) ++r.completed;
+  else if (action!=Recovery::execute_forward) return std::nullopt;
+  r.phase=Phase::ready; r.direction=Direction::rollback; return r;
+}
 inline std::optional<Record> finish(Record r,Snapshot observed) {
   const auto action=recover(r,observed);
   if (action==Recovery::commit_ready) r.phase=Phase::committed;
@@ -196,9 +208,13 @@ inline bool legal_successor(const std::optional<Record>& old,const Record& next)
   const auto& p=*old;
   if (!valid(p)||p.operation!=next.operation||p.nonce!=next.nonce||
       p.previous_digest!=next.previous_digest||p.incoming_digest!=next.incoming_digest) return false;
-  if (p.direction!=next.direction)
-    return p.direction==Direction::forward&&next.direction==Direction::rollback&&
-           p.phase==Phase::ready&&next.phase==Phase::ready&&p.completed==next.completed;
+  if (p.direction!=next.direction) {
+    if(p.direction!=Direction::forward||next.direction!=Direction::rollback||next.phase!=Phase::ready) return false;
+    // The caller must observe the exact pre/post state before choosing one
+    // of these legal records; the store validates shape and identity only.
+    if(p.phase==Phase::ready) return p.completed==next.completed;
+    return p.phase==Phase::intent&&(p.completed==next.completed||p.completed+1==next.completed);
+  }
   if (p.phase==Phase::ready) {
     if (p.completed!=next.completed) return false;
     return next.phase==Phase::intent||next.phase==Phase::committed||next.phase==Phase::reverted;

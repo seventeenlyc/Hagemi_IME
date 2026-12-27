@@ -94,6 +94,22 @@ int main() {
     check(indirect.write(std::nullopt,initial)==WriteState::refused);
     check(!fs::exists(target/L"child"/L"journal.v1"));
     std::ifstream outside(target/L"child"/L"sentinel.txt");std::getline(outside,read);check(read=="junction-safe");outside.close();
+    // Exercise the actual persistent store for both observed sides of the
+    // pending forward effect, including the no-forward-gap restart.
+    for(bool applied:{false,true}){
+      const auto rollback_root=root/(applied?L"rollback-post":L"rollback-pre");
+      check(fs::create_directory(rollback_root));
+      WindowsRecordStore rollback_store(rollback_root);
+      check(rollback_store.write(std::nullopt,initial)==WriteState::applied);
+      check(rollback_store.write(initial,*pending)==WriteState::applied);
+      auto rollback=reconcile_and_start_rollback(*pending,applied?after:before);
+      check(bool(rollback)&&rollback_store.write(*pending,*rollback)==WriteState::applied);
+      WindowsRecordStore after_restart(rollback_root);
+      auto reloaded=after_restart.read();
+      check(reloaded.state==ReadState::valid_record&&reloaded.record&&same_record(*reloaded.record,*rollback));
+      check(reloaded.record->direction==Direction::rollback&&reloaded.record->completed==static_cast<unsigned>(applied));
+      check(fs::remove_all(rollback_root)==2);
+    }
     check(fs::remove_all(root)==3);owned=false;root.clear();
     std::cout<<"Windows actual atomic journal write/read and refusal PASS\n";
     return 0;
