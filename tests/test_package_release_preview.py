@@ -21,7 +21,7 @@ def pe_stub(machine):
 class PackageTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
-        root=pathlib.Path(self.temp.name)
+        root=pathlib.Path(self.temp.name).resolve(strict=True)
         self.repo=root/"repo"; self.native=root/"native"; self.dest=root/"dest"
         for x in [self.repo,self.native,self.dest]: x.mkdir()
         for rel in m.ROOT_FILES+m.WIN32_FILES:
@@ -37,6 +37,65 @@ class PackageTests(unittest.TestCase):
         self.sha="a"*64
     def tearDown(self): self.temp.cleanup()
     def package(self): return m.package(self.repo,self.native,self.dest,self.sha)
+    def static_report(self):
+        for i in range(66):
+            (self.native/"data"/f"test-{i:02}.yaml").write_bytes(b"fixture")
+        entries=[]
+        for name, path in m.data_files(self.native):
+            data=path.read_bytes()
+            entries.append({"source":name,"target":"x64/"+name,"size":len(data),
+                            "sha256":hashlib.sha256(data).hexdigest()})
+        report={"static_data_only":True,"license_payload_verified":False,"assets":entries}
+        path=self.dest.parent/"data-report.json"
+        path.write_text(json.dumps(report),encoding="utf-8")
+        return path,report
+    def test_static_report_bound_to_exact_archive_bytes(self):
+        path,report=self.static_report()
+        result=m.package(self.repo,self.native,self.dest,self.sha,path)
+        with zipfile.ZipFile(result) as archive:
+            info=json.loads(archive.read("BUILD_INFO.json"))
+            self.assertEqual(info["static_data_report_sha256"],hashlib.sha256(path.read_bytes()).hexdigest())
+            for record in report["assets"]:
+                raw=archive.read(record["source"])
+                self.assertEqual((len(raw),hashlib.sha256(raw).hexdigest()),(record["size"],record["sha256"]))
+    def test_static_report_rejects_same_size_mutation_and_extra_path(self):
+        path,_=self.static_report()
+        f=self.native/"data"/"default.yaml"
+        f.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError,"byte mismatch"):
+            m.package(self.repo,self.native,self.dest,self.sha,path)
+        self.assertEqual(list(self.dest.iterdir()),[])
+        f.write_bytes(b"fixture")
+        (self.native/"data"/"extra.yaml").write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError,"actual input paths"):
+            m.package(self.repo,self.native,self.dest,self.sha,path)
+        self.assertEqual(list(self.dest.iterdir()),[])
+    def test_static_report_strict_contract(self):
+        path,good=self.static_report()
+        for change in ({"static_data_only":"true"},{"license_payload_verified":"false"},
+                       {"assets":{"Count":68}},{"assets":good["assets"][:-1]}):
+            with self.subTest(change=list(change)):
+                path.write_text(json.dumps({**good,**change}),encoding="utf-8")
+                with self.assertRaisesRegex(ValueError,"report contract"):
+                    m.package(self.repo,self.native,self.dest,self.sha,path)
+        missing=dict(good)
+        missing.pop("license_payload_verified")
+        path.write_text(json.dumps(missing),encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,"report contract"):
+            m.package(self.repo,self.native,self.dest,self.sha,path)
+        self.assertEqual(list(self.dest.iterdir()),[])
+    def test_static_report_rejects_duplicate_and_invalid_member(self):
+        path,good=self.static_report()
+        for invalid in ({"size":True},{"sha256":"not-a-digest"},{"target":"other.yaml"},
+                        {"source":good["assets"][1]["source"],"target":good["assets"][1]["target"]}):
+            report={**good,"assets":[{**good["assets"][0],**invalid},*good["assets"][1:]]}
+            path.write_text(json.dumps(report),encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"report member"):
+                m.package(self.repo,self.native,self.dest,self.sha,path)
+        path.write_text('{"static_data_only":true,"static_data_only":true}',encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,"Duplicate static"):
+            m.package(self.repo,self.native,self.dest,self.sha,path)
+        self.assertEqual(list(self.dest.iterdir()),[])
     def test_package_allowlist_and_manifest(self):
         result=self.package()
         with zipfile.ZipFile(result) as z:
