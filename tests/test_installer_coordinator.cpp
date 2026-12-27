@@ -70,8 +70,14 @@ void rollback(Operation op,unsigned reached,bool after_effect) {
     check(advance(m)==TickResult::progressed,"forward triple");
   check(advance(m)==TickResult::progressed,"pending intent");
   if(after_effect)check(advance(m)==TickResult::progressed,"applied effect");
-  check(request_rollback(m)==TickResult::progressed,"reconcile intent");
-  check(request_rollback(m)==TickResult::progressed,"switch direction");
+  const auto effects=m.effects;
+  check(request_rollback(m)==TickResult::progressed,"atomic reconcile and rollback");
+  check(m.record->direction==Direction::rollback&&m.record->phase==Phase::ready&&
+        m.record->completed==reached+static_cast<unsigned>(after_effect)&&m.effects==effects,"rollback direction not durable");
+  // Reconstruct the persisted record as on process restart. No second
+  // rollback request is needed, and forward effects cannot resume.
+  m.record=decode(*encode(*m.record));
+  check(m.record&&m.record->direction==Direction::rollback,"restart lost rollback");
   drive(m);check(m.record->phase==Phase::reverted,"not reverted");
   auto start=*expected(op,0);start.staged=Image::absent;
   check(m.observed==start,"rollback snapshot");
@@ -92,6 +98,18 @@ void refusals(){
   check(advance(m)==TickResult::blocked&&m.effects==2,"partial effect replay");
   check(request_rollback(m)==TickResult::blocked&&m.effects==2,"partial rollback");
   m.fail_read=true;check(advance(m)==TickResult::blocked,"blocked read");
+  Model rollback_model(Operation::fresh);
+  check(begin(rollback_model,initial(Operation::fresh))==TickResult::progressed,"rollback begin");
+  check(advance(rollback_model)==TickResult::progressed,"rollback pending");
+  rollback_model.write_refused=true;
+  check(request_rollback(rollback_model)==TickResult::blocked&&rollback_model.effects==0&&
+        rollback_model.record->direction==Direction::forward,"refused rollback acknowledged");
+  rollback_model.write_refused=false;rollback_model.write_ambiguous=true;
+  check(request_rollback(rollback_model)==TickResult::blocked&&rollback_model.effects==0&&
+        rollback_model.record->direction==Direction::rollback,"ambiguous durable rollback effect");
+  rollback_model.write_ambiguous=false;
+  drive(rollback_model);
+  check(rollback_model.record->phase==Phase::reverted&&rollback_model.effects==0,"ambiguous rollback recovered forward");
 }
 }
 int main(){

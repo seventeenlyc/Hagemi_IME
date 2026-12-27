@@ -98,9 +98,9 @@ inline TickResult advance(Backend& b) noexcept {
 }
 
 // Explicit rollback request, never implicit after an ambiguous failure.
-// If the pending effect is already applied, first persist completion; if
-// still unapplied, first clear intent. The next explicit call then switches
-// direction while stable. Terminal records cannot be rolled back here.
+// If a pending effect is applied/unapplied, reconcile its exact observed
+// state and switch direction atomically in one durable transition.
+// Terminal records cannot be rolled back here.
 inline TickResult request_rollback(Backend& b) noexcept {
   try {
     const auto first=b.read();
@@ -109,11 +109,8 @@ inline TickResult request_rollback(Backend& b) noexcept {
     if(r.direction!=Direction::forward||r.phase==Phase::committed||r.phase==Phase::reverted) return TickResult::blocked;
     const auto observed=b.observe(r);
     if(!observed) return TickResult::blocked;
-    if(r.phase==Phase::intent) {
-      if(recover(r,*observed)==Recovery::record_completion) return write_transition(b,r,complete(r,*observed));
-      return write_transition(b,r,clear_unapplied(r,*observed));
-    }
-    return write_transition(b,r,start_rollback(r,*observed));
+    if(!matches(b.read(),r)||b.observe(r)!=observed) return TickResult::blocked;
+    return write_transition(b,r,reconcile_and_start_rollback(r,*observed));
   } catch(...) {return TickResult::blocked;}
 }
 } // namespace hagemi::installer_transaction
