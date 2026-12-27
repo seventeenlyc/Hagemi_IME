@@ -1,17 +1,21 @@
 # Hagemi_IME · 哈基米输入法
 
-Windows 中文 AI 输入法，Gemini 紫色猫娘主题；GPL-3.0 开源。阶段 HAGEMI-IME-001：**开发中，尚非可安装发布版**。
+Windows 中文 AI 输入法，Gemini 紫色猫娘主题；GPL-3.0 开源。当前为**开发预览阶段，尚非正式可安装发布版**。
 
-## 第一阶段基础
+## 已有技术基础与边界
 
-- 锁定小狼毫 [Weasel 0.18.0](https://github.com/rime/weasel/releases/tag/0.18.0) 完整对应源码（`upstream.lock.json`）；`python scripts/fetch_weasel.py` 获取、核验确切提交。Weasel TSF 与 librime 是未来桌面原生输入底座；新增实验性原生 TSF 补丁，默认关闭，仅在专用合成测试宿主与明确 opt-in 下允许本地 mock 预览；已在 GitHub 托管隔离 Windows 上完成上一版本 DLL 注册、TSF 范围双门禁与卸载验证（见 QA 记录）；当前版本同窗渲染待验。
+- 锁定小狼毫 [Weasel 0.18.0](https://github.com/rime/weasel/releases/tag/0.18.0) 完整对应源码（`upstream.lock.json`）；`python scripts/fetch_weasel.py` 获取、核验确切提交。Weasel TSF 与 librime 是未来桌面原生输入底座；新增实验性原生 TSF 补丁，默认关闭，仅在专用合成测试宿主与明确 opt-in 下允许本地 mock 预览；已在 GitHub 托管隔离 Windows 上完成上一版本 DLL 注册、TSF 范围双门禁与卸载验证（见 QA 记录）；合成宿主原生输入与候选呈现以具体提交的托管 CI 记录为准。
 - 原创紫色候选窗色板 `weasel_config/weasel.custom.yaml`；原生色板构建、独立 GDI 渲染已测试；未分发外部角色素材。
 - C++20 离线模拟核心、可独立启动的 mock worker、请求状态机、隐私门禁与单元测试。**独立测试适配器不是系统 TSF 输入法**，实验性真实 Windows TSF preview 接入已编写，编译/隔离 VM 验收须以实际 CI 与人工测试结果为准。
-- 下一步：验证原生同窗副候选渲染，再验收真实 composition → worker → preview 连接；随后实现显式 AI 候选选择及真实模型开关；之后才接实际模型 provider、Agent、ASR、Live。
+- 设置、Broker授权、Provider、Agent consent、语音会话等现有模块均处于隔离离线验证阶段。正式安装包、真实模型、麦克风和 Live 接入需单独验收。
 
-## 本地测试
+## 构建与验证
 
-Linux: `make test`（C++20、Python 3）；Windows / Linux: `cmake -S . -B build`，`cmake --build build --config Debug`，`ctest --test-dir build -C Debug --output-on-failure`。
+首选 GitHub 托管 Windows/Linux CI 和自动生成的草稿开发预览。合入 main 的确切提交先运行完整 Foundation 回归（包括可用独立模块与隔离原生验收），通过后才构建草稿预览；不会自动公开发布。原生构建成本较高，仅建议在自备隔离环境中为贡献开发所需时执行。核心采用C++20，独立模块保留明确的C++17兼容契约。
+
+### 贡献者本地测试
+
+Linux: `make test`（C++20、Python 3）；Windows / Linux: `cmake -S . -B build`，`cmake --build build --config Debug`，`ctest --test-dir build -C Debug --output-on-failure --no-tests=error`。
 
 ### Windows 原生编译（开发预览，非安装包）
 

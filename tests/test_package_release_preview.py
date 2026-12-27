@@ -5,6 +5,9 @@ import tempfile
 import unittest
 import zipfile
 import json
+import os
+import hashlib
+from unittest import mock
 
 spec=importlib.util.spec_from_file_location("package_release_preview",
     pathlib.Path(__file__).resolve().parents[1]/"scripts"/"package_release_preview.py")
@@ -51,6 +54,26 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(info["pe_machine"]["weasel.dll"],"0x014C")
             self.assertEqual(info["pe_machine"]["weaselx64.dll"],"0x8664")
             self.assertEqual(z.testzip(),None)
+    def test_deterministic_zip_and_exact_member_digests(self):
+        first=self.package()
+        first_bytes=first.read_bytes()
+        first.unlink()
+        for root in (self.native,self.repo):
+            for p in root.rglob("*"):
+                if p.is_file(): os.utime(p,(1700000000,1700000000))
+        result=self.package()
+        self.assertEqual(first_bytes,result.read_bytes())
+        with zipfile.ZipFile(result) as archive:
+            manifest=json.loads(archive.read("BUILD_INFO.json"))["file_sha256"]
+            for name,digest in manifest.items():
+                self.assertEqual(hashlib.sha256(archive.read(name)).hexdigest(),digest)
+                self.assertEqual(archive.getinfo(name).date_time,(1980,1,1,0,0,0))
+
+    def test_validation_failure_never_leaves_partial_archive(self):
+        with mock.patch.object(m,"deterministic_entry",side_effect=RuntimeError("simulated failure")):
+            with self.assertRaises(RuntimeError): self.package()
+        self.assertEqual(list(self.dest.iterdir()),[])
+
     def test_missing_binary_fails_before_zip(self):
         (self.native/"weasel.dll").unlink()
         with self.assertRaises(ValueError): self.package()

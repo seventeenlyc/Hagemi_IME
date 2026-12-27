@@ -7,6 +7,7 @@ import pathlib
 import re
 import stat
 import struct
+import tempfile
 import zipfile
 
 ROOT_FILES = (
@@ -67,24 +68,25 @@ def checked_file(root, relative):
             raise ValueError(f"Linked parent directory: {relative}")
     return p
 
-def pe_machine(path):
-    with path.open("rb") as f:
-        if f.read(2) != b"MZ":
-            raise ValueError(f"Not a PE executable: {path.name}")
-        f.seek(0x3C)
-        offset = f.read(4)
-        if len(offset) != 4:
-            raise ValueError(f"Truncated PE header: {path.name}")
-        off = struct.unpack("<I", offset)[0]
-        if off < 0x40 or off > min(path.stat().st_size - 6, 1024 * 1024):
-            raise ValueError(f"Invalid PE offset: {path.name}")
-        f.seek(off)
-        if f.read(4) != b"PE\0\0":
-            raise ValueError(f"Invalid PE signature: {path.name}")
-        raw = f.read(2)
-        if len(raw) != 2:
-            raise ValueError(f"Truncated PE machine: {path.name}")
-        return struct.unpack("<H", raw)[0]
+def pe_machine_bytes(raw, name):
+    if raw[:2] != b"MZ":
+        raise ValueError(f"Not a PE executable: {name}")
+    if len(raw) < 0x40:
+        raise ValueError(f"Truncated PE header: {name}")
+    off = struct.unpack_from("<I", raw, 0x3C)[0]
+    if off < 0x40 or off > min(len(raw) - 6, 1024 * 1024):
+        raise ValueError(f"Invalid PE offset: {name}")
+    if raw[off:off + 4] != b"PE\0\0":
+        raise ValueError(f"Invalid PE signature: {name}")
+    return struct.unpack_from("<H", raw, off + 4)[0]
+
+
+def deterministic_entry(archive, name, data):
+    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.create_system = 3  # stable Unix file metadata across runner OSes
+    info.external_attr = (stat.S_IFREG | 0o644) << 16
+    archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+
 
 def data_files(root):
     data = root / "data"
@@ -107,39 +109,64 @@ def package(repo, native, destination, sha):
         raise ValueError("Expected exact hexadecimal commit SHA (40 or 64 characters)")
     repo, native, destination = (pathlib.Path(x).resolve(strict=True) for x in (repo, native, destination))
     files = []
-    machines = {}
     for rel in ROOT_FILES + WIN32_FILES:
-        path = checked_file(native, rel)
-        if rel in PE_MACHINES:
-            arch = pe_machine(path)
-            if arch not in PE_MACHINES[rel]:
-                raise ValueError(f"Unexpected PE machine for {rel}: {arch:04x}")
-            machines[rel] = f"0x{arch:04X}"
-        files.append((rel, path))
+        files.append((rel, checked_file(native, rel)))
     files.extend(data_files(native))
     for rel in REPO_FILES:
         files.append(("Source/" + rel, checked_file(repo, rel)))
+    names = [rel.casefold() for rel, _ in files]
+    if len(names) != len(set(names)):
+        raise ValueError("Case-insensitive archive name collision")
     name = f"HagemiIME-preview-{sha[:12]}-windows-x86-x64.zip"
     out = destination / name
-    if out.exists():
+    if out.exists() or out.is_symlink():
         raise ValueError("Refusing to overwrite a release artifact")
-    # Validate all required inputs before creating a ZIP.
-    manifest = {rel: hashlib.sha256(path.read_bytes()).hexdigest() for rel, path in files}
-    info = {
-        "commit": sha, "build": "Windows developer preview",
-        "installation_performed": False, "cloud_provider_enabled": False,
-        "pe_machine": machines, "file_sha256": manifest,
-    }
-    with zipfile.ZipFile(out, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for rel, path in sorted(files):
-            archive.write(path, rel)
-        archive.writestr("PREVIEW_README.txt", PREVIEW_NOTE)
-        archive.writestr("BUILD_INFO.json", json.dumps(info, indent=2, sort_keys=True) + "\n")
-    with zipfile.ZipFile(out) as archive:
-        if archive.testzip() is not None:
-            raise ValueError("Release ZIP CRC verification failed")
-        if archive.namelist().count("BUILD_INFO.json") != 1:
-            raise ValueError("Release ZIP manifest missing")
+    # The checked file bytes used for PE validation and digest are exactly the
+    # bytes passed into the archive, not a separately re-opened copy.
+    manifest = {}
+    machines = {}
+    fd, staging_name = tempfile.mkstemp(prefix=".preview-", suffix=".tmp", dir=destination)
+    os.close(fd)
+    staged = pathlib.Path(staging_name)
+    try:
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for rel, path in sorted(files):
+                data = path.read_bytes()
+                if not data:
+                    raise ValueError(f"Empty input: {rel}")
+                if rel in PE_MACHINES:
+                    arch = pe_machine_bytes(data, rel)
+                    if arch not in PE_MACHINES[rel]:
+                        raise ValueError(f"Unexpected PE machine for {rel}: {arch:04x}")
+                    machines[rel] = f"0x{arch:04X}"
+                manifest[rel] = hashlib.sha256(data).hexdigest()
+                deterministic_entry(archive, rel, data)
+            info = {
+                "commit": sha, "build": "Windows developer preview",
+                "installation_performed": False, "cloud_provider_enabled": False,
+                "pe_machine": machines, "file_sha256": manifest,
+            }
+            deterministic_entry(archive, "PREVIEW_README.txt", PREVIEW_NOTE.encode("utf-8"))
+            deterministic_entry(archive, "BUILD_INFO.json",
+                (json.dumps(info, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        with zipfile.ZipFile(staged) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("Release ZIP CRC verification failed")
+            if archive.namelist().count("BUILD_INFO.json") != 1:
+                raise ValueError("Release ZIP manifest missing")
+            for rel, digest in manifest.items():
+                with archive.open(rel) as member:
+                    actual = hashlib.file_digest(member, "sha256").hexdigest()
+                if actual != digest:
+                    raise ValueError("Release ZIP member digest mismatch")
+        # Atomic, no-replace publish of a successfully verified ZIP. Staging
+        # and final path share the same filesystem. On failure leave no partial ZIP.
+        try:
+            os.link(staged, out)
+        except FileExistsError as exc:
+            raise ValueError("Refusing to overwrite a release artifact") from exc
+    finally:
+        staged.unlink(missing_ok=True)
     print(out)
     return out
 

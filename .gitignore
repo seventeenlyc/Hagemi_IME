@@ -22,3 +22,6 @@ test_settings_mock.cfg
 
 /.hagemi-build-backups/
 /vendor/weasel-backup-*/
+/build-*/
+/module-build/
+/preview-artifacts/
