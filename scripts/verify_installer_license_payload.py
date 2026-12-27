@@ -9,7 +9,7 @@ from pathlib import Path
 import stat
 
 from verify_installer_data import (
-    expected_inventory, handle_version, identity, load_lock, plain_directory, plain_file_stat,
+    expected_inventory, handle_version, identity, plain_directory, plain_file_stat, unique_object,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,24 +42,30 @@ TEXTS = (
 )
 
 
-def exact_text(root, spec):
-    name, source, target, size, expected_sha256, expected_blob, repo, commit, original = spec
+def read_stable(root, source, limit, expected_size=None):
     path = root / source
     plain_directory(path.parent)
     before = plain_file_stat(path)
-    if before.st_size != size:
-        raise ValueError("license byte size mismatch: " + source)
+    if not 0 < before.st_size <= limit or (
+            expected_size is not None and before.st_size != expected_size):
+        raise ValueError("license source byte size mismatch: " + source)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode) or identity(opened) != identity(before):
-            raise ValueError("license identity changed: " + source)
-        raw = stream.read(size + 1)
+            raise ValueError("license source identity changed: " + source)
+        raw = stream.read(before.st_size + 1)
         if handle_version(os.fstat(stream.fileno())) != handle_version(opened):
-            raise ValueError("license identity changed: " + source)
+            raise ValueError("license source identity changed: " + source)
     plain_directory(path.parent)
-    if identity(plain_file_stat(path)) != identity(before):
-        raise ValueError("license identity changed: " + source)
+    if identity(plain_file_stat(path)) != identity(before) or len(raw) != before.st_size:
+        raise ValueError("license source identity changed: " + source)
+    return raw
+
+
+def exact_text(root, spec):
+    name, source, target, size, expected_sha256, expected_blob, repo, commit, original = spec
+    raw = read_stable(root, source, size, size)
     digest = hashlib.sha256(raw).hexdigest()
     blob = hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
     if len(raw) != size or digest != expected_sha256 or blob != expected_blob:
@@ -78,12 +84,20 @@ ARCHIVES = {
 }
 
 
+RECIPE_SOURCES = (
+    ("rime/rime-bopomofo", "03edcf12bc5bcabf79a876eefc849943e8323eda"),
+    ("rime/rime-cangjie", "09f8650c378229eeeb720f8e4a00eccb36175382"),
+    ("rime/rime-essay", "231c194e114d0cdd33cb8efb436d31faac55b8bc"),
+    ("rime/rime-luna-pinyin", "f37b542c8cc41e79682e5e3040154ce6e3f17ff8"),
+    ("rime/rime-prelude", "f84155789a78912f7b7dada7549618a7146345b7"),
+    ("rime/rime-stroke", "f82e1d854e8bed022a743e6bbdeb798b6193ce07"),
+    ("rime/rime-terra-pinyin", "9883eb491ee51be286767c48999a47b6749fdba6"),
+)
+
+
 def read_repo_lock(root, source):
-    path = root / source
-    plain_directory(path.parent)
-    if not 0 < plain_file_stat(path).st_size <= 256 * 1024:
-        raise ValueError("license source lock size invalid")
-    return load_lock(path)
+    raw = read_stable(root, source, 256 * 1024)
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
 
 
 def verify_license_payload(root):
@@ -98,6 +112,8 @@ def verify_license_payload(root):
     expected_inventory(native, production, upstream)
     if upstream["repository"] != "https://github.com/rime/weasel.git" or upstream["commit"] != TEXTS[0][7]:
         raise ValueError("Weasel license source pin mismatch")
+    if tuple((r["repo"], r["commit"]) for r in native["rime_recipes"]) != RECIPE_SOURCES:
+        raise ValueError("reviewed recipe commit pins changed")
     recipe_spec = TEXTS[1]
     recipes = []
     for recipe, license_ref in zip(native["rime_recipes"], production["recipe_licenses"], strict=True):

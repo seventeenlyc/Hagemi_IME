@@ -52,6 +52,27 @@ class LicensePayloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "recipe license source pin"):
             v.verify_license_payload(self.root)
 
+    def test_coordinated_recipe_commit_change_rejected(self):
+        for name, key in (("native-dependencies.lock.json", "rime_recipes"),
+                          ("installer/production_data.lock.json", "recipe_licenses")):
+            p = self.root / name
+            data = json.loads(p.read_text(encoding="utf-8"))
+            data[key][0]["commit"] = "a" * 40
+            p.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "reviewed recipe commit pins"):
+            v.verify_license_payload(self.root)
+
+    def test_linked_lock_rejected(self):
+        p = self.root / "native-dependencies.lock.json"
+        target = self.root / "linked-lock.json"
+        p.rename(target)
+        try:
+            os.link(target, p)
+        except OSError:
+            self.skipTest("hard link unavailable")
+        with self.assertRaisesRegex(ValueError, "linked data member"):
+            v.verify_license_payload(self.root)
+
     def test_archive_pin_change_rejected(self):
         p = self.root / "native-dependencies.lock.json"
         data = json.loads(p.read_text(encoding="utf-8"))

@@ -25,7 +25,7 @@ complete corresponding source including redistribution duties. No license text
 alone makes the finished installer ready for release.
 
 Run `python scripts/verify_installer_license_payload.py` from the repository. It is
-read-only, rejects altered/missing/linked inputs and changed recipe pins, and explicitly
+read-only, rejects altered/missing/linked inputs (including source locks) and independently pins all seven reviewed recipe commits, even if both lock files were changed together. It explicitly
 sets both completion flags false. CI verifies the actual repository texts on Windows
 and Linux. The intended later staging step must bind the actual packaged bytes to
 the report again. No new license file is silently added to the existing preview ZIP.
