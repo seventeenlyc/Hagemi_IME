@@ -10,6 +10,7 @@ permissions:
 jobs:
   prototype:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-2022]
     runs-on: ${{ matrix.os }}
@@ -48,30 +49,35 @@ jobs:
       - name: Configure non-secret application settings (Debug)
         run: cmake -S src/app_settings -B build-app-settings -DCMAKE_BUILD_TYPE=Debug
       - name: Application settings Debug build and tests
+        shell: bash
         run: |
           cmake --build build-app-settings --config Debug --parallel 2
           ctest --test-dir build-app-settings -C Debug --output-on-failure --no-tests=error
       - name: Configure non-secret application settings (Release)
         run: cmake -S src/app_settings -B build-app-settings-release -DCMAKE_BUILD_TYPE=Release
       - name: Application settings Release build and tests
+        shell: bash
         run: |
           cmake --build build-app-settings-release --config Release --parallel 2
           ctest --test-dir build-app-settings-release -C Release --output-on-failure --no-tests=error
       - name: Configure offline settings control process
         run: cmake -S src/settings_control -B build-settings-control -DCMAKE_BUILD_TYPE=Release
       - name: Persistent settings control process tests
+        shell: bash
         run: |
           cmake --build build-settings-control --config Release --parallel 2
           ctest --test-dir build-settings-control -C Release --output-on-failure --no-tests=error
       - name: Configure formal settings window and model (Debug)
         run: cmake -S settings_ui/formal -B build-formal-ui -DCMAKE_BUILD_TYPE=Debug
       - name: Formal settings window and model Debug tests
+        shell: bash
         run: |
           cmake --build build-formal-ui --config Debug --parallel 2
           ctest --test-dir build-formal-ui -C Debug --output-on-failure --no-tests=error
       - name: Configure formal settings window and model (Release)
         run: cmake -S settings_ui/formal -B build-formal-ui-release -DCMAKE_BUILD_TYPE=Release
       - name: Formal settings window and model Release tests
+        shell: bash
         run: |
           cmake --build build-formal-ui-release --config Release --parallel 2
           ctest --test-dir build-formal-ui-release -C Release --output-on-failure --no-tests=error
@@ -92,12 +98,14 @@ jobs:
       - name: Configure standalone provider wire tests (no model calls)
         run: cmake -S src/provider_wire -B build-provider-wire -DCMAKE_BUILD_TYPE=Debug -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
       - name: Provider wire Debug build and tests
+        shell: bash
         run: |
           cmake --build build-provider-wire --config Debug --parallel 2
           ctest --test-dir build-provider-wire -C Debug --output-on-failure --no-tests=error
       - name: Configure provider wire Release build
         run: cmake -S src/provider_wire -B build-provider-wire-release -DCMAKE_BUILD_TYPE=Release -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
       - name: Provider wire Release build and tests
+        shell: bash
         run: |
           cmake --build build-provider-wire-release --config Release --parallel 2
           ctest --test-dir build-provider-wire-release -C Release --output-on-failure --no-tests=error
@@ -121,54 +129,63 @@ jobs:
       - name: Configure Agent consent model Debug tests
         run: cmake -S src/agent_consent -B build-agent-consent -DCMAKE_BUILD_TYPE=Debug
       - name: Agent consent Debug build and tests
+        shell: bash
         run: |
           cmake --build build-agent-consent --config Debug --parallel 2
           ctest --test-dir build-agent-consent -C Debug --output-on-failure --no-tests=error
       - name: Configure Agent consent model Release tests
         run: cmake -S src/agent_consent -B build-agent-consent-release -DCMAKE_BUILD_TYPE=Release
       - name: Agent consent Release build and tests
+        shell: bash
         run: |
           cmake --build build-agent-consent-release --config Release --parallel 2
           ctest --test-dir build-agent-consent-release -C Release --output-on-failure --no-tests=error
       - name: Configure Voice session model Debug tests
         run: cmake -S src/voice_session -B build-voice-session -DCMAKE_BUILD_TYPE=Debug
       - name: Voice session Debug build and tests
+        shell: bash
         run: |
           cmake --build build-voice-session --config Debug --parallel 2
           ctest --test-dir build-voice-session -C Debug --output-on-failure --no-tests=error
       - name: Configure Voice session model Release tests
         run: cmake -S src/voice_session -B build-voice-session-release -DCMAKE_BUILD_TYPE=Release
       - name: Voice session Release build and tests
+        shell: bash
         run: |
           cmake --build build-voice-session-release --config Release --parallel 2
           ctest --test-dir build-voice-session-release -C Release --output-on-failure --no-tests=error
       - name: Configure Provider HTTP transport Debug tests (no network)
         run: cmake -S src/provider_http -B build-provider-http -DCMAKE_BUILD_TYPE=Debug
       - name: Provider HTTP Debug build and tests
+        shell: bash
         run: |
           cmake --build build-provider-http --config Debug --parallel 2
           ctest --test-dir build-provider-http -C Debug --output-on-failure --no-tests=error
       - name: Configure Provider HTTP transport Release tests (no network)
         run: cmake -S src/provider_http -B build-provider-http-release -DCMAKE_BUILD_TYPE=Release
       - name: Provider HTTP Release build and tests
+        shell: bash
         run: |
           cmake --build build-provider-http-release --config Release --parallel 2
           ctest --test-dir build-provider-http-release -C Release --output-on-failure --no-tests=error
       - name: Configure Provider runtime Debug tests (real wire, fake transport)
         run: cmake -S src/provider_runtime -B build-provider-runtime -DCMAKE_BUILD_TYPE=Debug -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
       - name: Provider runtime Debug build and tests
+        shell: bash
         run: |
           cmake --build build-provider-runtime --config Debug --parallel 2
           ctest --test-dir build-provider-runtime -C Debug --output-on-failure --no-tests=error
       - name: Configure Provider runtime Release tests (real wire, fake transport)
         run: cmake -S src/provider_runtime -B build-provider-runtime-release -DCMAKE_BUILD_TYPE=Release -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
       - name: Provider runtime Release build and tests
+        shell: bash
         run: |
           cmake --build build-provider-runtime-release --config Release --parallel 2
           ctest --test-dir build-provider-runtime-release -C Release --output-on-failure --no-tests=error
       - name: Configure actual offline provider runtime Worker fixture
         run: cmake -S . -B build-provider-fixture-worker -DHAGEMI_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=ON -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
       - name: Build and test actual offline provider fixture Worker
+        shell: bash
         run: |
           cmake --build build-provider-fixture-worker --config Release --parallel 2 --target hagemi_provider_fixture_worker
           ctest --test-dir build-provider-fixture-worker -C Release -R "^provider_fixture_worker$" --output-on-failure --no-tests=error
@@ -197,10 +214,12 @@ jobs:
           done
       - name: Release dependency offline tests (when present)
         if: hashFiles('tests/test_preview_dependency_audit.py') != ''
+        shell: bash
         run: |
           python -m unittest discover -s tests -p test_preview_dependency_audit.py -v
           python -O -m unittest discover -s tests -p test_preview_dependency_audit.py -v
       - name: Build workspace and download helper tests
+        shell: bash
         run: |
           python tests/test_prepare_native_workspace.py
           python tests/test_fetch_provider_json.py

@@ -47,6 +47,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Offline package tests (synthetic fixture, not a Windows build)
+        shell: bash
         run: |
           python tests/test_package_release_preview.py
           python tests/test_verify_preview_release.py
