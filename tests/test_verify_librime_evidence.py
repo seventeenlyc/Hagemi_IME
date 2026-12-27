@@ -24,9 +24,11 @@ class RimeEvidenceTests(unittest.TestCase):
             p = self.repo / name
             p.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, p)
-        self.extracts = {a: self.root / a for a in ("x86", "x64")}
+        self.extracts = {(a, k): self.root / (a + "-" + k) for a in ("x86", "x64") for k in ("core", "deps")}
+        for directory in self.extracts.values():
+            directory.mkdir()
         for e in self.lock["archive_members"]:
-            p = self.extracts[e["architecture"]] / e["member"]
+            p = self.extracts[(e["architecture"], e["archive_kind"])] / e["member"]
             p.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.repo / e["repo_evidence"], p)
 
@@ -39,10 +41,21 @@ class RimeEvidenceTests(unittest.TestCase):
         self.assertEqual(len(v.verify_extracted(self.extracts, self.repo)), 8)
 
     def test_altered_archive_member_fails(self):
-        p = self.extracts["x86"] / "version-info.txt"
+        p = self.extracts[("x86", "core")] / "version-info.txt"
         raw = p.read_bytes()
         p.write_bytes(b"X" + raw[1:])
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            v.verify_extracted(self.extracts, self.repo)
+
+    def test_wrong_archive_cannot_supply_missing_member(self):
+        src = self.extracts[("x64", "deps")] / "lib/cmake/leveldb/leveldbConfigVersion.cmake"
+        dest = self.extracts[("x64", "core")] / "lib/cmake/leveldb/leveldbConfigVersion.cmake"
+        dest.parent.mkdir(parents=True)
+        shutil.move(src, dest)
+        with self.assertRaises(OSError):
+            v.verify_extracted(self.extracts, self.repo)
+        self.extracts[("x64", "deps")] = self.extracts[("x64", "core")]
+        with self.assertRaisesRegex(ValueError, "separate"):
             v.verify_extracted(self.extracts, self.repo)
 
     def test_missing_and_altered_license_fail(self):

@@ -30,8 +30,9 @@ a claim that all listed sources were linked into a package.
 
 Run `python scripts/verify_librime_evidence.py` to check the exact evidence bytes and source
 license blobs, observed plugin/version fields and archive-lock consistency. The native dependency
-acquisition also checks all eight actual extracted archive members against the reviewed
-size/hash before publishing any Rime headers/DLLs/data. No new downloads or execution are added
+acquisition checks the independently reviewed archive pins before downloading or extracting;
+core and dependency archives each have their own fresh extraction root. All eight actual members
+are verified from their declared archive before publishing any Rime headers/DLLs/data. No new downloads or execution are added
 by this verification. No evidence file is copied into the binary preview or installer yet.
 
 ## Next production gate

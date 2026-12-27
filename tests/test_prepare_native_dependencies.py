@@ -1,5 +1,6 @@
 """No real downloads, extraction of third-party archives, or package execution."""
 import hashlib
+import copy
 import importlib.util
 import pathlib
 import shutil
@@ -14,6 +15,12 @@ sys.path.insert(0, str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location("native_dep", SCRIPT)
 native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)
+import verify_librime_evidence as evidence_verifier
+
+def fixture_reviewed_lock(archives):
+    lock = copy.deepcopy(evidence_verifier.load_reviewed_lock())
+    lock["archives"] = {name: entry["digest"] for name, entry in archives.items()}
+    return lock
 
 
 def asset(name, data, algorithm="sha256", **kwargs):
@@ -97,7 +104,8 @@ class DependencyTest(unittest.TestCase):
             calls += 1
             name = next(a.removeprefix("--out=") for a in args if a.startswith("--out="))
             (self.stage / name).write_bytes(b"valid" if calls < 4 else b"wrong")
-        with patch.object(native, "run", side_effect=fake_run), patch.object(native, "extract_asset") as extract:
+        with patch.object(evidence_verifier, "load_reviewed_lock", return_value=fixture_reviewed_lock(archives)), \
+             patch.object(native, "run", side_effect=fake_run), patch.object(native, "extract_asset") as extract:
             with self.assertRaisesRegex(ValueError,"digest mismatch"):
                 native.prepare(self.vendor,self.stage,"rime",archives,[])
         self.assertEqual(calls, 4)
@@ -138,33 +146,65 @@ class DependencyTest(unittest.TestCase):
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes((evidence_root / evidence["repo_evidence"]).read_bytes())
                 events.append(archive)
-        with patch.object(native,"run",side_effect=fake_run):
+        with patch.object(evidence_verifier, "load_reviewed_lock", return_value=fixture_reviewed_lock(archives)), \
+             patch.object(native,"run",side_effect=fake_run):
             native.prepare(self.vendor,self.stage,"rime",archives,[])
         self.assertEqual((self.vendor/"output/Win32/rime.dll").read_bytes(),b"x86")
         self.assertEqual((self.vendor/"output/rime.dll").read_bytes(),b"x64")
         self.assertEqual((self.vendor/"output/data/opencc/TSCharacters.ocd2").read_bytes(),b"x64")
         self.assertEqual((self.vendor/"include/rime_api.h").read_bytes(),b"header")
 
+    def test_rime_pin_mismatch_stops_before_download_or_extract(self):
+        archives, _ = native.load_lock()
+        name = native.rime_archive_name("x64", True)
+        archives[name] = {**archives[name], "digest": "f" * 64}
+        with patch.object(native, "fetch_asset") as fetch, \
+             patch.object(native, "extract_asset") as extract, \
+             patch.object(native, "publish_file") as publish:
+            with self.assertRaisesRegex(ValueError, "archive pin changed"):
+                native.prepare(self.vendor, self.stage, "rime", archives, [])
+            with self.assertRaisesRegex(ValueError, "archive pin changed"):
+                native.install_rime(self.vendor, self.stage, archives, {})
+            fetch.assert_not_called()
+            extract.assert_not_called()
+            publish.assert_not_called()
+
     def test_rime_evidence_mismatch_stops_before_publication(self):
         from verify_librime_evidence import ROOT as evidence_root, load_reviewed_lock
-        names = {native.rime_archive_name(arch, deps): {} for arch in native.RIME_ARCHES for deps in (True, False)}
+        names, _ = native.load_lock()
         paths = {name: self.stage / name for name in names}
+        sentinel = self.vendor / "existing"
+        sentinel.write_bytes(b"unchanged")
         def extract(archive, entry, destination):
             arch = "x64" if "-x64.7z" in archive.name else "x86"
             kind = "deps" if archive.name.startswith("rime-deps-") else "core"
+            if kind == "core":
+                lib = destination / "dist" / "lib"
+                lib.mkdir(parents=True)
+                for name in ("rime.dll", "rime.lib"):
+                    (lib / name).write_bytes(arch.encode())
+                include = destination / "dist" / "include"
+                include.mkdir()
+                (include / "rime_api.h").write_bytes(b"header")
+            else:
+                target = destination / "share" / "opencc"
+                target.mkdir(parents=True)
+                (target / "TSCharacters.ocd2").write_bytes(arch.encode())
             for evidence in load_reviewed_lock()["archive_members"]:
                 if evidence["architecture"] == arch and evidence["archive_kind"] == kind:
                     p = destination / evidence["member"]
                     p.parent.mkdir(parents=True, exist_ok=True)
                     data = (evidence_root / evidence["repo_evidence"]).read_bytes()
-                    if arch == "x86" and kind == "core":
+                    if evidence["member"].endswith("yaml-cpp-config-version.cmake"):
                         data = b"X" + data[1:]
                     p.write_bytes(data)
-        with patch.object(native, "extract_asset", side_effect=extract):
+        with patch.object(native, "extract_asset", side_effect=extract), \
+             patch.object(native, "publish_file") as publish:
             with self.assertRaisesRegex(ValueError, "source evidence digest mismatch"):
                 native.install_rime(self.vendor, self.stage, names, paths)
-        self.assertFalse((self.vendor / "output" / "rime.dll").exists())
-        self.assertFalse((self.vendor / "include" / "rime_api.h").exists())
+            publish.assert_not_called()
+        self.assertEqual(list(self.vendor.iterdir()), [sentinel])
+        self.assertEqual(sentinel.read_bytes(), b"unchanged")
 
     def test_nuget_only_uses_verified_local_feed_and_rechecks_restored_bytes(self):
         entries = [asset("gettext.tools.0.23.1.nupkg",b"gettext",algorithm="sha512",id="Gettext.Tools",version="0.23.1"),

@@ -126,31 +126,33 @@ def rime_archive_name(arch, deps):
 
 
 def install_rime(vendor, stage, archives, paths):
+    from verify_librime_evidence import load_reviewed_lock, verify_archive_pins, verify_extracted
+    verify_archive_pins(archives, load_reviewed_lock())
     extracts = {}
     for arch in RIME_ARCHES:
-        destination = stage / ("rime-" + arch)
-        # Deterministic overlay: dependency archive first, core archive last.
         for is_deps in (True, False):
+            kind = "deps" if is_deps else "core"
             name = rime_archive_name(arch, is_deps)
+            destination = stage / ("rime-" + arch + "-" + kind)
+            destination.mkdir()  # fresh, never reuse or overlay another archive
             extract_asset(paths[name], archives[name], destination)
-        extracts[arch] = destination
-    # The existing archive pin validation precedes extraction; now verify the
-    # actual retained version info / dependency metadata before publishing any files.
-    from verify_librime_evidence import verify_extracted
+            extracts[(arch, kind)] = destination
+    # The independent pins were checked before unpacking. Each reference now
+    # comes from the specific source archive, never a last-writer overlay.
     provenance = verify_extracted(extracts)
     print(f"Verified actual librime source-evidence members: {len(provenance)}/8 (preview only)")
-    x86, x64 = extracts["x86"], extracts["x64"]
+    x86 = extracts[("x86", "core")]
     headers = sorted((x86 / "dist" / "include").glob("rime_*.h"))
     if not any(f.name == "rime_api.h" for f in headers):
         raise ValueError("Rime headers missing")
-    opencc = x64 / "share" / "opencc"
+    opencc = extracts[("x64", "deps")] / "share" / "opencc"
     ensure_directory(opencc)
     dictionaries = sorted(p for p in opencc.iterdir() if regular_file(p) and "." in p.name)
     if not any(p.name.startswith("TSCharacters.ocd") for p in dictionaries):
         raise ValueError("Missing OpenCC TSCharacters data; refusing unpinned upstream fallback")
     publications = [(f, vendor / "include" / f.name) for f in headers]
     for arch, libdir, output in (("x86", "lib", "output/Win32"), ("x64", "lib64", "output")):
-        lib = extracts[arch] / "dist" / "lib"
+        lib = extracts[(arch, "core")] / "dist" / "lib"
         publications += [(lib / "rime.lib", vendor / libdir / "rime.lib"),
                          (lib / "rime.dll", vendor / output / "rime.dll")]
         if regular_file(lib / "rime.pdb"):
@@ -292,6 +294,9 @@ def prepare(vendor, stage, kind, archives, recipes):
         return
     names = [BOOST] if kind == "boost" else [
         rime_archive_name(arch, deps) for arch in RIME_ARCHES for deps in (True, False)]
+    if kind == "rime":
+        from verify_librime_evidence import load_reviewed_lock, verify_archive_pins
+        verify_archive_pins(archives, load_reviewed_lock())
     # Verify every relevant asset before any decompression.
     paths = {name: fetch_asset(archives[name], stage) for name in names}
     if kind == "boost":

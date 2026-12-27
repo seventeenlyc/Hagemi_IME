@@ -81,16 +81,25 @@ def load_reviewed_lock(root=ROOT):
     return lock
 
 
+def verify_archive_pins(archives, reviewed_lock):
+    """Bind the actual native archive records to the independently reviewed lock."""
+    for name, sha in reviewed_lock["archives"].items():
+        pin = archives.get(name)
+        if (not isinstance(pin, dict) or pin.get("name") != name or
+                pin.get("algorithm") != "sha256" or pin.get("digest") != sha):
+            raise ValueError("preview binary archive pin changed: " + name)
+
+
 def verify_repo(root=ROOT):
     root = Path(root)
     lock = load_reviewed_lock(root)
     path = "native-dependencies.lock.json"
     native = json.loads(read_exact(root, path, ordinary(root / path).st_size).decode("utf-8"),
                         object_pairs_hook=duplicate_keys)
-    for name, sha in lock["archives"].items():
-        pins = [a for a in native["archives"] if a["name"] == name]
-        if len(pins) != 1 or pins[0]["algorithm"] != "sha256" or pins[0]["digest"] != sha:
-            raise ValueError("preview binary archive pin changed: " + name)
+    archives = {entry["name"]: entry for entry in native["archives"]}
+    if len(archives) != len(native["archives"]):
+        raise ValueError("duplicate native archive pin")
+    verify_archive_pins(archives, lock)
     for e in lock["archive_members"]:
         raw = read_exact(root, e["repo_evidence"], e["size"], e["sha256"])
         if e["observed_version"] is not None:
@@ -119,14 +128,15 @@ def verify_repo(root=ROOT):
 
 
 def verify_extracted(extracts, repo=ROOT):
-    """Run on actual checked Rime core/deps merged extractions before publication."""
+    """Read each member from its own verified archive extraction, never an overlay."""
     lock = load_reviewed_lock(repo)
     observed = []
-    if set(extracts) != {"x86", "x64"}:
-        raise ValueError("expected both librime architectures")
+    expected = {(arch, kind) for arch in ("x86", "x64") for kind in ("core", "deps")}
+    if set(extracts) != expected or len({Path(p).resolve(strict=True) for p in extracts.values()}) != 4:
+        raise ValueError("expected four separate librime archive extractions")
     for e in lock["archive_members"]:
-        raw = read_exact(extracts[e["architecture"]], e["member"], e["size"], e["sha256"])
-        observed.append({"architecture": e["architecture"], "member": e["member"],
+        raw = read_exact(extracts[(e["architecture"], e["archive_kind"])], e["member"], e["size"], e["sha256"])
+        observed.append({"architecture": e["architecture"], "archive_kind": e["archive_kind"], "member": e["member"],
                          "sha256": hashlib.sha256(raw).hexdigest()})
     return observed
 
