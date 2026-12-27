@@ -229,6 +229,62 @@ class PreviewDependencyAuditTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertNotIn("Traceback", result.stderr)
 
+    def test_cli_rejects_every_number_without_conversion(self) -> None:
+        script = SCRIPTS_DIR / "preview_dependency_audit.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "numeric.json"
+            for token in ("9" * 4301, "1e500", "1", "-1", "1.25", "NaN", "Infinity"):
+                p.write_text('{"assets":'+token+'}', encoding="utf-8")
+                r = subprocess.run([sys.executable, str(script), str(p)],
+                                   capture_output=True, timeout=10)
+                self.assertEqual(r.returncode, 2)
+                self.assertNotIn(b"Traceback", r.stderr)
+                self.assertEqual(r.stdout, b"")
+
+    def test_path_segments_and_explicit_import_name(self) -> None:
+        manifest = {"assets": [
+            {"path": "x64/ folder/a.dll", "arch": "x64"},
+            {"path": "x64/ foo.dll", "arch": "x64"},
+            {"path": "x64/a.dll", "arch": "x64",
+             "imports": ["KERNEL32", "rime", " Foo.dll", ".dll", "KERNEL32.dll", "kernel32.dll"]}]}
+        findings = audit.audit_manifest(manifest)["findings"]
+        self.assertEqual(sum(f["code"] == "INVALID_PATH" for f in findings), 2)
+        self.assertEqual(sum(f["code"] == "INVALID_DEPENDENCY" for f in findings), 4)
+        self.assertEqual(sum(f["code"] == "DUPLICATE_DEPENDENCY" for f in findings), 1)
+
+    def test_cycle_declared_path_and_cli_lf_bytes(self) -> None:
+        manifest = {"assets": [
+            {"path": "bin/x64/A.dll", "arch": "x64", "imports": ["a.dll"],
+             "delay_imports": ["a.dll"]}]}
+        report = audit.audit_manifest(manifest)
+        self.assertEqual({f["code"] for f in report["findings"]},
+                         {"IMPORT_CYCLE", "DELAY_IMPORT_CYCLE"})
+        self.assertTrue(all(f["asset"] == "bin/x64/A.dll" for f in report["findings"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "cycle.json"
+            p.write_text(json.dumps(manifest), encoding="utf-8")
+            for fmt, formatter in (("json", audit.format_report_json),
+                                   ("text", audit.format_report_text)):
+                actual = subprocess.run([sys.executable, str(SCRIPTS_DIR / "preview_dependency_audit.py"),
+                                         str(p), "--format", fmt], capture_output=True, timeout=10)
+                self.assertEqual(actual.returncode, 1)
+                self.assertEqual(actual.stdout, formatter(report).encode("utf-8"))
+                self.assertNotIn(b"\r", actual.stdout)
+
+    def test_oversize_path_and_recursion_schema_error(self) -> None:
+        manifest = {"assets": [{"path": "a" * 6000, "arch": "x64"}]}
+        result = audit.audit_manifest(manifest)
+        f = result["findings"][0]
+        self.assertEqual(f["code"], "INVALID_PATH")
+        self.assertLess(len(f["asset"]), audit.MAX_PATH + 50)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "deep.json"
+            p.write_text("[" * 4000 + "]" * 4000, encoding="utf-8")
+            r = subprocess.run([sys.executable, str(SCRIPTS_DIR / "preview_dependency_audit.py"),
+                                str(p)], capture_output=True, timeout=10)
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn(b"Traceback", r.stderr)
+
     def test_cli_exit_codes_and_deterministic_output(self) -> None:
         script = SCRIPTS_DIR / "preview_dependency_audit.py"
         with tempfile.TemporaryDirectory() as tmp:

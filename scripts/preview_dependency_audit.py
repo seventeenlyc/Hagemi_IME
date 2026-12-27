@@ -94,12 +94,13 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         obj[key] = value
     return obj
 
-def _reject_constant(value: str) -> Any:
-    raise ManifestSchemaError("non-finite JSON number")
+def _reject_number(value: str) -> Any:
+    # No numeric fields exist in this schema; reject before conversion.
+    raise ManifestSchemaError("JSON numbers are forbidden by the manifest schema")
 
 def _valid_segment(seg: str) -> bool:
     return (bool(seg) and seg not in (".", "..") and len(seg) <= 255
-            and not seg.endswith((".", " "))
+            and seg.strip() == seg and not seg.endswith(".")
             and seg.split(".", 1)[0].rstrip(" ").lower() not in RESERVED_NAMES
             and all(32 <= ord(ch) < 127 and ch not in INVALID_PATH_CHARS for ch in seg))
 
@@ -125,7 +126,9 @@ def validate_asset_path(raw_path: Any) -> tuple[bool, str, str]:
     """
     if not isinstance(raw_path, str):
         return False, "", "path must be a string"
-    if not raw_path or len(raw_path) > MAX_PATH or raw_path.strip() != raw_path:
+    if len(raw_path) > MAX_PATH:
+        return False, "", "path exceeds length limit"
+    if not raw_path or raw_path.strip() != raw_path:
         return False, "", "path must be non-empty without leading/trailing whitespace"
     if any(ord(ch) < 32 for ch in raw_path):
         return False, "", "path contains control character"
@@ -154,6 +157,8 @@ def _validate_dll_name(raw_name: Any) -> tuple[bool, str, str]:
     if (not isinstance(raw_name, str) or raw_name.strip() != raw_name
             or "/" in raw_name or "\\" in raw_name or not _valid_segment(raw_name)):
         return False, "", "invalid dependency basename"
+    if not raw_name.lower().endswith(".dll") or len(raw_name) <= 4:
+        return False, "", "dependency must be an explicit DLL basename"
     return True, raw_name.lower(), ""
 
 
@@ -292,26 +297,16 @@ def audit_manifest(manifest: Any) -> dict[str, Any]:
     assets_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     arches_by_basename: dict[str, set[str]] = {}
 
-    for idx, entry in enumerate(assets_raw):
-        if not isinstance(entry, dict):
-            raise ManifestSchemaError(f"assets[{idx}] must be a JSON object")
-        raw_path = entry.get("path")
-        raw_arch = entry.get("arch")
+    for entry in assets_raw:
+        raw_path = entry["path"]
+        raw_arch = entry["arch"]
         raw_imports = entry.get("imports", [])
         raw_delay = entry.get("delay_imports", [])
 
-        if raw_arch not in VALID_ARCHES:
-            raise ManifestSchemaError(
-                f"assets[{idx}].arch must be one of {sorted(VALID_ARCHES)}"
-            )
-        if not isinstance(raw_imports, list) or not isinstance(raw_delay, list):
-            raise ManifestSchemaError(
-                f"assets[{idx}].imports and delay_imports must be JSON arrays"
-            )
-
         path_ok, canon_path, path_err = validate_asset_path(raw_path)
-        display_path = raw_path if isinstance(raw_path, str) else f"<assets[{idx}]>"
         if not path_ok:
+            display_path = raw_path if len(raw_path) <= MAX_PATH else (
+                raw_path[:MAX_PATH] + f"...(length={len(raw_path)})")
             findings.append(_make_finding("INVALID_PATH", display_path, raw_arch, path_err))
             continue
 
@@ -351,7 +346,7 @@ def audit_manifest(manifest: Any) -> dict[str, Any]:
                 dep_ok, dep_lower, dep_err = _validate_dll_name(dep)
                 if not dep_ok:
                     findings.append(
-                        _make_finding("INVALID_DEPENDENCY", raw_path, raw_arch, dep_err)
+                        _make_finding("INVALID_DEPENDENCY", raw_path, raw_arch, f"{kind}: {dep_err}")
                     )
                     continue
                 if dep_lower in seen_deps:
@@ -422,7 +417,7 @@ def audit_manifest(manifest: Any) -> dict[str, Any]:
             findings.append(
                 _make_finding(
                     code,
-                    cyc_nodes[0],
+                    assets_by_key[(arch, cyc_nodes[0])]["path"],
                     arch,
                     f"dependency cycle detected: {cycle_str}",
                 )
@@ -474,16 +469,16 @@ def main(argv: list[str] | None = None) -> int:
         if len(raw_bytes) > MAX_INPUT_BYTES:
             raise ManifestSchemaError("manifest byte limit exceeded")
         manifest_obj = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_unique_object,
-                                  parse_constant=_reject_constant)
+                                  parse_int=_reject_number, parse_float=_reject_number,
+                                  parse_constant=_reject_number)
         report = audit_manifest(manifest_obj)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ManifestSchemaError, RecursionError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2
 
-    if args.format == "json":
-        sys.stdout.write(format_report_json(report))
-    else:
-        sys.stdout.write(format_report_text(report))
+    # Byte output avoids newline translation on Windows and console codepage effects.
+    formatted = format_report_json(report) if args.format == "json" else format_report_text(report)
+    sys.stdout.buffer.write(formatted.encode("utf-8"))
 
     return 0 if report["status"] == "pass" else 1
 
