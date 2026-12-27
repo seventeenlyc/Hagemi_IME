@@ -617,10 +617,15 @@ index 41d8f0d..c9cc6a7 100644
        }
        if (!dir.empty() && fs::exists(dir))
 diff --git a/WeaselTSF/Register.cpp b/WeaselTSF/Register.cpp
-index 2a9c8f3..5d68e83 100644
+index 2a9c8f3..f2d4518 100644
 --- a/WeaselTSF/Register.cpp
 +++ b/WeaselTSF/Register.cpp
-@@ -6,7 +6,6 @@
+@@ -2,11 +2,11 @@
+ #include "Register.h"
+ #include <strsafe.h>
+ #include <WeaselUtility.h>
++#include <initializer_list>
+ 
  #define CLSID_STRLEN 38  // strlen("{xxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxx}")
  
  static const char c_szInfoKeyPrefix[] = "CLSID\\";
@@ -628,10 +633,54 @@ index 2a9c8f3..5d68e83 100644
  static const char c_szInProcSvr32[] = "InprocServer32";
  static const char c_szModelName[] = "ThreadingModel";
  
-@@ -219,11 +218,6 @@ void UnregisterServer() {
-   memcpy(achIMEKey, c_szInfoKeyPrefix, sizeof(c_szInfoKeyPrefix) - 1);
-   RecurseDeleteKeyA(HKEY_CLASSES_ROOT, achIMEKey);
+@@ -142,8 +142,10 @@ static LONG RecurseDeleteKeyA(HKEY hParentKey, LPCSTR lpszKey) {
+   CHAR szBuffer[256];
+   DWORD dwSize = ARRAYSIZE(szBuffer);
  
+-  if (RegOpenKeyA(hParentKey, lpszKey, &hKey) != ERROR_SUCCESS)
++  const LONG opened = RegOpenKeyA(hParentKey, lpszKey, &hKey);
++  if (opened == ERROR_FILE_NOT_FOUND || opened == ERROR_PATH_NOT_FOUND)
+     return ERROR_SUCCESS;
++  if (opened != ERROR_SUCCESS) return opened;
+ 
+   lRes = ERROR_SUCCESS;
+   while (RegEnumKeyExA(hKey, 0, szBuffer, &dwSize, NULL, NULL, NULL, &time) ==
+@@ -211,19 +213,41 @@ BOOL RegisterServer() {
+   return fRet;
+ }
+ 
+-void UnregisterServer() {
++// TSF UnregisterProfile can leave the product's empty TIP metadata tree.
++// Remove ONLY this product CLSID, in explicitly selected machine/current-user
++// registry views. Never delete the common TIP parent, an original Weasel key,
++// or anything in another user's hive.
++static bool DeleteOwnTipKey(HKEY hive, REGSAM view) {
++  WCHAR clsid[39]{};
++  if (StringFromGUID2(c_clsidTextService, clsid, ARRAYSIZE(clsid)) != ARRAYSIZE(clsid))
++    return false;
++  const std::wstring own_tip_path = std::wstring(L"Software\\Microsoft\\CTF\\TIP\\") + clsid;
++  HKEY key = nullptr;
++  const LONG opened = RegOpenKeyExW(hive, own_tip_path.c_str(), 0,
++      KEY_READ | KEY_WRITE | DELETE | view, &key);
++  if (opened == ERROR_FILE_NOT_FOUND || opened == ERROR_PATH_NOT_FOUND) return true;
++  if (opened != ERROR_SUCCESS) return false;
++  const LONG cleared = RegDeleteTreeW(key, nullptr);
++  RegCloseKey(key);
++  if (cleared != ERROR_SUCCESS && cleared != ERROR_FILE_NOT_FOUND) return false;
++  const LONG removed = RegDeleteKeyExW(hive, own_tip_path.c_str(), view, 0);
++  return removed == ERROR_SUCCESS || removed == ERROR_FILE_NOT_FOUND ||
++         removed == ERROR_PATH_NOT_FOUND;
++}
++
++BOOL UnregisterServer() {
+   char achIMEKey[ARRAYSIZE(c_szInfoKeyPrefix) + CLSID_STRLEN];
+   if (!CLSIDToStringA(c_clsidTextService,
+                       achIMEKey + ARRAYSIZE(c_szInfoKeyPrefix) - 1))
+-    return;
++    return FALSE;
+   memcpy(achIMEKey, c_szInfoKeyPrefix, sizeof(c_szInfoKeyPrefix) - 1);
+-  RecurseDeleteKeyA(HKEY_CLASSES_ROOT, achIMEKey);
+-
 -  // On Windows 8, we need to manually delete the registry key for our TIP
 -  char tipKey[ARRAYSIZE(c_szTipKeyPrefix) + CLSID_STRLEN];
 -  if (!CLSIDToStringA(c_clsidTextService,
@@ -639,11 +688,28 @@ index 2a9c8f3..5d68e83 100644
 -    return;
 -  memcpy(tipKey, c_szTipKeyPrefix, sizeof(c_szTipKeyPrefix) - 1);
 -  RecurseDeleteKeyA(HKEY_CLASSES_ROOT, tipKey);
-+  // TIP profiles are removed through ITfInputProcessorProfileMgr by DllUnregisterServer;
-+  // do not guess registry hives or delete profile trees directly.
++  bool ok = RecurseDeleteKeyA(HKEY_CLASSES_ROOT, achIMEKey) == ERROR_SUCCESS;
++  // Complete product unregistration (the preview is registered as a pair).
++  // Each call targets the same owned GUID; absence is idempotent.
++  for (const HKEY hive : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
++    for (const REGSAM view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
++      if (!DeleteOwnTipKey(hive, view)) ok = false;
++    }
++  }
++  return ok ? TRUE : FALSE;
  }
+diff --git a/WeaselTSF/Register.h b/WeaselTSF/Register.h
+index bf69970..d3b5b8e 100644
+--- a/WeaselTSF/Register.h
++++ b/WeaselTSF/Register.h
+@@ -7,4 +7,4 @@ void UnregisterProfiles();
+ BOOL RegisterCategories();
+ void UnregisterCategories();
+ BOOL RegisterServer();
+-void UnregisterServer();
++BOOL UnregisterServer();
 diff --git a/WeaselTSF/Server.cpp b/WeaselTSF/Server.cpp
-index e9a3633..7a57b8c 100644
+index e9a3633..15b343d 100644
 --- a/WeaselTSF/Server.cpp
 +++ b/WeaselTSF/Server.cpp
 @@ -79,6 +79,9 @@ static void BuildGlobalObjects() {
@@ -656,6 +722,14 @@ index e9a3633..7a57b8c 100644
    if (g_classFactory == NULL) {
      EnterCriticalSection(&g_cs);
      if (g_classFactory == NULL)
+@@ -111,6 +114,5 @@ STDAPI DllRegisterServer() {
+ STDAPI DllUnregisterServer() {
+   UnregisterProfiles();
+   UnregisterCategories();
+-  UnregisterServer();
+-  return S_OK;
++  return UnregisterServer() ? S_OK : E_FAIL;
+ }
 diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
 index 091b11a..04353a2 100644
 --- a/WeaselTSF/WeaselTSF.cpp

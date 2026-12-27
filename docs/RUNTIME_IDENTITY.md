@@ -23,7 +23,7 @@ side-by-side production acceptance result.
 - The schema-download button is disabled and its handler is a no-op; build-time recipe fetch is separate. Upstream help/wiki hyperlinks and nonfunctional tray update entry remain for later branding removal. The original WinSparkle binary may still be present in the developer ZIP but is not initialized or called.
 - Hosted smoke checks new COM registration paths separately for x86/x64,
   Apartment threading, absence of the prior COM/TIP keys before, during and after the isolated test, verifies the retired setup executable returns unsupported,
-  and existing synthetic input path. TSF unregister uses its API rather than guessing registry hives. A static guard checks actual patched source.
+  and existing synthetic input path. TSF unregister first uses its API, then removes only the new own-CLSID TIP subtree in explicit HKLM/current-user 32/64 registry views if the API leaves metadata. A cleanup failure is reported; the original TIP parent and old Weasel identifiers are never removed. A static guard checks actual patched source.
 
 Remaining before installer: independent executable/DLL filenames and registered
 installation paths, independent ARP/autostart and upgrade/rollback/uninstall,

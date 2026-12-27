@@ -28,7 +28,7 @@ function Assert-KeysAbsent {
                 $existing = $base.OpenSubKey($key.Key)
                 if ($null -ne $existing) {
                     $existing.Dispose()
-                    throw "Unexpected TSF registration in ${view}: $($key.Key)"
+                    throw "Unexpected TSF registration in ${view}/$($key.Hive): $($key.Key)"
                 }
             } finally { $base.Dispose() }
         }

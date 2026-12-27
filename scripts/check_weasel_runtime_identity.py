@@ -40,6 +40,8 @@ def check(repo, vendor):
         raise ValueError("Product GUID is duplicated or upstream")
     for file in ("native/HagemiPreviewTestHost.cpp", "native/HagemiTsfRegistrationSmoke.cpp"):
         t = read(repo, file)
+        if file.endswith("HagemiPreviewTestHost.cpp") and ("HAGEMI_PANEL_W" not in t or 'L"WeaselPanel"' in t):
+            raise ValueError("Selection fixture must use product panel identity")
         if not all("hagemi::identity::" + n in t for n in names[:2]):
             raise ValueError("Smoke host not using central GUIDs")
     smoke = read(repo, "scripts/test_weasel_isolated.ps1")
@@ -104,8 +106,16 @@ def check(repo, vendor):
         raise ValueError("Legacy runtime schema installer must not be copied")
     register = read(vendor, "WeaselTSF/Register.cpp")
     server = read(vendor, "WeaselTSF/Server.cpp")
-    if "c_szTipKeyPrefix" in register or "tipKey" in register:
-        raise ValueError("Unexpected direct TIP registry cleanup")
+    # API cleanup is first; targeted fallback must construct the full product
+    # GUID subkey and open exactly that subtree, never delete a parent TIP key.
+    required = ("StringFromGUID2(c_clsidTextService, clsid", ' + clsid;',
+                "RegOpenKeyExW(hive, own_tip_path.c_str()", "RegDeleteTreeW(key, nullptr)",
+                "RegDeleteKeyExW(hive, own_tip_path.c_str(), view, 0)",
+                "{HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}", "{KEY_WOW64_64KEY, KEY_WOW64_32KEY}")
+    if not all(token in register for token in required) or "c_szTipKeyPrefix" in register:
+        raise ValueError("Missing narrowly scoped own-TIP cleanup")
+    if "return UnregisterServer() ? S_OK : E_FAIL;" not in server:
+        raise ValueError("Unregister must propagate own-TIP cleanup failure")
     if "UnregisterProfiles();" not in server:
         raise ValueError("Missing TSF API unregister")
     if "if (!IsEqualCLSID(rclsid, c_clsidTextService)) return CLASS_E_CLASSNOTAVAILABLE;" not in server:

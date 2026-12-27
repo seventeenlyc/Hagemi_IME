@@ -327,7 +327,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
                 auto& out=*reinterpret_cast<OwnedPanel*>(opaque);
                 wchar_t cls[40]{}; DWORD pid=0;
                 if(::IsWindowVisible(hwnd) && GetClassNameW(hwnd,cls,40) &&
-                   wcscmp(cls,L"WeaselPanel")==0 && GetWindowThreadProcessId(hwnd,&pid) &&
+                   wcscmp(cls,HAGEMI_PANEL_W)==0 && GetWindowThreadProcessId(hwnd,&pid) &&
                    pid==GetCurrentProcessId()) { out.hwnd=hwnd; ++out.count; }
                 return TRUE;
             },reinterpret_cast<LPARAM>(&found));
