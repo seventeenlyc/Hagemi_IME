@@ -1,2 +1,7 @@
 # Unified diffs include upstream CRLF context; preserve bytes exactly.
 patches/*.patch -text
+
+# Upstream license text pins include original line endings.
+LICENSE -text
+installer/licenses/*.txt -text
+src/provider_wire/LICENSE-nlohmann-json.MIT -text
