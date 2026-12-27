@@ -6,6 +6,13 @@ namespace hagemi::installer {
 enum class Arch { x64, x86 };
 enum class Ownership { absent, owned, foreign, unknown };
 enum class Profile { absent, owned, unknown };
+// The product TIP tree must be visible in both explicit machine views.
+// Some Windows registry paths are shared; do not assume a single successful
+// view read proves visibility in the other. Invalid content is rejected first.
+constexpr Profile profile_views(bool present64,bool present86) noexcept {
+  if (present64 != present86) return Profile::unknown;
+  return present64 ? Profile::owned : Profile::absent;
+}
 struct Snapshot {
   Ownership x64;
   Ownership x86;

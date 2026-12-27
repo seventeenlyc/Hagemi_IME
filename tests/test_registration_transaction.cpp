@@ -34,6 +34,15 @@ struct Mock final : RegistrationBackend {
 }
 int main() {
   try {
+    check(profile_views(false,false)==Profile::absent);
+    check(profile_views(true,true)==Profile::owned);
+    for (auto visible : {false,true}) {
+      Mock partial;
+      partial.state={Ownership::owned,Ownership::owned,profile_views(visible,!visible)};
+      check(partial.state.profile==Profile::unknown && !partial.state.registered());
+      check(transact(partial,Request::install)==Result::refused && partial.calls==0);
+      check(transact(partial,Request::uninstall)==Result::refused && partial.calls==0);
+    }
     Mock m;
     check(transact(m,Request::install)==Result::applied && m.state.registered());
     check((m.actions==std::vector<std::string>{"r64","r86"}));

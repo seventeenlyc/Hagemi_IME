@@ -226,7 +226,7 @@ class WindowsBackend final: public RegistrationBackend {
     return ok&&model==L"Apartment"?Ownership::owned:Ownership::unknown;
   }
   Profile profile() {
-    bool exists=false;
+    bool present64=false, present86=false;
     for (auto hive: {HKEY_LOCAL_MACHINE,HKEY_CURRENT_USER}) for (auto a:{Arch::x64,Arch::x86}) {
       Key k;
       const auto rc=RegOpenKeyExW(hive,tip_.c_str(),0,KEY_READ|view(a),&k.h);
@@ -252,11 +252,16 @@ class WindowsBackend final: public RegistrationBackend {
           if (RegOpenKeyExW(language.h,expected_profile[0].c_str(),0,KEY_READ|view(a),&profile_key.h)!=ERROR_SUCCESS ||
               !exact_subkeys(profile_key.h,std::array<std::wstring,0>{})) return Profile::unknown;
         }
-        exists=true;
+        (a==Arch::x64 ? present64 : present86)=true;
       }
       else if (!missing(rc)) return Profile::unknown;
     }
-    if (!exists) return Profile::absent;
+    const auto visibility=profile_views(present64,present86);
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+    std::cerr << "fixture machine TIP visibility 64=" << present64
+              << " 32=" << present86 << '\n';
+#endif
+    if (visibility!=Profile::owned) return visibility;
     const auto& clsid=hagemi::identity::kTextService;
     const auto& profile_id=hagemi::identity::kProfile;
     for (int tries=0; tries<20; ++tries) {

@@ -17,7 +17,8 @@ and the install transaction/journal are integrated.
 - The Windows x64 helper targets only the Hagemi product GUID and compares
   exact machine COM registry paths in explicit 64/32-bit views. The helper
   refuses current-user COM/TIP shadow registrations, unexpected TIP
-  language/profile subkeys, unknown registry state, DLL
+  language/profile subkeys, a TIP tree visible in only one explicit machine
+  registry view, unknown registry state, DLL
   path/architecture mismatch and reparse paths. It invokes only the Windows
   system regsvr32 with explicit arguments and bounded wait; timeout poisons
   the operation rather than retrying blindly.
@@ -28,7 +29,11 @@ and the install transaction/journal are integrated.
   runner temporary directory, and uses renamed actual compiled DLLs. It
   verifies absence, controlled second-view failure and rollback, paired
   register/unregister, idempotence, exact product profile/COM readback, and
-  no residual registration. Failure leaves ambiguous state on the disposable
+  no residual registration. Every profile snapshot logs both explicit machine
+  view visibility results in the fixture. Both views must be absent or both
+  present with the exact five-language structure (including after the first
+  registration step); a shared Windows registry path need not be physically
+  duplicated, but both readbacks must agree. Failure leaves ambiguous state on the disposable
   runner for diagnosis; raw emergency unregister calls are prohibited.
   Never run the fixture on a personal machine.
 - The pure transaction tests run independently and use checked conditions
