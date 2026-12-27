@@ -29,7 +29,9 @@ if ($Lock.pinned_version -ne '3.13' -or
     $Lock.portable_mirror_url -ne 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' -or
     $Lock.archive_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
     $Lock.archive_sha1 -cnotmatch '^[0-9a-f]{40}$' -or
-    $Lock.compiler_sha1 -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid NSIS lock' }
+    $Lock.nsis_stub_sha1 -cnotmatch '^[0-9a-f]{40}$' -or
+    $Lock.compiler_member -cne 'nsis-3.13/Bin/makensis.exe' -or
+    $Lock.compiler_sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid NSIS lock' }
 & python (Join-Path $Repo 'scripts/installer_package_slice.py') $SpecPath --source-root $SourceRoot --stage-dir $StageDir
 if ($LASTEXITCODE -ne 0) { throw "Staging failed: $LASTEXITCODE" }
 $NsiScript = Join-Path $StageDir 'hagemi_ime_experimental.nsi'
@@ -49,15 +51,19 @@ if ((Get-FileHash $Archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Lock
 }
 Write-Host 'Pinned NSIS portable archive SHA-256 and secondary SHA-1 match'
 Expand-Archive -LiteralPath $Archive -DestinationPath $ToolDir
-$Compilers = @(Get-ChildItem -LiteralPath $ToolDir -Recurse -File -Filter 'makensis.exe')
-$Makensis = $null
-foreach ($candidate in $Compilers) {
-    if ((Get-FileHash -LiteralPath $candidate.FullName -Algorithm SHA1).Hash.ToLowerInvariant() -ceq $Lock.compiler_sha1) {
-        $Makensis = $candidate.FullName
-        break
-    }
+$NsisRoot = Join-Path $ToolDir 'nsis-3.13'
+$Stub = Join-Path $NsisRoot 'NSIS.exe'
+$Makensis = Join-Path $ToolDir ($Lock.compiler_member.Replace('/', '\'))
+if (!(Test-Path $Stub -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $Stub -Algorithm SHA1).Hash.ToLowerInvariant() -cne $Lock.nsis_stub_sha1 -or
+    !(Test-Path $Makensis -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $Makensis -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Lock.compiler_sha256) {
+    throw 'Pinned NSIS stub or compiler member hash mismatch'
 }
-if (!$Makensis) { throw 'Pinned compiler not found in verified archive' }
+# The secondary Tauri hash is for NSIS.exe (stub), not the compiler.
+# Pin the real Bin/makensis.exe SHA-256 from the independently verified ZIP.
+$env:NSISDIR = $NsisRoot
+Write-Host 'Pinned NSIS stub/actual compiler member hashes match'
 Push-Location $StageDir
 try {
     & $Makensis /V3 /WX $NsiScript
