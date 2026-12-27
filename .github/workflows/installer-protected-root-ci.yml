@@ -5,12 +5,14 @@ on:
     paths:
       - "src/installer_root/**"
       - "tests/test_windows_protected_root.cpp"
+      - "tests/test_windows_install_lease.cpp"
       - ".github/workflows/installer-protected-root-ci.yml"
   pull_request:
     branches: [main]
     paths:
       - "src/installer_root/**"
       - "tests/test_windows_protected_root.cpp"
+      - "tests/test_windows_install_lease.cpp"
       - ".github/workflows/installer-protected-root-ci.yml"
 permissions:
   contents: read
@@ -38,7 +40,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw "not hosted Windows" }
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw "not hosted Windows" }
           cmake -S src/installer_root -B build-protected-root -A x64
           if ($LASTEXITCODE -ne 0) { throw "configure failed" }
           foreach ($config in @('Debug', 'Release')) {
