@@ -2,7 +2,8 @@
 
 ## Scope
 Minimal, synthetic offline ASR session coordinator built strictly on top of
-`hagemi::voice_session::VoiceSessionModel` (read-only reuse of `src/voice_session/`).
+`hagemi::voice_session::VoiceSessionModel` (reuses its validation and exact-handle
+session check/conditional stop; no duplicate consent model).
 
 - **No real hardware or network**: zero microphone access, zero real ASR/LLM API calls,
   zero credentials, zero OS/IME input-event injection.
@@ -33,12 +34,15 @@ Minimal, synthetic offline ASR session coordinator built strictly on top of
   - Plain text input (`handle_plain_text_input()`) never invokes voice callbacks.
 
 ## Files
-- `CMakeLists.txt` — standalone CMake build targeting C++17 (links read-only `voice_session` headers).
+- `CMakeLists.txt` — standalone CMake build targeting C++17 (uses `voice_session` model headers).
 - `voice_runtime_types.hpp` — runtime status enum, limits, synthetic PCM16 chunk, source/transcriber interfaces.
 - `voice_runtime_coordinator.hpp` — `AsrVoiceRuntimeCoordinator` implementation.
 - `synthetic_fixture.hpp` — in-memory synthetic PCM16 source & fake virtual transcriber with fault-injection flags.
 - `examples/voice_runtime_fixture.cpp` — standalone synthetic simulation fixture binary.
-- `tests/test_voice_runtime.cpp` — Debug/Release-safe (`REQUIRE`) unit & regression tests.
+- `tests/test_voice_runtime.cpp` — Debug/Release-safe (`REQUIRE`) unit & regression tests,
+  including deterministic blocked-open/read/feed/close gates, stale-handle stop,
+  unchanged candidate on rejected duplicate start, clock expiry during candidate
+  reverification and EOF, and no late results after cancellation/replacement.
 
 ## Isolated Build & Test (no CMake required)
 ```bash

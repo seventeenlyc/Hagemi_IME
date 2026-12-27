@@ -286,6 +286,31 @@ public:
         return VoiceStatus::Ok;
     }
 
+    // Atomically validate the complete active session identity, including
+    // expiry and current host context. The runtime uses this after returning
+    // from an unlocked synthetic callback, not merely a channel-wide indicator.
+    bool session_is_current(const SessionHandle& handle) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::uint64_t now = 0;
+        if (read_clock_locked(now) != VoiceStatus::Ok) return false;
+        const ChannelState* ch = channel_locked(handle.kind);
+        return ch && is_matching_active_handle_locked(*ch, handle);
+    }
+
+    // Stop only the exact owned active session; never revoke a pending token
+    // or a different/newer session, even if it uses the same channel.
+    VoiceStatus stop_session_if_current(const SessionHandle& handle) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::uint64_t now = 0;
+        const auto clock_status = read_clock_locked(now);
+        if (clock_status != VoiceStatus::Ok) return clock_status;
+        ChannelState* ch = channel_locked(handle.kind);
+        if (!ch || !is_matching_active_handle_locked(*ch, handle))
+            return VoiceStatus::StaleSessionResultDropped;
+        terminate_channel_locked(*ch);
+        return VoiceStatus::Ok;
+    }
+
     // Validates synthetic audio frame metadata against active handle (instance + seq + label),
     // monotonic frame_seq, frame count limit, AND cumulative PCM16 sample duration budget.
     VoiceStatus accept_audio_frame(const SessionHandle& handle,
