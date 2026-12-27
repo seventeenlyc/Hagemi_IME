@@ -1,0 +1,281 @@
+{
+  "schema_version": 1,
+  "opencc_archive_sha256": "07723ebc2936dc0e711ed82551c3590348ebcd70cdf80ac76f3e747b5ddb09cc",
+  "opencc": [
+    {
+      "path": "data/opencc/CJK_Compatibility_Ideographs.ocd2",
+      "sha256": "4b1faa6649012f524068ec18c0fb520ead343c11cbe0a8e4c8853ca61369d666",
+      "size": 13843
+    },
+    {
+      "path": "data/opencc/HKPhrases.ocd2",
+      "sha256": "2216e55024b7f2674245fe860452c7c378ecc0e145ca51dcd944de76a6c62687",
+      "size": 6941
+    },
+    {
+      "path": "data/opencc/HKPhrasesRev.ocd2",
+      "sha256": "f4642fa9e73454ab91e13197ebabcca8343fc042f1997796c5a2cce3ff2bbddd",
+      "size": 6951
+    },
+    {
+      "path": "data/opencc/HKVariants.ocd2",
+      "sha256": "b4be56685bddda964977bbd271f976df939d1f46a75332b8f9e793d0f06e6c7c",
+      "size": 4957
+    },
+    {
+      "path": "data/opencc/HKVariantsPhrases.ocd2",
+      "sha256": "80c215b6bef0f324a71340bc21164d063c5540af6f50c07fd1c703af9c1207da",
+      "size": 10522
+    },
+    {
+      "path": "data/opencc/HKVariantsRev.ocd2",
+      "sha256": "a7b4a063fb5246722762364b0e675247c91fb3a8f195aa741f1459a776d10118",
+      "size": 4989
+    },
+    {
+      "path": "data/opencc/HKVariantsRevPhrases.ocd2",
+      "sha256": "93a5a86d77bfa7bfa5fe8aae3ddc1e5d33d9ac5eac3866849c98974fca0938ee",
+      "size": 10336
+    },
+    {
+      "path": "data/opencc/JPShinjitaiCharacters.ocd2",
+      "sha256": "2a5b7494d064967d482ac110772c03d2a5cdd53760eaeb07646d1f5a197cac15",
+      "size": 8893
+    },
+    {
+      "path": "data/opencc/JPShinjitaiCharactersRev.ocd2",
+      "sha256": "773f3817dcb9a520ac4437b9502585886497282a65d768183057f4d61de572dd",
+      "size": 9159
+    },
+    {
+      "path": "data/opencc/JPShinjitaiPhrases.ocd2",
+      "sha256": "66ddb233c180f5f622d16cf9d1b28448e8935ce8d8396b7716d79db0ffb5fcad",
+      "size": 8493
+    },
+    {
+      "path": "data/opencc/STCharacters.ocd2",
+      "sha256": "94639fe1d2bbeb3dcb4f29a297cda70ecfd26425b8a935f4b6bac0746c3987f2",
+      "size": 45879
+    },
+    {
+      "path": "data/opencc/STPhrases.ocd2",
+      "sha256": "c472f936ab624e8887ed48c2572d0af68b904f0be72d98e237a6b8c1f5de024d",
+      "size": 927077
+    },
+    {
+      "path": "data/opencc/STPhrases_GeneratedFromRegionalPhrases.ocd2",
+      "sha256": "815bbb98c644095fb0bfd76dbf259b9da4350a19d4927b2342e7928fb26b20e2",
+      "size": 19885
+    },
+    {
+      "path": "data/opencc/TSCharacters.ocd2",
+      "sha256": "7a994de7900707925fac9c68728a6bb9cf3059870426f661cf31b601efbf5f2f",
+      "size": 52410
+    },
+    {
+      "path": "data/opencc/TSCharactersExt.ocd2",
+      "sha256": "e2b0286801dcd1d26119d19ba8b8a35cde021ec173468255d117c4c0951b2906",
+      "size": 14362
+    },
+    {
+      "path": "data/opencc/TSPhrases.ocd2",
+      "sha256": "2b722237cc00a4ac985790deb6a68c99f34de10e980a0029ac82c72b0f7ae22b",
+      "size": 13496
+    },
+    {
+      "path": "data/opencc/TWPhrases.ocd2",
+      "sha256": "4298bc78f8ff472eed0afd31996cb35f6e56cd4ace5ef8a6d27a35a5374b9476",
+      "size": 24015
+    },
+    {
+      "path": "data/opencc/TWPhrasesRev.ocd2",
+      "sha256": "839f5a71c1f02f594f23a54815d9bca4656ca661a7e32805504c67420496da47",
+      "size": 23947
+    },
+    {
+      "path": "data/opencc/TWVariants.ocd2",
+      "sha256": "ed89fe928857500a77cbb601be4a1769da34ce863875eaae18d1d50bd036db5e",
+      "size": 4623
+    },
+    {
+      "path": "data/opencc/TWVariantsPhrases.ocd2",
+      "sha256": "a9c356943779f1d9af8b38751fe9222a02dc211a56c83f83871cfc8558afe178",
+      "size": 4407
+    },
+    {
+      "path": "data/opencc/TWVariantsRev.ocd2",
+      "sha256": "fc043bdf0224666921983f2badcac8faa5e59d8a681a5525c527c9926f66775d",
+      "size": 4655
+    },
+    {
+      "path": "data/opencc/TWVariantsRevPhrases.ocd2",
+      "sha256": "ae91cb45c12f737bde2b9e340c38efaa7e1868cf55e59a62cc8199de020113e2",
+      "size": 27059
+    },
+    {
+      "path": "data/opencc/hk2s.json",
+      "sha256": "57eecf123fd3a08ca280832f4f123d89ae2aefa8bff4e57179c90033304b1aab",
+      "size": 989
+    },
+    {
+      "path": "data/opencc/hk2sp.json",
+      "sha256": "84a11cef4e2fd8289374a23a71287066def80d65f05c3086133aa3d31824f3cf",
+      "size": 1064
+    },
+    {
+      "path": "data/opencc/hk2t.json",
+      "sha256": "a610a36127b29208d39a2db5fdaae6a67ec2aa0acb1278221a6414a58e35d27b",
+      "size": 507
+    },
+    {
+      "path": "data/opencc/jp2t.json",
+      "sha256": "c8f04fa65944a7ecf109f296780a860a6afd23a68bc4fb4d0781596120c38b3c",
+      "size": 497
+    },
+    {
+      "path": "data/opencc/s2hk.json",
+      "sha256": "140cec58b00a2ff4bb43146820a0a6be46e94df8fb42cf295198f838962a7253",
+      "size": 1257
+    },
+    {
+      "path": "data/opencc/s2hkp.json",
+      "sha256": "50eac0dae13f8b7ed2d85a2ab84a1cccd13f050175de3b319891f4a148390e8c",
+      "size": 1328
+    },
+    {
+      "path": "data/opencc/s2t.json",
+      "sha256": "82946f797e90ecd9a9bc7ec5a30bb22bc6cc8270cb933f0419ccf7262f32fcf0",
+      "size": 701
+    },
+    {
+      "path": "data/opencc/s2tw.json",
+      "sha256": "8307f38e2c9da284aa541f194980d2c1ea18abb7c2d61eaabac90b2f9301ed90",
+      "size": 1255
+    },
+    {
+      "path": "data/opencc/s2twp.json",
+      "sha256": "23825f9bdf7c1f3c602e8eb14778a4e36bcd3dcaed3bdf03fd22e2ce268cc2d9",
+      "size": 1333
+    },
+    {
+      "path": "data/opencc/t2hk.json",
+      "sha256": "153f44d61297a22ba15ad64be6940c58b00ce9e93775936376c2d7b17c08a90e",
+      "size": 501
+    },
+    {
+      "path": "data/opencc/t2jp.json",
+      "sha256": "98d5368ecd4259a369033b0826d2256593a73b28421a1c94c160fdbc672a39cb",
+      "size": 301
+    },
+    {
+      "path": "data/opencc/t2s.json",
+      "sha256": "e266a6d906439a794d118e79a23456a39019516dc6642723223fa09308167f6b",
+      "size": 612
+    },
+    {
+      "path": "data/opencc/t2tw.json",
+      "sha256": "0af904dd35b0d5a8aee8ea81e294b2e34f1f930c578236bf1be515274eee50dd",
+      "size": 499
+    },
+    {
+      "path": "data/opencc/tw2s.json",
+      "sha256": "97f24cf46f7f880440706c421e56cf6433e808a638995550a742bafe2cf6898a",
+      "size": 987
+    },
+    {
+      "path": "data/opencc/tw2sp.json",
+      "sha256": "20cb61f81b0a585625ab3dd633fc81147e151e6eacd9bd646de9338b9c4850d2",
+      "size": 1072
+    },
+    {
+      "path": "data/opencc/tw2t.json",
+      "sha256": "db48a6c2eed4bf493bcef1ec041b573edc0ddcc590d226b8aece2bf159f2a99b",
+      "size": 505
+    }
+  ],
+  "recipe_licenses": [
+    {
+      "repo": "rime/rime-bopomofo",
+      "commit": "03edcf12bc5bcabf79a876eefc849943e8323eda",
+      "license": [
+        {
+          "name": "LICENSE",
+          "sha": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+          "size": 7651
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-cangjie",
+      "commit": "09f8650c378229eeeb720f8e4a00eccb36175382",
+      "license": [
+        {
+          "name": "LICENSE",
+          "sha": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+          "size": 7651
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-essay",
+      "commit": "231c194e114d0cdd33cb8efb436d31faac55b8bc",
+      "license": [
+        {
+          "name": "LICENSE",
+          "sha": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+          "size": 7651
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-luna-pinyin",
+      "commit": "f37b542c8cc41e79682e5e3040154ce6e3f17ff8",
+      "license": [
+        {
+          "name": "LICENSE",
+          "sha": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+          "size": 7651
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-prelude",
+      "commit": "f84155789a78912f7b7dada7549618a7146345b7",
+      "license": [
+        {
+          "name": "LICENSE",
+          "sha": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+          "size": 7651
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-stroke",
+      "commit": "f82e1d854e8bed022a743e6bbdeb798b6193ce07",
+      "license": [
+        {
+          "name": "LICENSE",
+          "sha": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+          "size": 7651
+        }
+      ]
+    },
+    {
+      "repo": "rime/rime-terra-pinyin",
+      "commit": "9883eb491ee51be286767c48999a47b6749fdba6",
+      "license": [
+        {
+          "name": "LICENSE",
+          "sha": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+          "size": 7651
+        }
+      ]
+    }
+  ],
+  "weasel": {
+    "commit": "4a21139c6cbd7157da36e404369e9ab596b931e6",
+    "path": "data/weasel.yaml",
+    "blob": "2e2fa5d8d8feb1848e6dd8f55d481f2c417a4dea",
+    "size": 18051
+  }
+}
