@@ -56,14 +56,17 @@ def publish_verified(target, data, expected):
     try:
         with os.fdopen(fd, "wb") as output:
             output.write(data)
-        # No silent replacement of another writer's mismatched dependency.
-        if target.is_symlink():
-            raise SystemExit(f"Refusing symlink dependency: {target.name}")
-        if target.exists():
-            if target.stat().st_size != len(data) or not verified(target.read_bytes(), expected):
+        # Windows rename fails if the destination exists. POSIX rename can
+        # overwrite it, so publish through a same-directory hard link there.
+        publish_no_replace = os.rename if os.name == "nt" else os.link
+        try:
+            publish_no_replace(temp, target)
+        except FileExistsError:
+            if target.is_symlink():
+                raise SystemExit(f"Refusing symlink dependency: {target.name}")
+            if (not target.is_file() or target.stat().st_size != len(data)
+                    or not verified(target.read_bytes(), expected)):
                 raise SystemExit(f"Refusing mismatched existing dependency: {target.name}")
-        else:
-            os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)
 

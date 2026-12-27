@@ -16,6 +16,7 @@ fetcher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fetcher)
 
 URL = fetcher.BASE + "single_include/nlohmann/json.hpp"
+PUBLISH_METHOD = "rename" if fetcher.os.name == "nt" else "link"
 
 def status(code):
     return urllib.error.HTTPError(URL, code, "fixture", {}, io.BytesIO())
@@ -91,12 +92,38 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(stale.read_bytes(), b"previous crash")
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["dependency.txt", "dependency.txt.tmp"])
 
-    def test_failed_replace_cleans_owned_temp(self):
+    def test_competing_writer_is_never_replaced(self):
+        data = b"abc"
+        digest = hashlib.sha256(data).hexdigest()
+        replace = fetcher.os.replace
+        publish_no_replace = getattr(fetcher.os, PUBLISH_METHOD)
+        for competing in (data, b"xyz"):
+            with self.subTest(competing=competing), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                target = root / "dependency.txt"
+
+                def publish_with_competitor(operation):
+                    def publish(source, destination):
+                        destination.write_bytes(competing)
+                        return operation(source, destination)
+                    return publish
+
+                with patch.object(fetcher.os, "replace", side_effect=publish_with_competitor(replace)), \
+                     patch.object(fetcher.os, PUBLISH_METHOD, side_effect=publish_with_competitor(publish_no_replace)):
+                    if competing == data:
+                        fetcher.publish_verified(target, data, digest)
+                    else:
+                        with self.assertRaisesRegex(SystemExit, "mismatched existing dependency"):
+                            fetcher.publish_verified(target, data, digest)
+                self.assertEqual(target.read_bytes(), competing)
+                self.assertEqual(list(root.iterdir()), [target])
+
+    def test_failed_publish_cleans_owned_temp(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             digest = hashlib.sha256(b"abc").hexdigest()
             target = root / "dependency.txt"
-            with patch.object(fetcher.os, "replace", side_effect=OSError("fixture")):
+            with patch.object(fetcher.os, PUBLISH_METHOD, side_effect=OSError("fixture")):
                 with self.assertRaises(OSError):
                     fetcher.publish_verified(target, b"abc", digest)
             self.assertEqual(list(root.iterdir()), [])
