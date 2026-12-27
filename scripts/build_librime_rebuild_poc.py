@@ -1,4 +1,6 @@
-"""Hosted x64 experimental source rebuild, not an installer or formal release."""
+"""Hosted dual-architecture experimental source rebuild, not an installer or formal release."""
+import argparse
+import re
 import hashlib
 import json
 import os
@@ -54,10 +56,14 @@ def one(paths):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=("x64", "x86"), required=True)
+    arch = parser.parse_args().arch
+    platform = {"x64": "x64", "x86": "Win32"}[arch]
     if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("GitHub-hosted Windows only")
     manifest = v.load_lock()
-    root = Path(tempfile.mkdtemp(prefix="hrp-", dir=os.environ["RUNNER_TEMP"]))
+    root = Path(tempfile.mkdtemp(prefix="hrp-"+arch+"-", dir=os.environ["RUNNER_TEMP"]))
     archives = root / "archives"
     source_dir = root / "src"
     prefix = root / "prefix"
@@ -71,7 +77,7 @@ def main():
              "--proto", "=https", "--proto-redir", "=https", e["url"], "--output", archives / e["name"]])
     evidence = v.verify_inputs(archives, manifest, True, str(seven))
     src = {e["name"]: extract(archives/e["name"], e, source_dir, seven) for e in selected}
-    common = ["-G", "Visual Studio 17 2022", "-A", "x64", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+    common = ["-G", "Visual Studio 17 2022", "-A", platform, "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
               "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", "-DCMAKE_INSTALL_PREFIX="+str(prefix),
               "-DCMAKE_INSTALL_LIBDIR=lib", "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF",
               "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"]
@@ -134,8 +140,8 @@ def main():
     raw = dll.read_bytes()
     offset, = struct.unpack_from("<I", raw, 0x3c)
     flags, = struct.unpack_from("<H", raw, offset + 22)
-    if metadata["arch"] != "x64" or not flags & 0x2000:
-        raise RuntimeError("expected x64 DLL")
+    if metadata["arch"] != arch or not flags & 0x2000:
+        raise RuntimeError("expected "+arch+" DLL")
     if any(dynamic_msvc_import(name) for name in metadata["imports"] + metadata["delay_imports"]):
         raise RuntimeError("unexpected dynamic MSVC runtime dependency")
     # Run direct ABI smoke using the freshly rebuilt DLL, never an upstream DLL.
@@ -152,13 +158,35 @@ def main():
     if sha(exe.parent/dll.name) != sha(dll):
         raise RuntimeError("smoke DLL mismatch")
     run([exe, shared, user], cwd=exe.parent)
+    # Record actual per-build compiler identity, not a claim that the runner image is immutable.
+    compilers = {}
+    for name, build_dir in builds.items():
+        compiler_file = one((build_dir/"CMakeFiles").glob("*/CMakeCXXCompiler.cmake"))
+        compiler_text = compiler_file.read_text(encoding="utf-8")
+        def cmake_value(key):
+            match = re.search(r'^set\('+re.escape(key)+r' "([^"]+)"\)', compiler_text, re.MULTILINE)
+            if not match:
+                raise RuntimeError("missing compiler identity: "+key)
+            return match.group(1)
+        compiler = Path(cmake_value("CMAKE_CXX_COMPILER"))
+        version = cmake_value("CMAKE_CXX_COMPILER_VERSION")
+        if not compiler.is_file() or cmake_value("CMAKE_CXX_COMPILER_ID") != "MSVC":
+            raise RuntimeError("unexpected compiler")
+        compilers[name] = {"path":str(compiler), "version":version, "sha256":sha(compiler)}
+    opencc_data = prefix/"share/opencc"
+    dictionaries = [{"path":p.relative_to(opencc_data).as_posix(),
+                     "sha256":sha(p), "size":p.stat().st_size}
+                    for p in sorted(opencc_data.rglob("*")) if p.is_file()]
+    if not dictionaries:
+        raise RuntimeError("missing generated OpenCC data")
     # Record actual PE headers and import evidence, not complete loader closure.
-    report = {"scope":"hosted experimental x64 rebuild only", "production_release_ready":False,
+    report = {"scope":"hosted experimental "+arch+" rebuild only","arch":arch, "production_release_ready":False,
               "complete_corresponding_source_verified":False,"enable_librime_lua":False,
               "source_input_evidence":evidence,"marisa_compiled_variant":"OpenCC bundled 0.3.1; standalone archive verified but not compiled",
               "git_sha":os.environ["GITHUB_SHA"],"runner_image":os.environ.get("ImageVersion"),
               "cmake":subprocess.check_output(["cmake","--version"],text=True),
               "visual_studio_cache": [x for x in cache.splitlines() if x.startswith(("CMAKE_GENERATOR_INSTANCE:","CMAKE_VS_PLATFORM_TOOLSET","CMAKE_CXX_COMPILER:"))],
+              "compilers":compilers,"generated_opencc_data":dictionaries,
               "rime_dll_sha256":sha(dll),"rime_dll_size":dll.stat().st_size,
               "pe":metadata,"actual_offline_typing_smoke":"PASS"}
     (ROOT/"librime-rebuild-poc-evidence.json").write_text(json.dumps(report,indent=2,default=str),encoding="utf-8")
