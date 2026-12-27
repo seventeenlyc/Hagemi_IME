@@ -291,3 +291,118 @@ patch:
     Assert-CleanRegistration
     if ($cleanupFailed) { throw 'TSF cleanup validation failed; runner remains disposable.' }
 }
+
+# Independent native installer registration transaction. Runs only after the
+# prior isolated TSF test returned to a clean registration state.
+Assert-CleanRegistration
+$installFixture = Join-Path $env:RUNNER_TEMP ('hagemi-registration-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $installFixture | Out-Null
+$fixtureExe = Join-Path $installFixture 'HagemiRegistrationFixture.exe'
+$prodExe = Join-Path $installFixture 'HagemiRegistrationTool.exe'
+$abi64 = Join-Path $installFixture 'x64'
+$abi32 = Join-Path $installFixture 'x86'
+New-Item -ItemType Directory -Path $abi64,$abi32 | Out-Null
+$renamed64 = Join-Path $abi64 'HagemiIMEx64.dll'
+$renamed32 = Join-Path $abi32 'HagemiIME.dll'
+# Preserve the native preview's architecture-specific dependency layout.
+foreach ($dep in @('rime.dll','WinSparkle.dll')) {
+    Copy-Item -LiteralPath (Join-Path $output $dep) -Destination $abi64
+    Copy-Item -LiteralPath (Join-Path (Join-Path $output 'Win32') $dep) -Destination $abi32
+}
+function Run-RegistrationFixture {
+    param([string]$File,[string[]]$Arguments,[int]$Timeout=45)
+    $outFile = Join-Path $installFixture 'fixture-stdout.txt'
+    $errFile = Join-Path $installFixture 'fixture-stderr.txt'
+    $p = Start-Process -FilePath $File -ArgumentList (($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' ') -WorkingDirectory $installFixture -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru
+    try {
+        if (!$p.WaitForExit($Timeout*1000)) { $p.Kill(); $p.WaitForExit(); throw 'Registration helper timed out' }
+        $p.WaitForExit()
+        Get-Content -LiteralPath $outFile | Write-Host
+        Get-Content -LiteralPath $errFile | Write-Host
+        return [int]$p.ExitCode
+    } finally { $p.Dispose() }
+}
+Copy-Item -LiteralPath (Join-Path $output 'HagemiRegistrationFixture.exe') -Destination $fixtureExe
+Copy-Item -LiteralPath (Join-Path $output 'HagemiRegistrationTool.exe') -Destination $prodExe
+Copy-Item -LiteralPath $dll64 -Destination $renamed64
+Copy-Item -LiteralPath $dll32 -Destination $renamed32
+# Production mutation is not yet enabled and the test-only helper is gated.
+$env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+if ((Run-RegistrationFixture $fixtureExe @('register')) -eq 0) { throw 'Fixture guard failed' }
+foreach ($verb in @('register','unregister')) {
+    if ((Run-RegistrationFixture $prodExe @($verb)) -ne 65 -or
+        !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stderr.txt') -SimpleMatch 'production registration mutation disabled' -Quiet)) {
+        throw "Production mutation guard failed for $verb"
+    }
+}
+Assert-CleanRegistration
+$env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
+try {
+    Require-Code (Run-RegistrationFixture $fixtureExe @('status')) 'Initial clean registration status'
+    $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '1'
+    $rc = Run-RegistrationFixture $fixtureExe @('register') 120
+    $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
+    if ($rc -ne 67 -or !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stderr.txt') -SimpleMatch 'fixture controlled x86 failure after x64 owned readback' -Quiet) -or !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stdout.txt') -SimpleMatch '"failed_restored"' -Quiet)) {
+        throw "Expected controlled second-architecture failure with verified rollback, got $rc"
+    }
+    Assert-CleanRegistration
+    Require-Code (Run-Bounded $smoke @('--absent')) 'Failed fresh registration rollback'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('register') 120) 'Paired registration transaction'
+    Assert-RegisteredDll 'Registry64' $renamed64
+    Assert-RegisteredDll 'Registry32' $renamed32
+    # A synthetic extra profile must not allow shared TIP deletion.
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+    $extraPath = "Software\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000409"
+    try {
+        $existing = $machine.OpenSubKey($extraPath)
+        if ($null -ne $existing) { $existing.Dispose(); throw 'Extra profile sentinel already exists' }
+        $extra = $machine.CreateSubKey($extraPath)
+        $extra.Dispose()
+        try {
+            if ((Run-RegistrationFixture $fixtureExe @('unregister')) -ne 67) { throw 'Unexpected profile did not refuse unregistration' }
+            $extra = $machine.OpenSubKey($extraPath)
+            if ($null -eq $extra) { throw 'Unexpected profile was deleted' }
+            $extra.Dispose()
+            Assert-RegisteredDll 'Registry64' $renamed64
+            Assert-RegisteredDll 'Registry32' $renamed32
+        } finally { $machine.DeleteSubKey($extraPath,$false) }
+    } finally { $machine.Dispose() }
+    Require-Code (Run-Bounded $smoke @()) 'Exact profile and COM class after paired registration'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('register') 120) 'Registration idempotence'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('status')) 'Owned registration readback'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('unregister') 120) 'Paired unregistration transaction'
+    Require-Code (Run-RegistrationFixture $fixtureExe @('unregister')) 'Unregistration idempotence'
+    Assert-CleanRegistration
+    Require-Code (Run-Bounded $smoke @('--absent')) 'Product class absent after paired unregistration'
+} finally {
+    # Read-only evidence limited to product-specific registry keys on this
+    # disposable hosted runner; print key paths and value names, not data.
+    function Show-FixtureTipTree {
+        param([Microsoft.Win32.RegistryKey]$Key,[int]$Depth=0)
+        if ($Depth -gt 4) { return }
+        Write-Host "fixture TIP key $($Key.Name) value names: $($Key.GetValueNames() -join ',')"
+        foreach ($sub in ($Key.GetSubKeyNames() | Select-Object -First 32)) {
+            $child=$Key.OpenSubKey($sub)
+            if ($null -ne $child) {
+                try { Show-FixtureTipTree $child ($Depth+1) } finally { $child.Dispose() }
+            }
+        }
+    }
+    foreach ($hive in @('LocalMachine','CurrentUser')) {
+        foreach ($view in @('Registry64','Registry32')) {
+            $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]$hive,[Microsoft.Win32.RegistryView]$view)
+            try {
+                $tip=$base.OpenSubKey("Software\Microsoft\CTF\TIP\$clsid")
+                if ($null -ne $tip) {
+                    try { Write-Host "fixture TIP tree $hive/$view"; Show-FixtureTipTree $tip } finally { $tip.Dispose() }
+                }
+            } finally { $base.Dispose() }
+        }
+    }
+    # This job runs on a disposable hosted Windows runner. Do not issue
+    # raw unregistration commands against ambiguous/partially restored state.
+    # Leave the evidence intact; runner disposal owns emergency cleanup.
+    $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
+    $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+    Assert-CleanRegistration
+}
