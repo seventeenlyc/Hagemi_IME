@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory = $true)][string]$StageDir
 )
 $ErrorActionPreference = "Stop"
-# Tool install and compilation only on a disposable hosted runner of this repo.
+# Portable tool extraction and compilation only on a disposable hosted runner of this repo.
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -ne 'seventeenlyc/Hagemi_IME' -or
@@ -24,9 +24,12 @@ $SpecPath = [IO.Path]::GetFullPath($SpecPath)
 $SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 $StageDir = [IO.Path]::GetFullPath($StageDir)
 $Lock = Get-Content (Join-Path $PSScriptRoot 'nsis_toolchain.lock.json') -Raw | ConvertFrom-Json
-if ($Lock.pinned_version -ne '3.13' -or $Lock.official_source_url -ne 'https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13-setup.exe/download' -or
-    $Lock.official_mirror_url -ne 'https://master.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe' -or
-    $Lock.installer_sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid NSIS lock' }
+if ($Lock.pinned_version -ne '3.13' -or
+    $Lock.official_portable_source_url -ne 'https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download' -or
+    $Lock.portable_mirror_url -ne 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' -or
+    $Lock.archive_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+    $Lock.archive_sha1 -cnotmatch '^[0-9a-f]{40}$' -or
+    $Lock.compiler_sha1 -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid NSIS lock' }
 & python (Join-Path $Repo 'scripts/installer_package_slice.py') $SpecPath --source-root $SourceRoot --stage-dir $StageDir
 if ($LASTEXITCODE -ne 0) { throw "Staging failed: $LASTEXITCODE" }
 $NsiScript = Join-Path $StageDir 'hagemi_ime_experimental.nsi'
@@ -34,27 +37,27 @@ if (!(Test-Path $NsiScript -PathType Leaf)) { throw 'Missing generated NSIS scri
 $Scratch = Join-Path $env:RUNNER_TEMP ('hagemi-nsis-' + [guid]::NewGuid().ToString('N'))
 if ($Scratch -match '\s' -or $Scratch -match '[^\x21-\x7e]') { throw 'Unexpected tool path' }
 New-Item -ItemType Directory -Path $Scratch | Out-Null
-$Installer = Join-Path $Scratch 'nsis-3.13-setup.exe'
+$Archive = Join-Path $Scratch 'nsis-3.13.zip'
 $ToolDir = Join-Path $Scratch 'tool'
-# The SourceForge web landing endpoint sometimes returns HTML instead of the
-# binary. Try only the two pinned official URLs; never change/skip the hash.
-$Verified = $false
-foreach ($Url in @($Lock.official_mirror_url, $Lock.official_source_url)) {
-    try {
-        Invoke-WebRequest -Uri $Url -OutFile $Installer -TimeoutSec 120
-        $Actual = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
-        Write-Host ("NSIS download candidate: bytes={0}, sha256={1}" -f (Get-Item $Installer).Length, $Actual)
-        if ($Actual -ceq $Lock.installer_sha256) { $Verified = $true; break }
-    } catch {
-        Write-Warning 'Official NSIS download attempt failed'
+# The official download landing pages yielded nonmatching files in CI.
+# Tauri publishes the original portable ZIP; the immutable SHA-256 is read
+# from its release asset, and the upstream ZIP SHA-1 matches Tauri's lock.
+Invoke-WebRequest -Uri $Lock.portable_mirror_url -OutFile $Archive -TimeoutSec 120
+if ((Get-FileHash $Archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Lock.archive_sha256 -or
+    (Get-FileHash $Archive -Algorithm SHA1).Hash.ToLowerInvariant() -cne $Lock.archive_sha1) {
+    throw 'Pinned NSIS portable archive checksum mismatch'
+}
+Write-Host 'Pinned NSIS portable archive SHA-256 and secondary SHA-1 match'
+Expand-Archive -LiteralPath $Archive -DestinationPath $ToolDir
+$Compilers = @(Get-ChildItem -LiteralPath $ToolDir -Recurse -File -Filter 'makensis.exe')
+$Makensis = $null
+foreach ($candidate in $Compilers) {
+    if ((Get-FileHash -LiteralPath $candidate.FullName -Algorithm SHA1).Hash.ToLowerInvariant() -ceq $Lock.compiler_sha1) {
+        $Makensis = $candidate.FullName
+        break
     }
 }
-if (!$Verified) { throw 'No official NSIS download matched the pinned installer checksum' }
-$Process = Start-Process -FilePath $Installer -ArgumentList @('/S', "/D=$ToolDir") -PassThru
-if (!$Process.WaitForExit(120000)) { $Process.Kill(); throw 'NSIS tool setup timed out' }
-if ($Process.ExitCode -ne 0) { throw "NSIS tool setup failed: $($Process.ExitCode)" }
-$Makensis = Join-Path $ToolDir 'makensis.exe'
-if (!(Test-Path $Makensis -PathType Leaf)) { throw 'Missing installed compiler' }
+if (!$Makensis) { throw 'Pinned compiler not found in verified archive' }
 Push-Location $StageDir
 try {
     & $Makensis /V3 /WX $NsiScript

@@ -27,9 +27,9 @@ Offline, deterministic Windows installer staging/packaging prototype.
 - Any finding blocks staging/packaging (exit code `1`).
 
 ## Pinned NSIS Toolchain
-- `installer/nsis_toolchain.lock.json` pins **NSIS 3.13** with official SourceForge URL reference.
+- `installer/nsis_toolchain.lock.json` pins **NSIS 3.13** with official SourceForge portable ZIP provenance and Tauri immutable mirror.
 - `installer/build_experimental_package.ps1` provides the Windows hosted runner entry (`makensis.exe /V3 /WX`).
-- **Unverified in offline Linux sandbox**: actual pinned installer download/hash verification and `makensis.exe` execution; separate hosted verification is required. The lock hashes the official NSIS *installer*, not an arbitrary compiler on PATH. The build entry rejects non-hosted environments, installs only the verified tool in runner scratch, compiles without executing the generated package.
+- **Unverified in offline Linux sandbox**: actual pinned portable ZIP download/hash verification and `makensis.exe` execution; separate hosted verification is required. The lock hashes the complete portable NSIS archive and also cross-checks the secondary SHA-1 and compiler digest from the Tauri bundler manifest, not an arbitrary compiler on PATH. The build entry rejects non-hosted environments, extracts only the verified tool in runner scratch, compiles without executing the generated package.
 
 ## Running Tests
 ```bash
@@ -37,4 +37,4 @@ python3 -m unittest discover -s tests -p "test_installer_package_slice.py" -v
 ```
 An explicit per-file input spec is required. This is a generic experimental validator, not yet a final production inventory or verified dependency/license closure for real Weasel artifacts. The exact production inventory, actual hosted binary audit and real installer transactions remain separate gates. No generated package is executed by this slice.
 
-Lock 3.13 rather than the earlier proposed 3.10: upstream reports elevated-installer fixes in 3.11 and 3.12 (https://sourceforge.net/p/nsis/news/); use the fixed release for later elevated installer work. The pinned WinGet manifest supplies the expected official installer digest; a failed download/hash check always stops compilation.
+Lock 3.13 rather than the earlier proposed 3.10: upstream reports elevated-installer fixes in 3.11 and 3.12 (https://sourceforge.net/p/nsis/news/); use the fixed release for later elevated installer work. The Tauri release asset supplies the expected SHA-256 for its mirror of the original portable ZIP and Tauri bundler publishes the corresponding SHA-1/compiled executable hash; a failed archive or compiler check always stops compilation. No setup program is installed or executed.

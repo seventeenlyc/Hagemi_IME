@@ -1,8 +1,11 @@
 {
   "tool": "NSIS",
   "pinned_version": "3.13",
-  "official_source_url": "https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13-setup.exe/download",
-  "official_mirror_url": "https://master.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe",
-  "installer_sha256": "db9a1038bbc0e53fef24f423fd609979bd578e942f1be1198db186d1c42652a3",
-  "hash_source": "https://github.com/microsoft/winget-pkgs/blob/ca8886c3aef0edcbb4f29552f23a4a5b9599305f/manifests/n/NSIS/NSIS/3.13/NSIS.NSIS.installer.yaml"
+  "official_portable_source_url": "https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download",
+  "portable_mirror_url": "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip",
+  "archive_sha256": "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8",
+  "archive_sha1": "db14f8af2ea346b786c6ae19343f61aaf5e09b8e",
+  "compiler_sha1": "6d45d4e8ccf18fe1fdac9164058f356102a2ecf2",
+  "hash_source": "https://github.com/tauri-apps/binary-releases/releases/tag/nsis-3.13",
+  "secondary_hash_reference": "https://github.com/tauri-apps/tauri/blob/ec79272eee5a6003cd63faa5b5a71c4a2d9362a0/crates/tauri-bundler/src/bundle/windows/nsis/mod.rs"
 }
