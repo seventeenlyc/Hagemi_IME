@@ -69,6 +69,9 @@ try {
             '-DHAGEMI_BUILD_PROVIDER_FIXTURE_WORKER=OFF', '-DHAGEMI_BUILD_INSTALLER_REGISTRATION_FIXTURE=OFF')
     }
     Run-Native 'cmake' @('--build', $NativeComponents, '--config', 'Release', '--parallel', '2')
+    $RuntimeAudit = @((Join-Path $PSScriptRoot 'verify_native_msvc_runtime.py'), '--components-dir', (Join-Path $NativeComponents 'Release'))
+    if ($fixtureMode) { $RuntimeAudit += '--fixture' }
+    Run-Native 'python' $RuntimeAudit
     $Weasel = Join-Path $Root 'vendor\weasel' 
     Push-Location $Weasel
     try {

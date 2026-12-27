@@ -7,6 +7,10 @@ on:
       - "scripts/preview_dependency_audit.py"
       - "installer/**"
       - "tests/test_installer_package_slice.py"
+      - "scripts/verify_native_msvc_runtime.py"
+      - "tests/test_verify_native_msvc_runtime.py"
+      - "CMakeLists.txt"
+      - "scripts/build_weasel_native.ps1"
       - "tests/generate_installer_package_fixture.py"
       - ".github/workflows/installer-package-slice.yml"
   pull_request:
@@ -16,6 +20,10 @@ on:
       - "scripts/preview_dependency_audit.py"
       - "installer/**"
       - "tests/test_installer_package_slice.py"
+      - "scripts/verify_native_msvc_runtime.py"
+      - "tests/test_verify_native_msvc_runtime.py"
+      - "CMakeLists.txt"
+      - "scripts/build_weasel_native.ps1"
       - "tests/generate_installer_package_fixture.py"
       - ".github/workflows/installer-package-slice.yml"
 permissions:
@@ -52,6 +60,10 @@ jobs:
         run: python -m unittest discover -s tests -p test_installer_package_slice.py -v
       - name: Optimized interpreter tests
         run: python -O -m unittest discover -s tests -p test_installer_package_slice.py -v
+      - name: Native helper runtime import tests
+        run: python -m unittest discover -s tests -p test_verify_native_msvc_runtime.py -v
+      - name: Optimized runtime import tests
+        run: python -O -m unittest discover -s tests -p test_verify_native_msvc_runtime.py -v
       - name: Verify locked NSIS and compile a synthetic package only
         if: matrix.os == 'windows-2022' && github.event_name == 'pull_request' && github.repository == 'seventeenlyc/Hagemi_IME'
         shell: pwsh
