@@ -38,7 +38,7 @@ product generations; never user dictionaries/settings.
 
 The Windows-only store operates in an existing exclusive, caller-owned local
 folder with fixed names journal.v1 and journal.v1.tmp. It rejects non-local
-roots, path traversal, ancestor reparse points, linked/invalid record, stale
+roots, ambiguous Win32 components (including trailing dots/spaces and device names), non-canonical directory handle paths and identity changes, ancestor reparse points, linked/invalid record, stale
 temp, unexpected prior record, illegal successor and partial writes. It creates
 temp with CREATE_NEW, writes bounded bytes, calls FlushFileBuffers and closes,
 rechecks both records, uses same-directory MoveFileExW WRITE_THROUGH, then

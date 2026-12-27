@@ -37,6 +37,32 @@ int main() {
     auto done=complete(*pending,after);check(bool(done));
     check(restarted.write(*pending,*done)==WriteState::applied);
     check(restarted.read().record&&same_record(*restarted.read().record,*done));
+    check(CreateHardLinkW((root/L"journal.link").c_str(),(root/L"journal.v1").c_str(),nullptr)!=FALSE);
+    check(restarted.read().state==ReadState::blocked);
+    check(restarted.write(*done,*intent(*done,after))==WriteState::refused);
+    check(fs::remove(root/L"journal.link"));
+    check(restarted.read().record&&same_record(*restarted.read().record,*done));
+    {
+      const auto file=root/L"journal.v1";
+      HANDLE lock=CreateFileW(file.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+      check(lock!=INVALID_HANDLE_VALUE);
+      const auto state=restarted.read().state;
+      const auto refused=restarted.write(*done,*intent(*done,after));
+      CloseHandle(lock);
+      check(state==ReadState::blocked&&refused==WriteState::refused);
+    }
+    // A reader that denies delete permits reads but blocks atomic replacement.
+    {
+      const auto file=root/L"journal.v1";
+      HANDLE lock=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+      check(lock!=INVALID_HANDLE_VALUE);
+      const auto replacement=restarted.write(*done,*intent(*done,after));
+      CloseHandle(lock);
+      check(replacement==WriteState::ambiguous&&restarted.read().state==ReadState::blocked);
+      check(fs::is_regular_file(root/L"journal.v1.tmp"));
+      check(fs::remove(root/L"journal.v1.tmp"));
+      check(restarted.read().record&&same_record(*restarted.read().record,*done));
+    }
     auto invalid=*done;invalid.nonce=std::string(32,'3');
     check(restarted.write(*done,invalid)==WriteState::refused);
     std::ofstream(root/L"journal.v1.tmp")<<"foreign temp";
@@ -48,7 +74,26 @@ int main() {
     check(restarted.read().state==ReadState::blocked);
     check(restarted.write(*done,initial)==WriteState::refused);
     std::ifstream sentinel(root/L"sentinel.txt");std::getline(sentinel,read);check(read=="keep");sentinel.close();
-    WindowsRecordStore unsafe(root/L"..");check(unsafe.read().state==ReadState::blocked);
+    check(fs::create_directory(root/L"slot"));
+    std::ofstream(root/L"slot"/L"sentinel.txt")<<"slot-safe";
+    for(const auto* alias:{L"..",L"slot ",L"slot.",L"NUL.txt",L"COM1",L"slot:stream"}) {
+      WindowsRecordStore unsafe(root/alias);
+      check(unsafe.read().state==ReadState::blocked);
+      check(unsafe.write(std::nullopt,initial)==WriteState::refused);
+    }
+    check(!fs::exists(root/L"slot"/L"journal.v1"));
+    std::ifstream slot(root/L"slot"/L"sentinel.txt");std::getline(slot,read);check(read=="slot-safe");slot.close();
+    check(fs::remove(root/L"slot"/L"sentinel.txt"));check(fs::remove(root/L"slot"));
+    const auto junction=fs::path(env(L"HAGEMI_JOURNAL_JUNCTION"));
+    const auto target=fs::path(env(L"HAGEMI_JOURNAL_JUNCTION_TARGET"));
+    check(!junction.empty()&&!target.empty());
+    const auto attr=GetFileAttributesW(junction.c_str());
+    check(attr!=INVALID_FILE_ATTRIBUTES&&(attr&FILE_ATTRIBUTE_REPARSE_POINT));
+    WindowsRecordStore indirect(junction/L"child");
+    check(indirect.read().state==ReadState::blocked);
+    check(indirect.write(std::nullopt,initial)==WriteState::refused);
+    check(!fs::exists(target/L"child"/L"journal.v1"));
+    std::ifstream outside(target/L"child"/L"sentinel.txt");std::getline(outside,read);check(read=="junction-safe");outside.close();
     check(fs::remove_all(root)==3);owned=false;root.clear();
     std::cout<<"Windows actual atomic journal write/read and refusal PASS\n";
     return 0;

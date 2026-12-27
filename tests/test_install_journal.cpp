@@ -38,6 +38,46 @@ Record advance(Record r) {
   check(!clear_unapplied(r,after));
   auto done=complete(r,after);check(bool(done)&&legal_successor(r,*done));return restarted(*done);
 }
+void independent_business_tables() {
+  using I=Image;using S=Step;
+  const std::array<Snapshot,3> fresh{{
+    {I::absent,I::absent,I::incoming,I::absent},
+    {I::incoming,I::absent,I::absent,I::absent},
+    {I::incoming,I::absent,I::absent,I::incoming}}};
+  const std::array<Snapshot,5> upgrade{{
+    {I::previous,I::absent,I::incoming,I::previous},
+    {I::previous,I::absent,I::incoming,I::absent},
+    {I::absent,I::previous,I::incoming,I::absent},
+    {I::incoming,I::previous,I::absent,I::absent},
+    {I::incoming,I::previous,I::absent,I::incoming}}};
+  const std::array<Snapshot,3> remove{{
+    {I::previous,I::absent,I::absent,I::previous},
+    {I::previous,I::absent,I::absent,I::absent},
+    {I::absent,I::previous,I::absent,I::absent}}};
+  const auto verify=[](Operation op,const auto& states,const auto& steps) {
+    check(states.size()==steps.size()+1&&step_count(op)==steps.size());
+    auto r=initial(op);
+    for(unsigned i=0;i<states.size();++i) {
+      check(expected(op,i)==states[i]);
+      if(i<steps.size()) {
+        auto pending=intent(r,states[i]);check(bool(pending)&&pending_step(*pending)==steps[i]);
+        auto completed=complete(*pending,states[i+1]);check(bool(completed));r=*completed;
+      }
+    }
+    auto terminal=finish(r,states.back());check(bool(terminal));
+    check(!legal_successor(*terminal,r));
+    auto backwards=start_rollback(r,states.back());check(bool(backwards));r=*backwards;
+    for(unsigned i=static_cast<unsigned>(steps.size());i>0;--i) {
+      auto pending=intent(r,states[i]);check(bool(pending)&&pending_step(*pending)==steps[i-1]);
+      auto completed=complete(*pending,states[i-1]);check(bool(completed));r=*completed;
+    }
+    auto reverted=finish(r,states[0]);check(bool(reverted));
+    check(!legal_successor(*reverted,initial(op)));
+  };
+  verify(Operation::fresh,fresh,std::array{S::publish_incoming,S::register_incoming});
+  verify(Operation::upgrade,upgrade,std::array{S::unregister_previous,S::retire_previous,S::publish_incoming,S::register_incoming});
+  verify(Operation::remove,remove,std::array{S::unregister_previous,S::retire_previous});
+}
 void each_operation(Operation op) {
   auto r=initial(op);const auto n=step_count(op);
   verify_manual_variants(r,snapshot(r),snapshot(r),false);
@@ -67,6 +107,7 @@ void each_operation(Operation op) {
 }
 int main() {
   try {
+    independent_business_tables();
     for(auto op:{Operation::fresh,Operation::upgrade,Operation::remove}) each_operation(op);
     auto r=initial(Operation::upgrade);
     check(legal_successor(std::nullopt,r));

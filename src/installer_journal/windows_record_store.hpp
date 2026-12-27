@@ -29,20 +29,26 @@ class WindowsRecordStore {
   explicit WindowsRecordStore(std::filesystem::path root) : root_(std::move(root)) {}
   ReadResult read() const noexcept {
     try {
-      if (!safe_root()||!temp_absent()) return blocked();
-      return read_record();
+      const auto root_id=inspect_root();
+      if (!root_id||!temp_absent()) return blocked();
+      const auto result=read_record();
+      return inspect_root()==root_id?result:blocked();
     } catch (...) { return blocked(); }
   }
   WriteState write(const std::optional<Record>& expected_current,const Record& next) const noexcept {
     try {
+      const auto root_id=inspect_root();
+      if(!root_id) return WriteState::refused;
       const auto initial=read();
       if (!matches(initial,expected_current)||!legal_successor(expected_current,next)) return WriteState::refused;
       const auto bytes=encode(next);
-      if (!bytes||!safe_root()) return WriteState::refused;
+      if (!bytes||inspect_root()!=root_id) return WriteState::refused;
       const auto tmp=temp(),dest=record_path();
-      Handle h(CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
-                            FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr));
-      if (!h.valid()) return GetLastError()==ERROR_FILE_EXISTS||GetLastError()==ERROR_ALREADY_EXISTS
+      const auto raw=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr);
+      const auto create_error=raw==INVALID_HANDLE_VALUE?GetLastError():ERROR_SUCCESS;
+      Handle h(raw);
+      if (!h.valid()) return create_error==ERROR_FILE_EXISTS||create_error==ERROR_ALREADY_EXISTS
         ?WriteState::refused:WriteState::ambiguous;
       DWORD written=0;
       if (!WriteFile(h.get(),bytes->data(),static_cast<DWORD>(bytes->size()),&written,nullptr)||
@@ -51,13 +57,14 @@ class WindowsRecordStore {
       // Recheck the prior record without consulting the temp file we just
       // created. A concurrent or untrusted writer violates our caller contract;
       // never overwrite an unexpectedly changed record.
-      if (!safe_root()||!matches(read_record(),expected_current)||!matches(read_path(tmp),next))
+      if (inspect_root()!=root_id||!matches(read_record(),expected_current)||!matches(read_path(tmp),next)||
+          inspect_root()!=root_id)
         return WriteState::ambiguous;
       DWORD flags=MOVEFILE_WRITE_THROUGH;
       if (expected_current) flags|=MOVEFILE_REPLACE_EXISTING;
       if (!MoveFileExW(tmp.c_str(),dest.c_str(),flags)) return WriteState::ambiguous;
       const auto actual=read();
-      return actual.state==ReadState::valid_record&&actual.record&&same_record(*actual.record,next)
+      return inspect_root()==root_id&&actual.state==ReadState::valid_record&&actual.record&&same_record(*actual.record,next)
           ?WriteState::applied:WriteState::ambiguous;
     } catch (...) { return WriteState::ambiguous; }
   }
@@ -77,31 +84,73 @@ class WindowsRecordStore {
   static ReadResult blocked() noexcept { return {ReadState::blocked,std::nullopt}; }
   Path temp() const { return root_/L"journal.v1.tmp"; }
   Path record_path() const { return root_/L"journal.v1"; }
-  bool safe_root() const {
-    const auto drive=root_.root_name().wstring();
-    if (!root_.is_absolute()||!root_.has_relative_path()||drive.size()!=2||
-        !((drive[0]>=L'A'&&drive[0]<=L'Z')||(drive[0]>=L'a'&&drive[0]<=L'z'))||drive[1]!=L':' ||
-        GetDriveTypeW(root_.root_path().c_str())!=DRIVE_FIXED) return false;
-    auto current=root_.root_path();
-    for(const auto& part:root_.relative_path()) {
-      if(part.empty()||part==L"."||part==L"..") return false;
-      current/=part;
-      const auto attr=GetFileAttributesW(current.c_str());
-      if(attr==INVALID_FILE_ATTRIBUTES||(attr&FILE_ATTRIBUTE_REPARSE_POINT)||
-         !(attr&FILE_ATTRIBUTE_DIRECTORY)) return false;
+  struct DirectoryId {
+    DWORD volume, high, low;
+    bool operator==(const DirectoryId& b) const noexcept {
+      return volume==b.volume&&high==b.high&&low==b.low;
+    }
+    bool operator!=(const DirectoryId& b) const noexcept {return !(*this==b);}
+  };
+  static bool equal_name(const std::wstring& a,const std::wstring& b) noexcept {
+    return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_EQUAL;
+  }
+  static bool safe_component(const std::wstring& name) {
+    if(name.empty()||name.size()>255||name.front()==L' '||
+       name.back()==L' '||name.back()==L'.') return false;
+    for(wchar_t c:name) if(c<32||std::wstring_view(L"<>:\"/\\|?*").find(c)!=std::wstring_view::npos) return false;
+    auto stem=name.substr(0,name.find(L'.'));
+    while(!stem.empty()&&stem.back()==L' ') stem.pop_back();
+    for(const wchar_t* reserved:{L"CON",L"PRN",L"AUX",L"NUL",L"CONIN$",L"CONOUT$"})
+      if(equal_name(stem,reserved)) return false;
+    if(stem.size()==4&&(equal_name(stem.substr(0,3),L"COM")||equal_name(stem.substr(0,3),L"LPT"))) {
+      const auto c=stem[3];
+      if((c>=L'0'&&c<=L'9')||c==L'\u00b9'||c==L'\u00b2'||c==L'\u00b3') return false;
     }
     return true;
   }
+  std::optional<DirectoryId> inspect_root() const {
+    const auto drive=root_.root_name().wstring();
+    if (!root_.is_absolute()||!root_.has_relative_path()||drive.size()!=2||
+        !((drive[0]>=L'A'&&drive[0]<=L'Z')||(drive[0]>=L'a'&&drive[0]<=L'z'))||drive[1]!=L':'||
+        root_.wstring().find(L'/')!=std::wstring::npos) return std::nullopt;
+    // Reject all ambiguous Win32 lexical components before touching any path.
+    for(const auto& part:root_.relative_path()) if(!safe_component(part.wstring())) return std::nullopt;
+    if(GetDriveTypeW(root_.root_path().c_str())!=DRIVE_FIXED) return std::nullopt;
+    auto current=root_.root_path();
+    std::optional<DirectoryId> result;
+    for(const auto& part:root_.relative_path()) {
+      current/=part;
+      Handle h(CreateFileW(current.c_str(),FILE_READ_ATTRIBUTES,
+          FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+          FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+      BY_HANDLE_FILE_INFORMATION info{};
+      if(!h.valid()||!GetFileInformationByHandle(h.get(),&info)||
+         (info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)||
+         !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)) return std::nullopt;
+      std::array<wchar_t,32768> final{};
+      const auto n=GetFinalPathNameByHandleW(h.get(),final.data(),static_cast<DWORD>(final.size()),
+                                            FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+      if(!n||n>=final.size()||
+         !equal_name(std::wstring(final.data(),n),L"\\\\?\\"+current.wstring())) return std::nullopt;
+      result=DirectoryId{info.dwVolumeSerialNumber,info.nFileIndexHigh,info.nFileIndexLow};
+    }
+    return result;
+  }
   bool temp_absent() const {
-    const auto attrs=GetFileAttributesW(temp().c_str());
-    return attrs==INVALID_FILE_ATTRIBUTES&&GetLastError()==ERROR_FILE_NOT_FOUND;
+    const auto path=temp();
+    const auto attrs=GetFileAttributesW(path.c_str());
+    const auto error=attrs==INVALID_FILE_ATTRIBUTES?GetLastError():ERROR_SUCCESS;
+    return attrs==INVALID_FILE_ATTRIBUTES&&error==ERROR_FILE_NOT_FOUND;
   }
   ReadResult read_record() const { return read_path(record_path()); }
   ReadResult read_path(const Path& path) const {
-    if(!safe_root()) return blocked();
-    Handle h(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
-                          OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-    if(!h.valid()) return GetLastError()==ERROR_FILE_NOT_FOUND?
+    const auto root_id=inspect_root();
+    if(!root_id) return blocked();
+    const auto raw=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
+                               OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    const auto error=raw==INVALID_HANDLE_VALUE?GetLastError():ERROR_SUCCESS;
+    Handle h(raw);
+    if(!h.valid()) return error==ERROR_FILE_NOT_FOUND&&inspect_root()==root_id?
       ReadResult{ReadState::absent,std::nullopt}:blocked();
     BY_HANDLE_FILE_INFORMATION info{};
     if(GetFileType(h.get())!=FILE_TYPE_DISK||!GetFileInformationByHandle(h.get(),&info)||
@@ -111,7 +160,7 @@ class WindowsRecordStore {
     DWORD got=0;
     if(!ReadFile(h.get(),bytes.data(),static_cast<DWORD>(bytes.size()),&got,nullptr)||got!=info.nFileSizeLow) return blocked();
     auto parsed=decode(std::string_view(bytes.data(),got));
-    if(!parsed) return blocked();
+    if(!parsed||inspect_root()!=root_id) return blocked();
     return {ReadState::valid_record,std::move(parsed)};
   }
   static bool matches(const ReadResult& current,const std::optional<Record>& expected) {
