@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "scope": "verified_preview_binary_metadata_and_partial_source_license_references",
+  "production_release_ready": false,
+  "complete_corresponding_source_verified": false,
+  "source_rebuild_required": true,
+  "librime": {
+    "repo": "rime/librime",
+    "version": "1.19.0",
+    "commit": "49c36d6d1b637962900ac0be4e9fc78b5c09ef33",
+    "source_archive_sha256": null
+  },
+  "archives": {
+    "rime-1.19.0-Windows-msvc-x64.7z": "bbe49f598d85f6877637ddc912eb2915cc9e0d3901cf0853d64296ae6606e124",
+    "rime-1.19.0-Windows-msvc-x86.7z": "c1af051ba4937dee04faa9ef3393a8cb4a48c436c917464887882d8973aebb69",
+    "rime-deps-1.19.0-Windows-msvc-x64.7z": "07723ebc2936dc0e711ed82551c3590348ebcd70cdf80ac76f3e747b5ddb09cc",
+    "rime-deps-1.19.0-Windows-msvc-x86.7z": "992775d1a2b8105c124ad93760ef93f6e8819d753061ba5a6caab45bb0547d00"
+  },
+  "observed_plugins": [
+    {
+      "repo": "hchunhui/librime-lua",
+      "short": "e4f42df",
+      "commit": "e4f42df4b6fe12c448926cf6d0a46fe594d92d9f"
+    },
+    {
+      "repo": "lotem/librime-octagram",
+      "short": "57d18b9",
+      "commit": "57d18b9f58e5284bd891d559f6bdd16cf60341e9"
+    },
+    {
+      "repo": "rime/librime-predict",
+      "short": "920bd41",
+      "commit": "920bd41ebf6f9bf6855d14fbe80212e54e749791"
+    }
+  ],
+  "archive_members": [
+    {
+      "architecture": "x86",
+      "archive_kind": "core",
+      "member": "version-info.txt",
+      "repo_evidence": "installer/evidence/librime/version-info.txt",
+      "size": 192,
+      "sha256": "283f46b97e223528fe4ef12a060c8706afe7f849cc009a3e170aa71996035a68",
+      "observed_version": null
+    },
+    {
+      "architecture": "x64",
+      "archive_kind": "core",
+      "member": "version-info.txt",
+      "repo_evidence": "installer/evidence/librime/version-info.txt",
+      "size": 192,
+      "sha256": "283f46b97e223528fe4ef12a060c8706afe7f849cc009a3e170aa71996035a68",
+      "observed_version": null
+    },
+    {
+      "architecture": "x64",
+      "archive_kind": "deps",
+      "member": "include/COPYING.darts-clone",
+      "repo_evidence": "installer/licenses/DARTS_CLONE_ARCHIVE_COPYING.txt",
+      "size": 1491,
+      "sha256": "521de7c11cd32d5542b67876bb973572af2f5400dc47bed01be3fa37102fdd29",
+      "observed_version": null
+    },
+    {
+      "architecture": "x64",
+      "archive_kind": "deps",
+      "member": "lib/cmake/GTest/GTestConfigVersion.cmake",
+      "repo_evidence": "installer/evidence/librime/gtest-version.txt",
+      "size": 1905,
+      "sha256": "44a7c38aa722d565449d9c4dd737ea45f7ac593a830ae15996136851bf8c22d5",
+      "observed_version": "1.18.0"
+    },
+    {
+      "architecture": "x64",
+      "archive_kind": "deps",
+      "member": "lib/cmake/leveldb/leveldbConfigVersion.cmake",
+      "repo_evidence": "installer/evidence/librime/leveldb-version.txt",
+      "size": 2830,
+      "sha256": "3519ee9ad980d8137c2d05e6d04ca006f843d0679bac9302416f9a43d47fc99c",
+      "observed_version": "1.23.0"
+    },
+    {
+      "architecture": "x64",
+      "archive_kind": "deps",
+      "member": "lib/cmake/Marisa/MarisaConfigVersion.cmake",
+      "repo_evidence": "installer/evidence/librime/marisa-version.txt",
+      "size": 2827,
+      "sha256": "4ccbd78ddc8d7fc6195fc548abc22d8845625a075a3c8ef6aadff7f97d06f4c7",
+      "observed_version": "0.3.1"
+    },
+    {
+      "architecture": "x64",
+      "archive_kind": "deps",
+      "member": "lib/cmake/opencc/OpenCCConfigVersion.cmake",
+      "repo_evidence": "installer/evidence/librime/opencc-version.txt",
+      "size": 2854,
+      "sha256": "8e897388091653b2ee1ccc367af29e27489f3e91b993899d3f41b44df513ffd6",
+      "observed_version": "1.4.2+g025f371"
+    },
+    {
+      "architecture": "x64",
+      "archive_kind": "deps",
+      "member": "lib/cmake/yaml-cpp/yaml-cpp-config-version.cmake",
+      "repo_evidence": "installer/evidence/librime/yaml-cpp-version.txt",
+      "size": 1904,
+      "sha256": "d951152d107551d3e242bf0040846ba5351b1938c7ee1c1508a71d96e9747cd6",
+      "observed_version": "0.9.0"
+    }
+  ],
+  "license_source_references": [
+    {
+      "name": "librime_lua",
+      "repo": "hchunhui/librime-lua",
+      "commit": "e4f42df4b6fe12c448926cf6d0a46fe594d92d9f",
+      "source_path": "LICENSE",
+      "license_path": "installer/licenses/LIBRIME_LUA_LICENSE.txt",
+      "license_size": 1520,
+      "license_sha256": "c6bd4f58b13ae9d45c5e53adddeea5049114a25862797c6c6f64920431eea249",
+      "license_git_blob_sha1": "3be95a67fc6bd90d7c769acdf897b3901605cf00",
+      "role": "observed_plugin",
+      "source_archive_sha256": null
+    },
+    {
+      "name": "librime_octagram",
+      "repo": "lotem/librime-octagram",
+      "commit": "57d18b9f58e5284bd891d559f6bdd16cf60341e9",
+      "source_path": "LICENSE",
+      "license_path": "installer/licenses/LIBRIME_OCTAGRAM_LICENSE.txt",
+      "license_size": 1513,
+      "license_sha256": "f67d27a6d2d586fcfed4b4c886a83747095396a39b6641e18e855086be2ec400",
+      "license_git_blob_sha1": "f05b7c297121afc7e6115d8e4eada27d049894a1",
+      "role": "observed_plugin",
+      "source_archive_sha256": null
+    },
+    {
+      "name": "librime_predict",
+      "repo": "rime/librime-predict",
+      "commit": "920bd41ebf6f9bf6855d14fbe80212e54e749791",
+      "source_path": "LICENSE",
+      "license_path": "installer/licenses/LIBRIME_PREDICT_LICENSE.txt",
+      "license_size": 1502,
+      "license_sha256": "9b1bbdf15a381884b47dfd9422e68f6382170b2841c476afc076f2d448c7a59f",
+      "license_git_blob_sha1": "98b5bc347734e6da48cfb50e384589345e5b541b",
+      "role": "observed_plugin",
+      "source_archive_sha256": null
+    },
+    {
+      "name": "leveldb",
+      "repo": "google/leveldb",
+      "commit": "bb74ef739973a70ca9f0d90788a1da89b788c0ad",
+      "source_path": "LICENSE",
+      "license_path": "installer/licenses/LEVELDB_LICENSE.txt",
+      "license_size": 1484,
+      "license_sha256": "ccc19f1da0798ed666609b65a5b44dd8b3abe6fc08b9c0592eb76e82e174db19",
+      "license_git_blob_sha1": "8e80208cd72b3225c87d9111c4d7cab13af1c2ac",
+      "role": "release_source_dependency",
+      "source_archive_sha256": null
+    },
+    {
+      "name": "marisa",
+      "repo": "s-yata/marisa-trie",
+      "commit": "3e87d53b78e15f2f43783d5e376561a8c9722051",
+      "source_path": "COPYING.md",
+      "license_path": "installer/licenses/MARISA_COPYING.txt",
+      "license_size": 2275,
+      "license_sha256": "edf58dab34c3dc239ba4ba2d5d3d844d8c5b442aa4dd1149fac81b2d8c6cb8d1",
+      "license_git_blob_sha1": "64c9ce64bf1aeb9b11ba7652ed1fc664d88ff8c5",
+      "role": "release_source_dependency",
+      "source_archive_sha256": null
+    },
+    {
+      "name": "opencc",
+      "repo": "BYVoid/OpenCC",
+      "commit": "025f371dc76b598d77384fbdab90c937471844d8",
+      "source_path": "LICENSE",
+      "license_path": "installer/licenses/OPENCC_LICENSE.txt",
+      "license_size": 9165,
+      "license_sha256": "b534e465949558eec2597b04f5092b5e161236a68dfbfd04d547592ac3964308",
+      "license_git_blob_sha1": "9f7a310eb2b143dfc4b73551ea60ca17eb2b981f",
+      "role": "release_source_dependency",
+      "source_archive_sha256": null
+    },
+    {
+      "name": "yaml_cpp",
+      "repo": "jbeder/yaml-cpp",
+      "commit": "56e3bb550c91fd7005566f19c079cb7a503223cf",
+      "source_path": "LICENSE",
+      "license_path": "installer/licenses/YAML_CPP_LICENSE.txt",
+      "license_size": 1061,
+      "license_sha256": "aa6fcc27be034e41e21dd832f9175bfe694a48491d9e14ff0fa278e19ad14f1b",
+      "license_git_blob_sha1": "991fdbbe7d3d039b1156828ff923a8fb5079cedd",
+      "role": "release_source_dependency",
+      "source_archive_sha256": null
+    },
+    {
+      "name": "gtest",
+      "repo": "google/googletest",
+      "commit": "063de7e9578f82b369302001269680b4b1553359",
+      "source_path": "LICENSE",
+      "license_path": "installer/licenses/GOOGLETEST_LICENSE.txt",
+      "license_size": 1475,
+      "license_sha256": "9702de7e4117a8e2b20dafab11ffda58c198aede066406496bef670d40a22138",
+      "license_git_blob_sha1": "1941a11f8ce94389160b458927a29ba217542818",
+      "role": "test_only",
+      "source_archive_sha256": null
+    },
+    {
+      "name": "librime_build_boost_default",
+      "repo": "boostorg/boost",
+      "commit": "afdfa32505af73e3d208144b3f623f0096cb62b6",
+      "source_path": "LICENSE_1_0.txt",
+      "license_path": "installer/licenses/BOOST_LICENSE_1_0.txt",
+      "license_size": 1338,
+      "license_sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "license_git_blob_sha1": "36b7cd93cdfbac762f5be4c6ce276df2ea6305c2",
+      "role": "upstream_build_default_not_artifact_pin",
+      "source_archive_sha256": null
+    }
+  ],
+  "unproven": [
+    "librime-lua nested Lua runtime source commit: UNVERIFIED_UPSTREAM_MUTABLE_BRANCH",
+    "complete exact rebuild input archive SHA256 and corresponding-source bundle",
+    "dependency archives x86 metadata members not yet independently observed",
+    "other linked and dynamic dependencies, bundled dictionary notices and final payload closure"
+  ]
+}

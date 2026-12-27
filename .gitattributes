@@ -5,3 +5,7 @@ patches/*.patch -text
 LICENSE -text
 installer/licenses/*.txt -text
 src/provider_wire/LICENSE-nlohmann-json.MIT -text
+
+# Preserve byte-pinned upstream archive metadata and evidence lock.
+installer/evidence/librime/* -text
+installer/deps_source.lock.json -text

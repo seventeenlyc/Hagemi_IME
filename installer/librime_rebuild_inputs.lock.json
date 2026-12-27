@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "scope": "candidate_fixed_source_rebuild_inputs_not_proof_of_legacy_preview_or_full_corresponding_source",
+  "production_release_ready": false,
+  "complete_corresponding_source_verified": false,
+  "enable_librime_lua": false,
+  "archives": [
+    {
+      "name": "librime.tar.gz",
+      "repo": "rime/librime",
+      "commit": "49c36d6d1b637962900ac0be4e9fc78b5c09ef33",
+      "url": "https://codeload.github.com/rime/librime/tar.gz/49c36d6d1b637962900ac0be4e9fc78b5c09ef33",
+      "size": 2787363,
+      "sha256": "be70c50ab58bcd1952faafb9084ecd4125ca1dad6cc826bc0e6c91bc85d314ca",
+      "root": "librime-49c36d6d1b637962900ac0be4e9fc78b5c09ef33",
+      "format": "tar.gz",
+      "role": "poc_runtime",
+      "member_count": 430,
+      "uncompressed_file_bytes": 7091328,
+      "license_members": [
+        {
+          "path": "LICENSE",
+          "size": 1513,
+          "sha256": "f67d27a6d2d586fcfed4b4c886a83747095396a39b6641e18e855086be2ec400",
+          "git_blob_sha1": "f05b7c297121afc7e6115d8e4eada27d049894a1"
+        }
+      ]
+    },
+    {
+      "name": "leveldb.tar.gz",
+      "repo": "google/leveldb",
+      "commit": "bb74ef739973a70ca9f0d90788a1da89b788c0ad",
+      "url": "https://codeload.github.com/google/leveldb/tar.gz/bb74ef739973a70ca9f0d90788a1da89b788c0ad",
+      "size": 245522,
+      "sha256": "fa5cad533bef27fb0d693c10fe14b40c4b920813340d7c8aeccfa17c4fd2a73d",
+      "root": "leveldb-bb74ef739973a70ca9f0d90788a1da89b788c0ad",
+      "format": "tar.gz",
+      "role": "poc_runtime",
+      "member_count": 170,
+      "uncompressed_file_bytes": 993828,
+      "license_members": [
+        {
+          "path": "LICENSE",
+          "size": 1484,
+          "sha256": "ccc19f1da0798ed666609b65a5b44dd8b3abe6fc08b9c0592eb76e82e174db19",
+          "git_blob_sha1": "8e80208cd72b3225c87d9111c4d7cab13af1c2ac"
+        }
+      ]
+    },
+    {
+      "name": "marisa.tar.gz",
+      "repo": "s-yata/marisa-trie",
+      "commit": "3e87d53b78e15f2f43783d5e376561a8c9722051",
+      "url": "https://codeload.github.com/s-yata/marisa-trie/tar.gz/3e87d53b78e15f2f43783d5e376561a8c9722051",
+      "size": 212943,
+      "sha256": "c24516edc43be8049ef4e23e50a574d4670036fe3595c49c0f01d4d87ce58f57",
+      "root": "marisa-trie-3e87d53b78e15f2f43783d5e376561a8c9722051",
+      "format": "tar.gz",
+      "role": "poc_runtime",
+      "member_count": 132,
+      "uncompressed_file_bytes": 1218407,
+      "license_members": [
+        {
+          "path": "COPYING.md",
+          "size": 2275,
+          "sha256": "edf58dab34c3dc239ba4ba2d5d3d844d8c5b442aa4dd1149fac81b2d8c6cb8d1",
+          "git_blob_sha1": "64c9ce64bf1aeb9b11ba7652ed1fc664d88ff8c5"
+        }
+      ]
+    },
+    {
+      "name": "opencc.tar.gz",
+      "repo": "BYVoid/OpenCC",
+      "commit": "025f371dc76b598d77384fbdab90c937471844d8",
+      "url": "https://codeload.github.com/BYVoid/OpenCC/tar.gz/025f371dc76b598d77384fbdab90c937471844d8",
+      "size": 11845458,
+      "sha256": "8b27931630abab1136b7c3ee920e4a95e78cb84a3cab4670198172bc82104844",
+      "root": "OpenCC-025f371dc76b598d77384fbdab90c937471844d8",
+      "format": "tar.gz",
+      "role": "poc_runtime",
+      "member_count": 1460,
+      "uncompressed_file_bytes": 36081461,
+      "license_members": [
+        {
+          "path": "LICENSE",
+          "size": 9165,
+          "sha256": "b534e465949558eec2597b04f5092b5e161236a68dfbfd04d547592ac3964308",
+          "git_blob_sha1": "9f7a310eb2b143dfc4b73551ea60ca17eb2b981f"
+        },
+        {
+          "path": "deps/darts-clone-0.32h/COPYING.md",
+          "size": 1320,
+          "sha256": "c6ab19db56ed127201dfb05346ea702ab53c4e387f43eafc343a7f4c2f2ae91e",
+          "git_blob_sha1": "43ed4225a607e1ba9b77f115cc02c8654e91d448"
+        },
+        {
+          "path": "deps/marisa-0.3.1/COPYING.md",
+          "size": 2275,
+          "sha256": "edf58dab34c3dc239ba4ba2d5d3d844d8c5b442aa4dd1149fac81b2d8c6cb8d1",
+          "git_blob_sha1": "64c9ce64bf1aeb9b11ba7652ed1fc664d88ff8c5"
+        }
+      ]
+    },
+    {
+      "name": "yaml-cpp.tar.gz",
+      "repo": "jbeder/yaml-cpp",
+      "commit": "56e3bb550c91fd7005566f19c079cb7a503223cf",
+      "url": "https://codeload.github.com/jbeder/yaml-cpp/tar.gz/56e3bb550c91fd7005566f19c079cb7a503223cf",
+      "size": 1057032,
+      "sha256": "b8e01ea231a96d6984b0795f225281d1e9989f40ccd589568a051450f41e9151",
+      "root": "yaml-cpp-56e3bb550c91fd7005566f19c079cb7a503223cf",
+      "format": "tar.gz",
+      "role": "poc_runtime",
+      "member_count": 441,
+      "uncompressed_file_bytes": 5156535,
+      "license_members": [
+        {
+          "path": "LICENSE",
+          "size": 1061,
+          "sha256": "aa6fcc27be034e41e21dd832f9175bfe694a48491d9e14ff0fa278e19ad14f1b",
+          "git_blob_sha1": "991fdbbe7d3d039b1156828ff923a8fb5079cedd"
+        }
+      ]
+    },
+    {
+      "name": "octagram.tar.gz",
+      "repo": "lotem/librime-octagram",
+      "commit": "57d18b9f58e5284bd891d559f6bdd16cf60341e9",
+      "url": "https://codeload.github.com/lotem/librime-octagram/tar.gz/57d18b9f58e5284bd891d559f6bdd16cf60341e9",
+      "size": 5860,
+      "sha256": "7b9c77bcf17566b64204791b72cdb1b4471e22efec5eef9b79ca764ab99a1576",
+      "root": "librime-octagram-57d18b9f58e5284bd891d559f6bdd16cf60341e9",
+      "format": "tar.gz",
+      "role": "poc_runtime",
+      "member_count": 14,
+      "uncompressed_file_bytes": 17434,
+      "license_members": [
+        {
+          "path": "LICENSE",
+          "size": 1513,
+          "sha256": "f67d27a6d2d586fcfed4b4c886a83747095396a39b6641e18e855086be2ec400",
+          "git_blob_sha1": "f05b7c297121afc7e6115d8e4eada27d049894a1"
+        }
+      ]
+    },
+    {
+      "name": "predict.tar.gz",
+      "repo": "rime/librime-predict",
+      "commit": "920bd41ebf6f9bf6855d14fbe80212e54e749791",
+      "url": "https://codeload.github.com/rime/librime-predict/tar.gz/920bd41ebf6f9bf6855d14fbe80212e54e749791",
+      "size": 9790,
+      "sha256": "38b2f32254e1a35ac04dba376bc8999915c8fbdb35be489bffdf09079983400c",
+      "root": "librime-predict-920bd41ebf6f9bf6855d14fbe80212e54e749791",
+      "format": "tar.gz",
+      "role": "poc_runtime",
+      "member_count": 28,
+      "uncompressed_file_bytes": 29769,
+      "license_members": [
+        {
+          "path": "LICENSE",
+          "size": 1502,
+          "sha256": "9b1bbdf15a381884b47dfd9422e68f6382170b2841c476afc076f2d448c7a59f",
+          "git_blob_sha1": "98b5bc347734e6da48cfb50e384589345e5b541b"
+        }
+      ]
+    },
+    {
+      "name": "lua-plugin.tar.gz",
+      "repo": "hchunhui/librime-lua",
+      "commit": "e4f42df4b6fe12c448926cf6d0a46fe594d92d9f",
+      "url": "https://codeload.github.com/hchunhui/librime-lua/tar.gz/e4f42df4b6fe12c448926cf6d0a46fe594d92d9f",
+      "size": 51772,
+      "sha256": "e4b9a9eb447eda8ad9ef06313f70cd7a42a904cf310be5fd6c36f1db74d6459c",
+      "root": "librime-lua-e4f42df4b6fe12c448926cf6d0a46fe594d92d9f",
+      "format": "tar.gz",
+      "role": "excluded_lua_runtime_unlocked",
+      "member_count": 53,
+      "uncompressed_file_bytes": 225820,
+      "license_members": [
+        {
+          "path": "LICENSE",
+          "size": 1520,
+          "sha256": "c6bd4f58b13ae9d45c5e53adddeea5049114a25862797c6c6f64920431eea249",
+          "git_blob_sha1": "3be95a67fc6bd90d7c769acdf897b3901605cf00"
+        }
+      ]
+    },
+    {
+      "name": "googletest.tar.gz",
+      "repo": "google/googletest",
+      "commit": "063de7e9578f82b369302001269680b4b1553359",
+      "url": "https://codeload.github.com/google/googletest/tar.gz/063de7e9578f82b369302001269680b4b1553359",
+      "size": 895926,
+      "sha256": "623fe05d283020f37a579a8985ba338091ac7229da62b5591ff40acdf05b95e2",
+      "root": "googletest-063de7e9578f82b369302001269680b4b1553359",
+      "format": "tar.gz",
+      "role": "test_only_not_shipped",
+      "member_count": 283,
+      "uncompressed_file_bytes": 4143491,
+      "license_members": [
+        {
+          "path": "LICENSE",
+          "size": 1475,
+          "sha256": "9702de7e4117a8e2b20dafab11ffda58c198aede066406496bef670d40a22138",
+          "git_blob_sha1": "1941a11f8ce94389160b458927a29ba217542818"
+        }
+      ]
+    },
+    {
+      "name": "boost_1_92_0.7z",
+      "repo": "boostorg/boost",
+      "commit": "afdfa32505af73e3d208144b3f623f0096cb62b6",
+      "url": "https://archives.boost.io/release/1.92.0/source/boost_1_92_0.7z",
+      "official_manifest": "https://archives.boost.io/release/1.92.0/source/boost_1_92_0.7z.json",
+      "size": 144300348,
+      "sha256": "57f2ded2390068a44d88748425067e01a8c285257a4d9611d04ade9d8ec68615",
+      "root": "boost_1_92_0",
+      "format": "7z",
+      "role": "poc_runtime",
+      "license_members": [
+        {
+          "path": "LICENSE_1_0.txt",
+          "size": 1361,
+          "sha256": "beb8e42e9d6b4284e03304d05a81a0755200a965fc8d0a5e0aea1e84cf805d6e",
+          "git_blob_sha1": null,
+          "note": "Archive has CRLF; exact source commit license uses LF. Not byte-identical; normalized text matches."
+        }
+      ]
+    }
+  ],
+  "unresolved": [
+    "Actual Windows source rebuild and all output SHA/PE/typing acceptance not yet performed",
+    "OpenCC bundled RapidJSON/TCLAP notices and complete vendored dependency license inventory still need review",
+    "Lua nested runtime disabled for candidate PoC; do not silently change current preview features",
+    "OpenCC dictionaries generated from source need exact source/provenance/licensing and comparison to default data",
+    "All toolchain versions and build environment actual identities must be captured",
+    "Source packaging and correspondence to any formal installer still need independent gate"
+  ]
+}
