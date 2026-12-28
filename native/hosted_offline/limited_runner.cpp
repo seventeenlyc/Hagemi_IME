@@ -86,7 +86,10 @@ std::optional<Handle> start(HANDLE token,HANDLE job,const fs::path& application,
   Handle process(pi.hProcess),thread(pi.hThread);
   const bool assigned=AssignProcessToJobObject(job,process.value)!=FALSE;
   if(!assigned)std::cerr<<"AssignProcessToJobObject failed "<<GetLastError()<<"\n";
-  const bool medium=assigned&&process_medium(process.value);
+  DWORD caller_session=0,child_session=0;
+  const bool same_session=ProcessIdToSessionId(GetCurrentProcessId(),&caller_session)&&
+     ProcessIdToSessionId(pi.dwProcessId,&child_session)&&caller_session==child_session;
+  const bool medium=assigned&&same_session&&process_medium(process.value);
   if(assigned&&!medium)std::cerr<<"Child token not verified medium/non-admin\n";
   const bool resumed=medium&&ResumeThread(thread.value)!=static_cast<DWORD>(-1);
   if(medium&&!resumed)std::cerr<<"ResumeThread failed "<<GetLastError()<<"\n";
@@ -146,18 +149,6 @@ bool prepare_user_data(){
   if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&raw))return false;
   Handle token(raw);
   if(!medium_no_admin(token.value))return false;
-  // Probe only our disposable diagnostic pipe, with the same mandatory
-  // label and DACL used by the pinned upstream server. Do not alter policy.
-  PSECURITY_DESCRIPTOR pipe_sd=nullptr;
-  if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-       L"S:(ML;;NW;;;LW)D:(A;;FA;;;SY)(A;;FA;;;WD)(A;;FA;;;AC)",SDDL_REVISION_1,&pipe_sd,nullptr))return false;
-  SECURITY_ATTRIBUTES pipe_sa{sizeof(pipe_sa),pipe_sd,FALSE};
-  const auto diagnostic=L"\\\\.\\pipe\\HagemiIME.HostedDiagnostic-"+std::to_wstring(GetCurrentProcessId());
-  Handle probe(CreateNamedPipeW(diagnostic.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
-      PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,256,256,0,&pipe_sa));
-  const DWORD pipe_error=probe.valid()?0:GetLastError();LocalFree(pipe_sd);
-  std::cerr<<"Ordinary-token upstream pipe-security probe Win32="<<pipe_error<<"\n";
-  if(!probe.valid())return false;
   PWSTR roaming=nullptr;
   if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&roaming))||!roaming)return false;
   fs::path parent(roaming);CoTaskMemFree(roaming);
@@ -220,7 +211,10 @@ int wmain(int argc,wchar_t** argv){
   const auto root=parent->path()/L"HagemiIME",active=root/L"active";
   wchar_t user[32768]{};DWORD user_size=32768;
   if(!GetUserNameW(user,&user_size)||user_size<=1)return 9;
-  const auto pipe=std::wstring(L"\\\\.\\pipe\\")+user+L"\\"+HAGEMI_PIPE_W;
+  DWORD session_id=0;
+  if(!ProcessIdToSessionId(GetCurrentProcessId(),&session_id))return 9;
+  // Match pinned upstream GetPipeName: user + product + session suffix.
+  const auto pipe=std::wstring(L"\\\\.\\pipe\\")+user+L"\\"+HAGEMI_PIPE_W+L"-s"+std::to_wstring(session_id);
   if(preflight){
     if(GetFileAttributesW(root.c_str())!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND||
        pipe_identity(pipe,0)!=PipeIdentity::absent)return 10;
