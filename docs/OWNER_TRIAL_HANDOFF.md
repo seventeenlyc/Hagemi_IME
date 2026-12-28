@@ -53,12 +53,12 @@ if ($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 }
 function Assert-PlainPath([string]$path,[bool]$directory) {
     $full = [IO.Path]::GetFullPath($path)
-    $item = Get-Item -LiteralPath $full -ErrorAction Stop
+    $item = Get-Item -LiteralPath $full -Force -ErrorAction Stop
     if ($item.PSIsContainer -ne $directory -or
         ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "路径异常：$full" }
     $parent = [IO.Path]::GetDirectoryName($full)
     while ($parent) {
-        $ancestor = Get-Item -LiteralPath $parent -ErrorAction Stop
+        $ancestor = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
         if (-not $ancestor.PSIsContainer -or
             ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "上级目录异常：$parent" }
         $next = [IO.Path]::GetDirectoryName($parent)
@@ -88,7 +88,7 @@ foreach ($line in $lines[1..85]) {
         ($fields[2] -split '/' | Where-Object { $_ -eq '.' -or $_ -eq '..' })) { throw '安装清单条目异常' }
     $file = Join-Path $active $fields[2]
     Assert-PlainPath $file $false
-    if ((Get-Item -LiteralPath $file).Length -ne [long]$fields[1] -or
+    if ((Get-Item -LiteralPath $file -Force -ErrorAction Stop).Length -ne [long]$fields[1] -or
         (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $fields[0]) {
         throw "安装文件校验失败：$($fields[2])"
     }
@@ -112,7 +112,7 @@ $default = Join-Path $build 'default.yaml'
 if (Test-Path -LiteralPath $build) { Assert-PlainPath $build $true }
 if (Test-Path -LiteralPath $default) {
     Assert-PlainPath $default $false
-    if ((Get-Item -LiteralPath $default).Length -le 0) { throw '原有部署文件异常，停止' }
+    if ((Get-Item -LiteralPath $default -Force -ErrorAction Stop).Length -le 0) { throw '原有部署文件异常，停止' }
 }
 # Always require the actual deployment to succeed; mere file existence
 # is not evidence of a valid generated workspace. Back up any existing
@@ -121,7 +121,7 @@ $result = Start-Process -FilePath $deploy -ArgumentList '/deploy' -WorkingDirect
 if ($result.ExitCode -ne 0) { throw "部署失败：$($result.ExitCode)" }
 Assert-PlainPath $build $true
 Assert-PlainPath $default $false
-if ((Get-Item -LiteralPath $default).Length -le 0) { throw '部署结果异常，停止' }
+if ((Get-Item -LiteralPath $default -Force -ErrorAction Stop).Length -le 0) { throw '部署结果异常，停止' }
 Start-Process -FilePath $server -WorkingDirectory $runtime
 ```
 

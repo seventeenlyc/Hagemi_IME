@@ -31,6 +31,23 @@ public static class HagemiOwnedDialog {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr h,int id);
   [DllImport("user32.dll",SetLastError=true)] static extern bool PostMessage(IntPtr h,uint msg,IntPtr wp,IntPtr lp);
+  public static string Describe(uint pid) {
+    StringBuilder result=new StringBuilder();
+    EnumWindows(delegate(IntPtr h,IntPtr ignored){
+      uint actual=0;
+      if(GetWindowThreadProcessId(h,out actual)==0||actual!=pid)return true;
+      StringBuilder cls=new StringBuilder(64), title=new StringBuilder(128);
+      GetClassName(h,cls,cls.Capacity);GetWindowText(h,title,title.Capacity);
+      result.Append(" class=").Append(cls).Append(" title=").Append(title)
+        .Append(" visible=").Append(IsWindowVisible(h)).Append(" buttons=");
+      foreach(int id in new int[]{1,2,6,7}) {
+        IntPtr b=GetDlgItem(h,id);uint bpid=0;
+        if(b!=IntPtr.Zero&&GetWindowThreadProcessId(b,out bpid)!=0&&bpid==pid)result.Append(id).Append(",");
+      }
+      return true;
+    },IntPtr.Zero);
+    return result.Length==0?"(no owned windows)":result.ToString();
+  }
   public static bool Dispatch(uint pid,int id) {
     IntPtr target=IntPtr.Zero, button=IntPtr.Zero;
     int matches=0;
@@ -48,7 +65,12 @@ public static class HagemiOwnedDialog {
     uint check=0,checkButton=0;
     if(GetWindowThreadProcessId(target,out check)==0||check!=pid||
        GetWindowThreadProcessId(button,out checkButton)==0||checkButton!=pid)return false;
-    return PostMessage(target,0x0111,new IntPtr(id),button);
+    StringBuilder buttonClass=new StringBuilder(64);
+    GetClassName(button,buttonClass,buttonClass.Capacity);
+    if(!String.Equals(buttonClass.ToString(),"Button",StringComparison.OrdinalIgnoreCase))return false;
+    // Standard button click notification on the exact owned dialog control.
+    // Post once; do not replay an install choice after dispatch.
+    return PostMessage(button,0x00f5,IntPtr.Zero,IntPtr.Zero);
   }
 }
 '@
@@ -65,9 +87,20 @@ function Send-OwnedButton([int]$id,[int]$seconds) {
   $until=[DateTime]::UtcNow.AddSeconds($seconds)
   do{
     if($process.HasExited){throw "Owned dialog process exited before expected button: $($process.ExitCode)"}
-    if([HagemiOwnedDialog]::Dispatch([uint32]$process.Id,$id)){return}
+    if([HagemiOwnedDialog]::Dispatch([uint32]$process.Id,$id)){
+      Write-Output "Owned dialog standard button $id dispatched to PID $($process.Id)"
+      return
+    }
     Start-Sleep -Milliseconds 150
   }while([DateTime]::UtcNow -lt $until)
+  Write-Output ("Owned dialog diagnostic:" + [HagemiOwnedDialog]::Describe([uint32]$process.Id))
+  $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'HagemiIME'
+  $journal=Join-Path $root 'journal.v1'
+  Write-Output ("Owned product root present: "+(Test-Path -LiteralPath $root)+" journal present: "+(Test-Path -LiteralPath $journal))
+  if(Test-Path -LiteralPath $journal -PathType Leaf){
+    $diagnostic=Get-Content -LiteralPath $journal -ErrorAction SilentlyContinue
+    if($diagnostic.Count -eq 8){Write-Output ("Owned journal operation/phase: "+$diagnostic[1]+"/"+$diagnostic[3])}
+  }
   throw "Owned dialog expected button $id not observed"
 }
 try{

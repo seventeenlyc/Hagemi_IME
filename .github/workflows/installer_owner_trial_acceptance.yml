@@ -21,6 +21,7 @@ on:
       - scripts/test_owner_trial_ui.ps1
       - scripts/hosted_owner_trial_acceptance.ps1
       - scripts/owner_trial_gate.ps1
+      - scripts/owner_trial_path_checks.ps1
       - scripts/test_owner_trial_gate.ps1
       - src/installer_session/**
       - src/installer_transaction/**
