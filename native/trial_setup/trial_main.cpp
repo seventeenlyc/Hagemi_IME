@@ -55,33 +55,6 @@ bool ordinary(){
   if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&raw))return false;
   Handle token(raw);return token_standard(token.value);
 }
-std::optional<fs::path> own_module(){
-  std::vector<wchar_t> b(32768);
-  auto n=GetModuleFileNameW(nullptr,b.data(),static_cast<DWORD>(b.size()));
-  if(!n||n>=b.size())return std::nullopt;
-  fs::path path(std::wstring(b.data(),n));
-  if(!safe_absolute(path))return std::nullopt;
-  return path;
-}
-struct HeldSelf {
-  fs::path path;
-  std::vector<Handle> handles;
-};
-std::optional<HeldSelf> hold_self(){
-  auto path=own_module();if(!path)return std::nullopt;
-  HeldSelf result{*path,{}};
-  auto current=path->root_path();
-  for(const auto& name:path->relative_path()){
-    current/=name;
-    const bool dir=current!=*path;
-    Handle handle(CreateFileW(current.c_str(),dir?FILE_READ_ATTRIBUTES:GENERIC_READ,
-        dir?FILE_SHARE_READ|FILE_SHARE_WRITE:FILE_SHARE_READ,nullptr,OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT|(dir?FILE_FLAG_BACKUP_SEMANTICS:FILE_ATTRIBUTE_NORMAL),nullptr));
-    if(!handle.valid()||!canonical_handle(handle.value,current,dir))return std::nullopt;
-    result.handles.emplace_back(std::move(handle));
-  }
-  return std::optional<HeldSelf>(std::move(result));
-}
 bool no_current_user_shadow(){
   constexpr wchar_t com[]=L"Software\\Classes\\CLSID\\{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}";
   constexpr wchar_t tip[]=L"Software\\Microsoft\\CTF\\TIP\\{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}";
@@ -93,35 +66,31 @@ bool no_current_user_shadow(){
   }
   return true;
 }
-int request_elevated(Action action){
-  if(!ordinary()||!no_current_user_shadow()||action==Action::verify)return 3;
-  auto self=hold_self();if(!self)return 4;
-  const wchar_t* arg=action==Action::install?L"--install-elevated":L"--remove-elevated";
-  SHELLEXECUTEINFOW execute{};execute.cbSize=sizeof(execute);
-  execute.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;
-  execute.lpVerb=L"runas";execute.lpFile=self->path.c_str();execute.lpParameters=arg;
-  const auto parent=self->path.parent_path();
-  execute.lpDirectory=parent.c_str();execute.nShow=SW_SHOWNORMAL;
-  if(!ShellExecuteExW(&execute)||!execute.hProcess)return 3;
-  Handle child(execute.hProcess);
-  DWORD code=1;
-  if(WaitForSingleObject(child.value,300000)!=WAIT_OBJECT_0||!GetExitCodeProcess(child.value,&code))return 4;
-  return static_cast<int>(code);
-}
-bool safe_user_leaf(const fs::path& p){
-  if(!CreateDirectoryW(p.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return false;
+struct UserTree {
+  fs::path rime;
+  std::vector<Handle> held;
+};
+bool hold_user_directory(UserTree& tree,const fs::path& p,bool create){
+  if(create&&!CreateDirectoryW(p.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return false;
   Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,
       OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
-  return h.valid()&&canonical_handle(h.value,p,true);
+  if(!h.valid()||!canonical_handle(h.value,p,true))return false;
+  tree.held.emplace_back(std::move(h));
+  return true;
 }
-std::optional<fs::path> user_data(){
+std::optional<UserTree> user_data(){
   PWSTR raw=nullptr;
   if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&raw))||!raw)return std::nullopt;
   fs::path parent(raw);CoTaskMemFree(raw);
   if(!safe_absolute(parent))return std::nullopt;
   const auto product=parent/L"HagemiIME",rime=product/L"Rime";
-  if(!safe_user_leaf(product)||!safe_user_leaf(rime))return std::nullopt;
-  return rime;
+  UserTree tree{rime,{}};
+  auto current=parent.root_path();
+  for(const auto& part:parent.relative_path()){
+    current/=part;if(!hold_user_directory(tree,current,false))return std::nullopt;
+  }
+  if(!hold_user_directory(tree,product,true)||!hold_user_directory(tree,rime,true))return std::nullopt;
+  return std::optional<UserTree>(std::move(tree));
 }
 std::optional<Handle> start_fixed(const fs::path& app,std::wstring_view args,const fs::path& cwd){
   if(!ordinary())return std::nullopt;
@@ -169,38 +138,49 @@ Running inspect_server(const std::wstring& pipe,const fs::path& expected,DWORD r
 }
 int start_installed(){
   if(!ordinary()||!no_current_user_shadow())return 3;
-  Handle launch_lock(CreateMutexW(nullptr,TRUE,L"Local\\HagemiIME.TrialLauncher.v1"));
-  if(!launch_lock.value||!launch_lock.valid()||GetLastError()==ERROR_ALREADY_EXISTS)return 4;
-  auto parent=session::ProgramFilesParent::open();if(!parent)return 4;
+  Handle launch_lock(CreateMutexW(nullptr,FALSE,L"Local\\HagemiIME.TrialLauncher.v1"));
+  if(!launch_lock.value||!launch_lock.valid())return 50;
+  const auto wait=WaitForSingleObject(launch_lock.value,0);
+  if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(launch_lock.value);return 50;}
+  struct Release{HANDLE h;~Release(){ReleaseMutex(h);}} lock{launch_lock.value};
+  auto parent=session::ProgramFilesParent::open();if(!parent)return 51;
   const auto active=parent->path()/L"HagemiIME"/L"active";
   auto proof=generation::VerifiedGeneration::open(active,se::generated::manifest_digest);
-  if(!proof)return 4;
+  if(!proof)return 52;
   const auto runtime=active/L"x64",server=runtime/L"WeaselServer.exe";
-  auto name=pipe_name();if(!name)return 4;
+  auto name=pipe_name();if(!name)return 53;
   const auto status=inspect_server(*name,server);
   if(status==Running::owned)return 0;
-  if(status!=Running::absent)return 4;
-  auto user=user_data();if(!user)return 4;
-  // Do not overwrite an existing deployed workspace just to start the IME.
-  const auto compiled=*user/L"build"/L"default.yaml";
+  if(status!=Running::absent)return 54;
+  auto user=user_data();if(!user)return 55;
+  const auto build=user->rime/L"build",compiled=build/L"default.yaml";
+  const auto buildAttrs=GetFileAttributesW(build.c_str());
+  if(buildAttrs!=INVALID_FILE_ATTRIBUTES){
+    if(!hold_user_directory(*user,build,false))return 56;
+  }else if(GetLastError()!=ERROR_FILE_NOT_FOUND&&GetLastError()!=ERROR_PATH_NOT_FOUND)return 56;
   const auto attrs=GetFileAttributesW(compiled.c_str());
   if(attrs==INVALID_FILE_ATTRIBUTES){
-    const auto e=GetLastError();if(e!=ERROR_FILE_NOT_FOUND&&e!=ERROR_PATH_NOT_FOUND)return 4;
+    const auto e=GetLastError();if(e!=ERROR_FILE_NOT_FOUND&&e!=ERROR_PATH_NOT_FOUND)return 56;
     auto deployer=start_fixed(runtime/L"WeaselDeployer.exe",L"/deploy",runtime);
     DWORD code=1;
-    if(!deployer||WaitForSingleObject(deployer->value,90000)!=WAIT_OBJECT_0||
-       !GetExitCodeProcess(deployer->value,&code)||code)return 4;
-  }else if(attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return 4;
-  if(inspect_server(*name,server)!=Running::absent)return 4;
-  auto process=start_fixed(server,L"",runtime);if(!process)return 4;
-  for(unsigned i=0;i<240;++i){
-    if(WaitForSingleObject(process->value,0)!=WAIT_TIMEOUT)return 4;
-    const auto status=inspect_server(*name,server,GetProcessId(process->value));
-    if(status==Running::owned)return 0;
-    if(status==Running::unknown)return 4;
+    if(!deployer)return 57;
+    if(WaitForSingleObject(deployer->value,90000)!=WAIT_OBJECT_0||
+       !GetExitCodeProcess(deployer->value,&code)||code)return 58;
+    if(!hold_user_directory(*user,build,false))return 56;
+  }else if(attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return 56;
+  Handle compiled_file(CreateFileW(compiled.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+       nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+  if(!compiled_file.valid()||!canonical_handle(compiled_file.value,compiled,false))return 56;
+  if(inspect_server(*name,server)!=Running::absent)return 54;
+  auto process=start_fixed(server,L"",runtime);if(!process)return 59;
+  for(unsigned i=0;i<360;++i){
+    if(WaitForSingleObject(process->value,0)!=WAIT_TIMEOUT)return 60;
+    const auto state=inspect_server(*name,server,GetProcessId(process->value));
+    if(state==Running::owned)return 0;
+    if(state==Running::unknown)return 61;
     Sleep(250);
   }
-  return 4;
+  return 62;
 }
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
   if(!hosted_trial()||!session::program_files_detail::native_amd64())return 3;
@@ -216,20 +196,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
     return 2;
   }
   if(argc!=1||!ordinary())return 3;
-  const int choice=MessageBoxW(nullptr,L"离线试用安装器（托管验证候选）\n是：安装或修复后启动输入法\n否：卸载（请先从托盘退出输入法）\n取消：不做任何更改",
-    L"Hagemi IME",MB_YESNOCANCEL|MB_ICONINFORMATION|MB_DEFBUTTON3);
-  if(choice==IDCANCEL)return 0;
-  if(choice!=IDYES&&choice!=IDNO)return 2;
-  if(choice==IDNO){
-    auto name=pipe_name();auto folder=session::ProgramFilesParent::open();
-    if(!name||!folder||inspect_server(*name,folder->path()/L"HagemiIME"/L"active"/L"x64"/L"WeaselServer.exe")!=Running::absent){
-      MessageBoxW(nullptr,L"请先从托盘退出哈gemi输入法。未进行卸载。",L"Hagemi IME",MB_OK|MB_ICONWARNING);return 4;
-    }
-  }
-  const auto result=request_elevated(choice==IDYES?Action::install:Action::remove);
-  if(result!=0){MessageBoxW(nullptr,L"操作未完成。已保留事务状态；请检查日志后再处理。",L"Hagemi IME",MB_OK|MB_ICONWARNING);return result;}
-  if(choice==IDNO)return 0;
-  const int started=start_installed();
-  if(started)MessageBoxW(nullptr,L"安装完成，但普通权限启动未成功。请勿以管理员身份运行输入服务。",L"Hagemi IME",MB_OK|MB_ICONWARNING);
-  return started;
+  // This unsigned, hosted-only candidate has no trustworthy publisher or
+  // protected mapped-image handoff. Never elevate a reopened user path.
+  // The actual setup bootstrap will be an explicit, separately reviewed
+  // administrator-manifest executable; the ordinary launcher never requests UAC.
+  MessageBoxW(nullptr,L"此托管验证候选不支持交互式安装。仅支持已验收的固定测试入口。",L"Hagemi IME",MB_OK|MB_ICONINFORMATION);
+  return 3;
 }

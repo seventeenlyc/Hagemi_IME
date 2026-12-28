@@ -8,6 +8,9 @@
 #include <array>
 #include <optional>
 #include <string_view>
+#ifdef HAGEMI_TRIAL_HOSTED_TEST
+#include <tlhelp32.h>
+#endif
 
 #ifndef HAGEMI_HOSTED_SETUP_TEST
 #error This test setup must not be built as a production entry
@@ -131,6 +134,32 @@ Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manif
   }
   return result;
 }
+#ifdef HAGEMI_TRIAL_HOSTED_TEST
+// Only a read-only observation, no process is stopped. Any matching-name
+// process whose path cannot be authenticated is treated as indeterminate.
+bool product_runtime_absent(const fs::path& root){
+  using namespace hagemi::installer_root::detail;
+  Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));
+  if(!snapshot.valid())return false;
+  PROCESSENTRY32W item{};item.dwSize=sizeof(item);
+  if(!Process32FirstW(snapshot.value,&item))return false;
+  do{
+    if(!equal_name(item.szExeFile,L"WeaselServer.exe")&&!equal_name(item.szExeFile,L"WeaselDeployer.exe"))continue;
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,item.th32ProcessID));
+    if(!process.value||!process.valid())return false;
+    if(WaitForSingleObject(process.value,0)==WAIT_OBJECT_0)continue;
+    wchar_t image[32768]{};DWORD size=32768;
+    if(!QueryFullProcessImageNameW(process.value,0,image,&size))return false;
+    const auto path=fs::path(std::wstring(image,size));
+    if(!safe_absolute(path))return false;
+    for(const auto name:{L"WeaselServer.exe",L"WeaselDeployer.exe"}){
+      if(equal_name(path.wstring(),(root/L"active"/L"x64"/name).wstring())||
+         equal_name(path.wstring(),(root/L"active"/L"x86"/name).wstring()))return false;
+    }
+  }while(Process32NextW(snapshot.value,&item));
+  return GetLastError()==ERROR_NO_MORE_FILES;
+}
+#endif
 Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& manifest){
   const std::string digest(se::generated::manifest_digest);
   const auto root=parent.path()/L"HagemiIME";
@@ -150,6 +179,17 @@ Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& man
   session::GenerationEffects effects(digest,"-",port);
   auto backend=session::LeasedBackend::open_program_files(effects);
   if(!backend)return Exit::blocked;
+#ifdef HAGEMI_TRIAL_HOSTED_TEST
+  // Gate enforced in the actual privileged entry, after registration gate
+  // and product lease; it cannot be bypassed by calling the fixed verb.
+  hagemi::installer_root::detail::Handle runtime_lock(
+      CreateMutexW(nullptr,FALSE,L"Local\\HagemiIME.TrialLauncher.v1"));
+  if(!runtime_lock.value||!runtime_lock.valid())return Exit::blocked;
+  const auto wait=WaitForSingleObject(runtime_lock.value,0);
+  if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(runtime_lock.value);return Exit::blocked;}
+  struct UnlockRuntime{HANDLE h;~UnlockRuntime(){ReleaseMutex(h);}} held_runtime{runtime_lock.value};
+  if(!product_runtime_absent(root))return Exit::runtime_present;
+#endif
   const auto old=backend->read();
   if(old.status!=txn::ReadStatus::present||!old.record)return Exit::blocked;
   const auto retained=terminal_active_digest(*old.record);

@@ -118,6 +118,9 @@ jobs:
           $setup = Join-Path $build 'Release/HagemiIME-HostedTrial-Candidate.exe'
           $runner = Join-Path $runtimeBuild 'Release/HagemiHostedLimitedRunner.exe'
           Copy-Item -LiteralPath $setup -Destination (Join-Path $runtimeBuild 'Release/HagemiIME-HostedTrial-Candidate.exe')
+          $ordinaryCandidate = Join-Path $runtimeBuild 'Release/HagemiIME-HostedTrial-Candidate.exe'
+          if((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $ordinaryCandidate -Algorithm SHA256).Hash){throw 'Trial candidate copy SHA-256 mismatch'}
+          Write-Output 'Exact ordinary/elevated candidate SHA-256 matched' 
           function Invoke-Owned([string]$exe,[string[]]$arguments,[int]$seconds,[int]$expected=0) {
             $start = [Diagnostics.ProcessStartInfo]::new()
             $start.FileName = $exe
@@ -193,7 +196,20 @@ jobs:
                 if($ownedJournal){
                   if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $ownedJournal){throw 'Owned fresh journal changed; refusing teardown'}
                   Invoke-Owned $setup @('--remove-elevated') 180
-                  if(Test-Path -LiteralPath (Join-Path $product 'active')){throw 'Owned active generation still present'}
+                  foreach($leaf in @('active','parked','staged','.incoming-copy')){
+                    if(Test-Path -LiteralPath (Join-Path $product $leaf)){throw "Owned generation remains after removal: $leaf"}
+                  }
+                  foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)){
+                    foreach($hive in @([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryHive]::CurrentUser)){
+                      $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$view)
+                      try {
+                        foreach($path in @($com,$tip)){
+                          $existing=$key.OpenSubKey($path)
+                          if($existing){$existing.Dispose();throw 'Registration remains after owned uninstall'}
+                        }
+                      } finally {$key.Dispose()}
+                    }
+                  }
                   $removed=$true
                 }
               }finally{
@@ -202,6 +218,9 @@ jobs:
             }
           }
           if(-not $sawLockedFailure -or -not $removed){throw 'Locked diagnostic refusal did not prove teardown'}
+          $userMarker = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)) 'HagemiIME/Rime/hosted-fixture.txt'
+          if((Get-Content -LiteralPath $userMarker -Raw) -cne 'owned-hosted-fixture'){throw 'User data sentinel changed'}
+          Write-Output 'Dual-view registry and generation absence plus existing user sentinel preserved PASS' 
           Write-Output 'Actual exclusive diagnostic read failure did not skip owned uninstall PASS'
           Write-Output 'Installed ordinary-user runtime actual offline TSF path succeeded and setup removed product'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

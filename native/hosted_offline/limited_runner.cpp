@@ -258,15 +258,19 @@ int wmain(int argc,wchar_t** argv){
     const auto candidate=work/L"HagemiIME-HostedTrial-Candidate.exe";
     Handle candidate_file(CreateFileW(candidate.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                                   FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-    if(!candidate_file.valid()||!canonical_handle(candidate_file.value,candidate,false))return 12;
+    if(!candidate_file.valid()||!canonical_handle(candidate_file.value,candidate,false)){std::cerr<<"Trial candidate canonical file denied\n";return 12;}
     // The installed trial candidate must refuse privileged operation when
     // started with the actual ordinary token. No UAC prompt is accepted by CI.
     auto denied=start(limited->value,job.value,candidate,L"--install-elevated",work);
     DWORD denied_code=0;
     if(!denied||WaitForSingleObject(denied->value,15000)!=WAIT_OBJECT_0||
-       !GetExitCodeProcess(denied->value,&denied_code)||denied_code!=3)return 12;
+       !GetExitCodeProcess(denied->value,&denied_code)||denied_code!=3){std::cerr<<"Trial ordinary elevated verb refusal exit="<<denied_code<<"\n";return 12;}
+    auto prepare=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
+    if(!prepare||!success(prepare->value,15000)){std::cerr<<"Trial ordinary user sentinel preparation failed\n";return 12;}
     auto launch=start(limited->value,job.value,candidate,L"--start",work);
-    if(!launch||!success(launch->value,180000))return 12;
+    if(!launch){std::cerr<<"Trial ordinary start process not created\n";return 12;}
+    if(!success(launch->value,180000)){DWORD code=0;GetExitCodeProcess(launch->value,&code);
+      std::cerr<<"Trial ordinary start exit="<<code<<" (50 mutex,51 ProgramFiles,52 proof,53 pipe name,54 pipe state,55 user path,56 build path,57 deploy launch,58 deploy exit,59 server launch,60 server exit,61 pipe identity,62 timeout)\n";return 12;}
     // Authenticate the actual descendant through the session-scoped pipe,
     // job membership, fixed installed image, and independently read token.
     Handle client(CreateFileW(pipe.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
@@ -282,7 +286,28 @@ int wmain(int argc,wchar_t** argv){
     child.emplace(std::move(proc));
     client=Handle(INVALID_HANDLE_VALUE);
     auto already=start(limited->value,job.value,candidate,L"--start",work);
-    if(!already||!success(already->value,15000)||pipe_identity(pipe,pid)!=PipeIdentity::owned)return 13;
+    if(!already||!success(already->value,15000)||pipe_identity(pipe,pid)!=PipeIdentity::owned){
+      DWORD code=0;if(already)GetExitCodeProcess(already->value,&code);std::cerr<<"Trial repeat start exit="<<code<<"\n";return 13;}
+    // Direct administrator uninstall must not bypass the runtime gate.
+    // This supervisor already has the actual hosted admin token; no UAC or
+    // external executable is used. Verify the durable journal byte-for-byte.
+    const auto journal=active.parent_path()/L"journal.v1";
+    const auto read_journal=[&](){
+      std::ifstream f(journal,std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>());
+    };
+    const auto before=read_journal();if(before.empty())return 13;
+    auto command=L"\""+candidate.wstring()+L"\" --remove-elevated";
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+    if(!CreateProcessW(candidate.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,work.c_str(),&si,&pi))return 13;
+    Handle removal(pi.hProcess),removal_thread(pi.hThread);
+    DWORD remove_code=0;
+    if(WaitForSingleObject(removal.value,15000)!=WAIT_OBJECT_0||
+       !GetExitCodeProcess(removal.value,&remove_code)||remove_code!=7||
+       read_journal()!=before||pipe_identity(pipe,pid)!=PipeIdentity::owned){
+      std::cerr<<"Direct admin remove while owned runtime active did not safely refuse: "<<remove_code<<"\n";return 13;
+    }
+    std::cout<<"Direct elevated uninstall while actual server running refused, journal unchanged PASS\n";
     std::cout<<"Actual ordinary trial launcher started fixed installed server in owned job PASS\n";
   }else{
   auto prepare=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
