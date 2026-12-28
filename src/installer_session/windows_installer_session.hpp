@@ -69,42 +69,6 @@ inline bool private_empty_lock(ProtectedRoot& root,const fs::path& lock_path){
   }
   return true;
 }
-inline std::optional<InstallLease> provision_under_held_parent(const fs::path& parent){
-  // Internal only: the caller holds either the protected isolated parent or
-  // the OS-selected, authenticated Program Files parent throughout provisioning.
-  const auto root=parent/L"HagemiIME";
-  Descriptor root_descriptor;
-  if(!root_descriptor.initialize(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)"))
-    return std::nullopt;
-  if(!CreateDirectoryW(root.c_str(),&root_descriptor.attributes)&&GetLastError()!=ERROR_ALREADY_EXISTS)
-    return std::nullopt;
-  auto root_guard=ProtectedRoot::open(root);
-  if(!root_guard||!unnamed_stream_only(root,true))return std::nullopt;
-  const auto lock=root/L"hagemi-install.lock";
-  const auto attrs=GetFileAttributesW(lock.c_str());
-  if(attrs==INVALID_FILE_ATTRIBUTES){
-    if(GetLastError()!=ERROR_FILE_NOT_FOUND||!empty_directory(root))return std::nullopt;
-    Descriptor lock_descriptor;
-    if(!lock_descriptor.initialize(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"))return std::nullopt;
-    {
-      Handle h(CreateFileW(lock.c_str(),GENERIC_WRITE,0,&lock_descriptor.attributes,CREATE_NEW,
-                          FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr));
-      if(!h.valid()){
-        const auto error=GetLastError();
-        if(error!=ERROR_FILE_EXISTS&&error!=ERROR_ALREADY_EXISTS)return std::nullopt;
-      }else if(!FlushFileBuffers(h.value))return std::nullopt;
-    }
-  }
-  if(!private_empty_lock(*root_guard,lock))return std::nullopt;
-  // The temporary guards hold the actual parent/root and lock identity until
-  // the long-lived InstallLease has taken its own guarded reference.
-  return InstallLease::try_acquire(root);
-}
-inline std::optional<InstallLease> provision_and_acquire(const fs::path& parent){
-  auto parent_guard=ProtectedRoot::open(parent);
-  if(!parent_guard)return std::nullopt;
-  return provision_under_held_parent(parent);
-}
 } // namespace detail
 
 // A narrow adapter from the proven coordinator to the durable Windows
@@ -127,7 +91,9 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
 
   static std::unique_ptr<LeasedBackend> open(const std::filesystem::path& trusted_parent,Effects& effects) noexcept {
     try{
-      auto lease=detail::provision_and_acquire(trusted_parent);
+      auto held_parent=detail::ProtectedRoot::open(trusted_parent);
+      if(!held_parent)return {};
+      auto lease=provision_under_held_parent(trusted_parent);
       if(!lease)return {};
       return std::unique_ptr<LeasedBackend>(new LeasedBackend(trusted_parent/L"HagemiIME",std::move(*lease),effects));
     }catch(...){return {};}
@@ -141,7 +107,7 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
       if(!program_files_detail::elevated_installer())return {};
       auto parent=ProgramFilesParent::open();
       if(!parent)return {};
-      auto lease=detail::provision_under_held_parent(parent->path());
+      auto lease=provision_under_held_parent(parent->path());
       if(!lease)return {};
       return std::unique_ptr<LeasedBackend>(new LeasedBackend(parent->path()/L"HagemiIME",std::move(*lease),effects));
     }catch(...){return {};}
@@ -184,6 +150,38 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
     effects_.cleanup(r);
   }
  private:
+  static std::optional<detail::InstallLease> provision_under_held_parent(const std::filesystem::path& parent){
+    using namespace detail;
+    // Internal only: the caller holds either the protected isolated parent or
+    // the OS-selected, authenticated Program Files parent throughout provisioning.
+    const auto root=parent/L"HagemiIME";
+    Descriptor root_descriptor;
+    if(!root_descriptor.initialize(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)"))
+      return std::nullopt;
+    if(!CreateDirectoryW(root.c_str(),&root_descriptor.attributes)&&GetLastError()!=ERROR_ALREADY_EXISTS)
+      return std::nullopt;
+    auto root_guard=ProtectedRoot::open(root);
+    if(!root_guard||!unnamed_stream_only(root,true))return std::nullopt;
+    const auto lock=root/L"hagemi-install.lock";
+    const auto attrs=GetFileAttributesW(lock.c_str());
+    if(attrs==INVALID_FILE_ATTRIBUTES){
+      if(GetLastError()!=ERROR_FILE_NOT_FOUND||!empty_directory(root))return std::nullopt;
+      Descriptor lock_descriptor;
+      if(!lock_descriptor.initialize(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"))return std::nullopt;
+      {
+        Handle h(CreateFileW(lock.c_str(),GENERIC_WRITE,0,&lock_descriptor.attributes,CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr));
+        if(!h.valid()){
+          const auto error=GetLastError();
+          if(error!=ERROR_FILE_EXISTS&&error!=ERROR_ALREADY_EXISTS)return std::nullopt;
+        }else if(!FlushFileBuffers(h.value))return std::nullopt;
+      }
+    }
+    if(!private_empty_lock(*root_guard,lock))return std::nullopt;
+    // The temporary guards hold the actual parent/root and lock identity until
+    // the long-lived InstallLease has taken its own guarded reference.
+    return InstallLease::try_acquire(root);
+  }
   LeasedBackend(std::filesystem::path root,detail::InstallLease lease,Effects& effects)
       :lease_(std::move(lease)),store_(std::move(root),hagemi::install_journal::StoreSecurity::protected_product),effects_(effects){}
   detail::InstallLease lease_;

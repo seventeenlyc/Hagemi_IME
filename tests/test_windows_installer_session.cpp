@@ -201,6 +201,32 @@ void transaction(const fs::path& parent,Operation op,bool reverse){
   check(SetFileSecurityW(journal.c_str(),DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,strict.memory.value)!=FALSE,"restore journal");
   check(read_text(journal)==original,"blocked journal mutated");
 }
+void elevation_gate(){
+  using hagemi::installer_session::program_files_detail::elevated_admin_token;
+  using hagemi::installer_session::program_files_detail::elevated_installer;
+  check(!elevated_admin_token(INVALID_HANDLE_VALUE)&&!elevated_admin_token(nullptr),
+        "invalid token accepted");
+  HANDLE raw=nullptr;
+  check(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&raw)!=FALSE&&raw,
+        "open test process token");
+  Handle process(raw);
+  check(elevated_admin_token(process.value)&&elevated_installer(),"hosted elevated admin refused");
+  alignas(DWORD) std::array<BYTE,SECURITY_MAX_SID_SIZE> admin{};
+  DWORD size=static_cast<DWORD>(admin.size());
+  check(CreateWellKnownSid(WinBuiltinAdministratorsSid,nullptr,admin.data(),&size)!=FALSE,
+        "administrator SID fixture");
+  SID_AND_ATTRIBUTES disable{admin.data(),0};
+  HANDLE limited_raw=nullptr;
+  check(CreateRestrictedToken(process.value,DISABLE_MAX_PRIVILEGE,1,&disable,0,nullptr,0,nullptr,
+                              &limited_raw)!=FALSE&&limited_raw,"create restricted token fixture");
+  Handle limited(limited_raw);
+  check(!elevated_admin_token(limited.value),"admin-disabled restricted token accepted");
+  check(ImpersonateSelf(SecurityImpersonation)!=FALSE,"impersonate test thread");
+  const bool accepted=elevated_installer();
+  const bool reverted=RevertToSelf()!=FALSE;
+  check(reverted&&!accepted&&elevated_installer(),"impersonated thread accepted or failed to revert");
+  std::cout<<"elevated admin and impersonation gate PASS (read-only token checks)\n";
+}
 void known_folder_parent(){
   using hagemi::installer_session::ProgramFilesParent;
   using hagemi::installer_session::program_files_detail::parent_descriptor;
@@ -236,6 +262,7 @@ int wmain(int argc,wchar_t** argv){
           env(L"GITHUB_REPOSITORY")==L"seventeenlyc/Hagemi_IME","hosted only");
     if(argc==7&&std::wstring_view(argv[1])==L"--race")return race_child(argv[2],argv[3],argv[4],argv[5],argv[6]);
     check(argc==1,"unexpected fixture arguments");
+    elevation_gate();
     known_folder_parent();
     const auto candidate=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-session-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
     check(CreateDirectoryW(candidate.c_str(),nullptr)!=FALSE,"fixture ownership");owned=candidate;
@@ -244,6 +271,8 @@ int wmain(int argc,wchar_t** argv){
     transaction(owned/L"upgrade",Operation::upgrade,true);
     transaction(owned/L"remove",Operation::remove,false);
     FixtureEffects effects(Operation::fresh);
+    const auto missing_parent=owned/L"missing-parent";
+    check(!LeasedBackend::open(missing_parent,effects)&&!fs::exists(missing_parent),"missing parent caused provisioning");
     const auto loose=owned/L"loose-parent";directory(loose,false);
     check(!LeasedBackend::open(loose,effects)&&!fs::exists(loose/L"HagemiIME"),"unprotected parent mutated");
     const auto existing=owned/L"existing";directory(existing);directory(existing/L"HagemiIME");

@@ -61,12 +61,34 @@ inline bool parent_security(HANDLE h) noexcept {
   return GetSecurityInfo(h,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,
                          nullptr,nullptr,nullptr,nullptr,&sd.value)==ERROR_SUCCESS&&parent_descriptor(sd.value);
 }
-inline bool elevated_installer() noexcept {
+inline bool elevated_admin_token(HANDLE token) noexcept {
+  TOKEN_ELEVATION elevation{};DWORD bytes=0;
+  if(!token||token==INVALID_HANDLE_VALUE||
+     !GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&bytes)||
+     bytes!=sizeof(elevation)||!elevation.TokenIsElevated)return false;
+  alignas(DWORD) std::array<BYTE,SECURITY_MAX_SID_SIZE> admin{};
+  DWORD size=static_cast<DWORD>(admin.size());
+  if(!CreateWellKnownSid(WinBuiltinAdministratorsSid,nullptr,admin.data(),&size))return false;
+  // CheckTokenMembership requires an impersonation token. Duplicating the
+  // explicit process token does not impersonate the caller or change state.
   HANDLE raw=nullptr;
-  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&raw)||!raw)return false;
-  Handle token(raw);TOKEN_ELEVATION elevation{};DWORD bytes=0;
-  return GetTokenInformation(token.value,TokenElevation,&elevation,sizeof(elevation),&bytes)&&
-         bytes==sizeof(elevation)&&elevation.TokenIsElevated!=0;
+  if(!DuplicateTokenEx(token,TOKEN_QUERY,nullptr,SecurityIdentification,TokenImpersonation,&raw)||!raw)return false;
+  Handle identity(raw);BOOL member=FALSE;
+  return CheckTokenMembership(identity.value,admin.data(),&member)&&member;
+}
+inline bool elevated_installer() noexcept {
+  // A process token alone cannot authorize effects under a thread's
+  // impersonated identity. Refuse impersonation and unknown query failures.
+  HANDLE thread=nullptr;
+  if(OpenThreadToken(GetCurrentThread(),TOKEN_QUERY,TRUE,&thread)){
+    if(thread)CloseHandle(thread);
+    return false;
+  }
+  if(GetLastError()!=ERROR_NO_TOKEN)return false;
+  HANDLE raw=nullptr;
+  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&raw)||!raw)return false;
+  Handle token(raw);
+  return elevated_admin_token(token.value);
 }
 inline bool native_amd64() noexcept {
 #if defined(_M_X64) || defined(__x86_64__)
