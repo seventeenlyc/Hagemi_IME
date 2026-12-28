@@ -7,8 +7,10 @@ import argparse
 import hashlib
 import io
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import tarfile
+
+from verify_librime_rebuild_inputs import load_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVES = {
@@ -19,6 +21,10 @@ ARCHIVES = {
     "tclap.tar.gz": (130256, "8e02340d1ca762f9b7c49c62c8f07a37fc9f9f87d58051987ce7e73a95921871",
                     "tclap-58c5c8ef24111072fc21fb723f8ab45d23395809"),
 }
+OPENCC_COMMIT = "025f371dc76b598d77384fbdab90c937471844d8"
+# These two Autotools files are not included by the CMake build. Only
+# these exact names may be excluded; all other ordinary files must match.
+EXCLUSIONS = {"TCLAP": (("Makefile.am", "Makefile.in"), ("Makefile.am",))}
 VENDORS = (
     ("RapidJSON", "rapidjson.tar.gz", "deps/rapidjson-1.1.0/rapidjson/",
      "include/rapidjson/", 38, "license.txt", "RAPIDJSON_BCR_LICENSE.txt",
@@ -40,6 +46,17 @@ def checked_bytes(path, count, digest):
     if len(raw) != count or sha(raw) != digest:
         raise ValueError("pinned input mismatch: " + path.name)
     return raw
+
+
+def verify_poc_lock(lock):
+    entries = [item for item in lock["archives"] if item["name"] == "opencc.tar.gz"]
+    size, digest, root = ARCHIVES["opencc.tar.gz"]
+    expected = {"name": "opencc.tar.gz", "repo": "BYVoid/OpenCC",
+                "commit": OPENCC_COMMIT, "size": size, "sha256": digest,
+                "root": root, "format": "tar.gz", "role": "poc_runtime",
+                "url": "https://codeload.github.com/BYVoid/OpenCC/tar.gz/" + OPENCC_COMMIT}
+    if len(entries) != 1 or any(entries[0].get(k) != v for k, v in expected.items()):
+        raise ValueError("OpenCC vendor evidence does not match the PoC input lock")
 
 
 def members(raw, root, prefixes, notices=()):
@@ -64,9 +81,10 @@ def members(raw, root, prefixes, notices=()):
             if total > 128 * 1024 * 1024:
                 raise ValueError("archive total size exceeded")
             relative = "/".join(parts[1:])
-            wanted = relative in notices or (
-                any(relative.startswith(prefix) for prefix in prefixes)
-                and PurePosixPath(relative).suffix in (".h", ".hpp", ".H", ".HPP"))
+            wanted = relative in notices or any(
+                relative.startswith(prefix) for prefix in prefixes)
+            if member.isdir() and relative not in notices:
+                continue
             if not wanted:
                 continue
             if not member.isfile() or member.size > 1024 * 1024:
@@ -79,15 +97,26 @@ def members(raw, root, prefixes, notices=()):
     return result
 
 
-def compare_headers(vendor, upstream, vp, up, expected):
+def compare_headers(vendor, upstream, vp, up, expected, exclusions=((), ())):
     a = {p[len(vp):]: data for p, data in vendor.items() if p.startswith(vp)}
     b = {p[len(up):]: data for p, data in upstream.items() if p.startswith(up)}
+    excluded = {}
+    for label, entries, permitted in (("vendor", a, exclusions[0]),
+                                       ("upstream", b, exclusions[1])):
+        if not set(permitted) <= set(entries):
+            raise ValueError("expected excluded build metadata missing")
+        excluded[label] = [{"path": p, "size": len(entries[p]), "sha256": sha(entries[p])}
+                           for p in sorted(permitted)]
+        for p in permitted:
+            del entries[p]
     if len(a) != expected or set(a) != set(b) or a != b:
-        raise ValueError("vendored header inventory or bytes differ")
-    return [{"path": p, "size": len(a[p]), "sha256": sha(a[p])} for p in sorted(a)]
+        raise ValueError("vendored source inventory or bytes differ")
+    return ([{"path": p, "size": len(a[p]), "sha256": sha(a[p])} for p in sorted(a)],
+            excluded)
 
 
 def verify(directory, license_dir):
+    verify_poc_lock(load_lock())
     raw = {name: checked_bytes(directory / name, size, digest)
            for name, (size, digest, _) in ARCHIVES.items()}
     cc = members(raw["opencc.tar.gz"], ARCHIVES["opencc.tar.gz"][2],
@@ -99,8 +128,10 @@ def verify(directory, license_dir):
         retained = checked_bytes(license_dir / filename, size, digest)
         if actual is None or actual != retained:
             raise ValueError("upstream notice mismatch: " + name)
-        headers = compare_headers(cc, upstream, vp, up, count)
+        headers, excluded = compare_headers(cc, upstream, vp, up, count,
+                                             EXCLUSIONS.get(name, ((), ())))
         reports.append({"name": name, "archive": archive, "matching_headers": headers,
+                        "excluded_build_metadata": excluded,
                         "notice_sha256": digest, "notice_size": size})
     return {"schema_version": 1, "scope": "opencc_poc_input_evidence",
             "production_release_ready": False, "complete_corresponding_source_verified": False,

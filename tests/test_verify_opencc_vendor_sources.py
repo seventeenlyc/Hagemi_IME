@@ -1,4 +1,5 @@
 """Negative source-evidence test cases (no network)."""
+import copy
 import io
 from pathlib import Path
 import sys
@@ -29,12 +30,44 @@ class EvidenceTests(unittest.TestCase):
     def test_inventory(self):
         a = {"a/one.h": b"one", "a/dir/two.hpp": b"two"}
         b = {"b/one.h": b"one", "b/dir/two.hpp": b"two"}
-        result = v.compare_headers(a, b, "a/", "b/", 2)
+        result, excluded = v.compare_headers(a, b, "a/", "b/", 2)
+        self.assertEqual(excluded, {"vendor": [], "upstream": []})
         self.assertEqual([x["path"] for x in result], ["dir/two.hpp", "one.h"])
         for invalid in ({}, {"b/one.h": b"one"}, {**b, "b/three.h": b"x"},
                         {**b, "b/one.h": b"two"}, {"b/One.h": b"one", "b/dir/two.hpp": b"two"}):
             with self.assertRaises(ValueError):
                 v.compare_headers(a, invalid, "a/", "b/", 2)
+
+    def test_complete_subtree_and_exclusions(self):
+        a = {"a/one.h": b"one", "a/Makefile.am": b"meta", "a/Makefile.in": b"generated"}
+        b = {"b/one.h": b"one", "b/Makefile.am": b"meta"}
+        result, excluded = v.compare_headers(a, b, "a/", "b/", 1,
+                                             (("Makefile.am", "Makefile.in"), ("Makefile.am",)))
+        self.assertEqual(len(result), 1)
+        self.assertEqual([x["path"] for x in excluded["vendor"]], ["Makefile.am", "Makefile.in"])
+        with self.assertRaises(ValueError):
+            v.compare_headers({**a, "a/detail/extra.inl": b"x"}, b, "a/", "b/", 1,
+                              (("Makefile.am", "Makefile.in"), ("Makefile.am",)))
+        with self.assertRaises(ValueError):
+            v.compare_headers({"a/one.h": b"one"}, b, "a/", "b/", 1,
+                              (("Makefile.am", "Makefile.in"), ("Makefile.am",)))
+        raw = archive([("root/include/one.h", b"one"), ("root/include/detail/extra.inl", b"x")])
+        self.assertIn("include/detail/extra.inl", v.members(raw, "root", ("include/",)))
+
+    def test_poc_lock_binding(self):
+        original = v.load_lock()
+        v.verify_poc_lock(original)
+        for field, value in (("commit", "0" * 40), ("size", 1), ("sha256", "0" * 64),
+                             ("repo", "example/other"), ("url", "https://example.invalid")):
+            changed = copy.deepcopy(original)
+            entry = next(x for x in changed["archives"] if x["name"] == "opencc.tar.gz")
+            entry[field] = value
+            with self.assertRaises(ValueError):
+                v.verify_poc_lock(changed)
+        changed = copy.deepcopy(original)
+        changed["archives"].append(next(x for x in changed["archives"] if x["name"] == "opencc.tar.gz"))
+        with self.assertRaises(ValueError):
+            v.verify_poc_lock(changed)
 
     def test_member_selection_and_notice(self):
         raw = archive([("root/include/one.h", b"one"), ("root/test/a.h", b"ignored"),

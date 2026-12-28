@@ -37,7 +37,12 @@ already checked by the existing fixed-source input lock.
 Use the three pinned archives documented in the CI workflow and run
 `python scripts/verify_opencc_vendor_sources.py --archive-dir <fresh-dir> --report <new-file>`.
 The verifier reads bounded archive bytes, checks their exact SHA-256
-and compares complete selected header sets, paths and bytes. It never
+and cross-checks the exact OpenCC commit, URL, size and digest against the existing
+PoC input lock. It compares the entire selected source subtrees, not a filename
+suffix filter. The only explicitly excluded members are the TCLAP Autotools
+Makefile.am (both trees) and generated Makefile.in (vendored tree); their
+paths, sizes and digests appear separately in the report.
+It never
 extracts or executes archive content. It verifies the two preserved
 notice files against the exact upstream archive members. CI publishes
 only a JSON report containing header digests and notice digests.

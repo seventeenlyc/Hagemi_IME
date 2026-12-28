@@ -4,6 +4,9 @@ on:
     branches: ["ai/**", main]
     paths:
       - "scripts/verify_opencc_vendor_sources.py"
+      - "installer/librime_rebuild_inputs.lock.json"
+      - "scripts/verify_librime_rebuild_inputs.py"
+      - "scripts/build_librime_rebuild_poc.py"
       - "tests/test_verify_opencc_vendor_sources.py"
       - "installer/licenses/RAPIDJSON_BCR_LICENSE.txt"
       - "installer/licenses/TCLAP_1_2_5_COPYING.txt"
@@ -12,6 +15,9 @@ on:
     branches: [main]
     paths:
       - "scripts/verify_opencc_vendor_sources.py"
+      - "installer/librime_rebuild_inputs.lock.json"
+      - "scripts/verify_librime_rebuild_inputs.py"
+      - "scripts/build_librime_rebuild_poc.py"
       - "tests/test_verify_opencc_vendor_sources.py"
       - "installer/licenses/RAPIDJSON_BCR_LICENSE.txt"
       - "installer/licenses/TCLAP_1_2_5_COPYING.txt"
