@@ -35,6 +35,8 @@ struct FixtureEffects final : Effects {
   Snapshot state;
   unsigned count=0,apply_calls=0,cleanup_calls=0,observe_calls=0,borrow_checks=0;
   fs::path expected_root;
+  std::optional<hagemi::installer::Snapshot> registration_override;
+  Image active_override=Image::absent;
   explicit FixtureEffects(Operation op):state(*expected(op,0)){}
   using Lease=hagemi::installer_root::InstallLease;
   void check_borrow(const Lease& lease){
@@ -44,7 +46,13 @@ struct FixtureEffects final : Effects {
     ++borrow_checks;
   }
   std::optional<Snapshot> observe(const Lease& lease,const Record&) override {
-    check_borrow(lease);++observe_calls;return state;
+    check_borrow(lease);++observe_calls;
+    if(registration_override){
+      const auto image=hagemi::installer_session::registration_image(*registration_override,active_override);
+      if(!image)return std::nullopt;
+      auto mapped=state;mapped.registration=*image;return mapped;
+    }
+    return state;
   }
   void apply(const Lease& lease,const Record& r,Step s) override{
     check_borrow(lease);++apply_calls;
@@ -221,6 +229,43 @@ void transaction(const fs::path& parent,Operation op,bool reverse){
   check(SetFileSecurityW(journal.c_str(),DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,strict.memory.value)!=FALSE,"restore journal");
   check(read_text(journal)==original,"blocked journal mutated");
 }
+void registration_evidence_blocks_coordinator(const fs::path& parent){
+  using hagemi::installer::Ownership;
+  using hagemi::installer::Profile;
+  using Evidence=hagemi::installer::Snapshot;
+  directory(parent);FixtureEffects effects(Operation::fresh);
+  effects.expected_root=parent/L"HagemiIME";
+  auto backend=LeasedBackend::open(parent,effects);check(bool(backend),"evidence fixture lease");
+  const auto initial=first(Operation::fresh);
+  struct Negative{Evidence evidence;Image active;};
+  const Negative invalid[]={
+    {{Ownership::owned,Ownership::absent,Profile::owned},Image::incoming},
+    {{Ownership::absent,Ownership::absent,Profile::unknown},Image::absent},
+    {{Ownership::owned,Ownership::owned,Profile::owned},Image::foreign}};
+  for(const auto& sample:invalid){
+    effects.registration_override=sample.evidence;effects.active_override=sample.active;
+    check(begin(*backend,initial)==TickResult::blocked&&backend->read().status==ReadStatus::absent&&
+          effects.apply_calls==0&&effects.cleanup_calls==0,"partial evidence created durable initial record");
+  }
+  effects.registration_override.reset();
+  check(begin(*backend,initial)==TickResult::progressed&&advance(*backend)==TickResult::progressed,
+        "valid evidence did not create durable intent");
+  const auto saved=backend->read();
+  check(saved.record&&saved.record->phase==Phase::intent,"expected pending intent");
+  const auto journal=effects.expected_root/L"journal.v1";
+  const auto original=read_text(journal);
+  for(const auto& sample:invalid){
+    effects.registration_override=sample.evidence;effects.active_override=sample.active;
+    check(advance(*backend)==TickResult::blocked&&request_rollback(*backend)==TickResult::blocked,
+          "partial evidence permitted effect or rollback");
+    check(matches(backend->read(),*saved.record)&&read_text(journal)==original&&
+          effects.apply_calls==0&&effects.cleanup_calls==0,"blocked evidence altered durable record or invoked effect");
+  }
+  effects.registration_override.reset();drive(*backend);
+  const auto completed=backend->read();
+  check(completed.record&&completed.record->phase==Phase::committed,
+        "restored evidence did not complete");
+}
 void registration_evidence(){
   using hagemi::installer::Ownership;
   using hagemi::installer::Profile;
@@ -313,6 +358,7 @@ int wmain(int argc,wchar_t** argv){
     const auto candidate=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-session-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
     check(CreateDirectoryW(candidate.c_str(),nullptr)!=FALSE,"fixture ownership");owned=candidate;
     race_first_creation(owned/L"race");
+    registration_evidence_blocks_coordinator(owned/L"registration-evidence");
     transaction(owned/L"fresh",Operation::fresh,false);
     transaction(owned/L"upgrade",Operation::upgrade,true);
     transaction(owned/L"remove",Operation::remove,false);
