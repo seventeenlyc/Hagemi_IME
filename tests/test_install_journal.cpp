@@ -90,6 +90,18 @@ void independent_business_tables() {
 }
 void terminal_turnover() {
   const std::string next_nonce(32,'7'), next_digest(64,'c'), foreign(64,'d');
+  // Evidence and terminal digests survive the observer's local storage.
+  const auto observed=[](){
+    const std::string local(64,'a'),appended(64,'c');
+    return DigestSnapshot{local,"-",appended,local};
+  }();
+  const auto retained=[](){
+    auto t=initial(Operation::upgrade);t.phase=Phase::reverted;t.direction=Direction::rollback;
+    return terminal_active_digest(t);
+  }();
+  auto old=initial(Operation::upgrade);old.phase=Phase::reverted;old.direction=Direction::rollback;
+  auto newer=initial(Operation::upgrade);newer.nonce=next_nonce;newer.incoming_digest=next_digest;
+  check(retained&&*retained==std::string(64,'a')&&legal_terminal_rollover(old,newer,observed));
   for(auto old_op:{Operation::fresh,Operation::upgrade,Operation::remove}){
     for(bool committed:{false,true}){
       auto terminal=initial(old_op);
@@ -107,7 +119,7 @@ void terminal_turnover() {
           for(const auto registered:{std::string_view("-"),std::string_view(installed),std::string_view(foreign)}){
             for(const auto parked:{std::string_view("-"),std::string_view(foreign)}){
               for(const auto staged:{std::string_view("-"),std::string_view(next_digest),std::string_view(foreign)}){
-                const DigestSnapshot evidence{active,parked,staged,registered};
+                const DigestSnapshot evidence{std::string(active),std::string(parked),std::string(staged),std::string(registered)};
                 const bool want=compatible&&active==installed&&registered==installed&&parked=="-"&&staged==next.incoming_digest;
                 check(legal_terminal_rollover(terminal,next,evidence)==want);
               }
