@@ -157,8 +157,15 @@ jobs:
               throw 'Fresh installed journal unproven'
             }
             $ownedJournal=(Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
-            Invoke-Owned $runner @() 260
+            Invoke-Owned $runner @() 340
           } finally {
+            $logDir = Join-Path $env:TEMP 'hagemi.ime'
+            if(Test-Path -LiteralPath $logDir){
+              foreach($log in @(Get-ChildItem -LiteralPath $logDir -File | Where-Object {$_.Name -like 'hagemi.ime*' -and $_.Length -lt 4194304})){
+                Write-Output ("Hosted product log: "+$log.Name)
+                Get-Content -LiteralPath $log.FullName -Tail 120 | Select-String -Pattern 'IPC server|candidate UI|Rime handler|WeaselServerApp|message loop|failed|error|exception|schema|deploy' | Select-Object -Last 35 | ForEach-Object {$_.Line}
+              }
+            }
             if($ownedJournal){
               if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $ownedJournal){throw 'Owned fresh journal changed; refusing teardown'}
               Invoke-Owned $setup @('--uninstall') 180

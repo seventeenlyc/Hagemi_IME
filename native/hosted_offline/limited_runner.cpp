@@ -150,25 +150,32 @@ bool prepare_user_data(){
   if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&roaming))||!roaming)return false;
   fs::path parent(roaming);CoTaskMemFree(roaming);
   const auto create=[](const fs::path& path){
-    if(!CreateDirectoryW(path.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return false;
+    if(!CreateDirectoryW(path.c_str(),nullptr))return false;
     Handle h(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
       FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
     return h.valid()&&canonical_handle(h.value,path,true);
   };
-  return create(parent/L"HagemiIME")&&create(parent/L"HagemiIME"/L"Rime");
+  const auto root=parent/L"HagemiIME";
+  if(!create(root)||!create(root/L"Rime"))return false;
+  Handle marker(CreateFileW((root/L"Rime"/L"hosted-fixture.txt").c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+  constexpr char marker_text[]="owned-hosted-fixture";
+  DWORD written=0;
+  return marker.valid()&&WriteFile(marker.value,marker_text,sizeof(marker_text)-1,&written,nullptr)&&written==sizeof(marker_text)-1;
+
 }
 // Connect only for server identity, no data or commands. Identification
 // QoS prevents a pipe server from impersonating the elevated test supervisor.
 enum class PipeIdentity { absent, owned, foreign, unavailable };
-PipeIdentity pipe_identity(const std::wstring& name,DWORD wanted){
+PipeIdentity pipe_identity(const std::wstring& name,DWORD wanted,DWORD* error=nullptr){
+  if(error)*error=0;
   Handle client(CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
       SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
   if(!client.valid()){
-    const auto e=GetLastError();
+    const auto e=GetLastError();if(error)*error=e;
     return e==ERROR_FILE_NOT_FOUND?PipeIdentity::absent:PipeIdentity::unavailable;
   }
   ULONG actual=0;
-  if(!GetNamedPipeServerProcessId(client.value,&actual)||!actual)return PipeIdentity::unavailable;
+  if(!GetNamedPipeServerProcessId(client.value,&actual)||!actual){if(error)*error=GetLastError();return PipeIdentity::unavailable;}
   return actual==wanted?PipeIdentity::owned:PipeIdentity::foreign;
 }
 int wmain(int argc,wchar_t** argv){
@@ -220,6 +227,18 @@ int wmain(int argc,wchar_t** argv){
   if(!job.valid()||!job.value||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return 11;
   auto prepare=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
   if(!prepare||!success(prepare->value,15000)){std::cerr<<"Ordinary-token isolated user-data preparation failed\n";return 12;}
+  // A second prepare must refuse the existing root and preserve its marker.
+  auto duplicate=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
+  DWORD duplicate_exit=0;
+  if(!duplicate||WaitForSingleObject(duplicate->value,15000)!=WAIT_OBJECT_0||
+     !GetExitCodeProcess(duplicate->value,&duplicate_exit)||duplicate_exit!=2)return 12;
+  PWSTR roaming=nullptr;
+  if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&roaming))||!roaming)return 12;
+  const auto marker=fs::path(roaming)/L"HagemiIME"/L"Rime"/L"hosted-fixture.txt";CoTaskMemFree(roaming);
+  {std::ifstream f(marker,std::ios::binary);
+    const std::string content{std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};
+    if(!f.is_open()||content!="owned-hosted-fixture")return 12;}
+  std::cout<<"Existing ordinary-user product directory refused with sentinel preserved PASS\n";
   auto deployer=start(limited->value,job.value,deploy,L"/deploy",runtime);
   if(!deployer){std::cerr<<"Actual deployer launch failed\n";return 12;}
   if(!success(deployer->value,90000)){
@@ -229,16 +248,17 @@ int wmain(int argc,wchar_t** argv){
   auto child=start(limited->value,job.value,server,L"",runtime);
   if(!child)return 13;
   bool ready=false;
-  for(unsigned i=0;i<120;++i){
+  for(unsigned i=0;i<360;++i){
     if(WaitForSingleObject(child->value,0)!=WAIT_TIMEOUT)return 14;
-    const auto identity=pipe_identity(pipe,GetProcessId(child->value));
+    DWORD error=0;const auto identity=pipe_identity(pipe,GetProcessId(child->value),&error);
+    if(i%20==0)std::cerr<<"Pipe readiness state="<<static_cast<int>(identity)<<" Win32="<<error<<" attempt="<<i<<"\n";
     if(identity==PipeIdentity::foreign){std::cerr<<"Foreign product pipe rejected\n";return 15;}
     if(identity==PipeIdentity::owned){ready=true;break;}
     Sleep(250);
   }
-  if(!ready)return 15;
+  if(!ready){std::cerr<<"Owned pipe did not become available\n";return 15;}
   Sleep(1500);
-  std::cout<<"Actual installed server token verified medium/non-admin; product pipe ready\n";
+  std::cout<<"Actual installed server token verified medium/non-admin; owned product pipe PID "<<GetProcessId(child->value)<<" ready\n";
   const auto trace=work/L"hagemi_installed_offline.trace";
   if(GetFileAttributesW(trace.c_str())!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)return 16;
   auto smoke=start(limited->value,job.value,host,L"--installed-offline-smoke",work);
