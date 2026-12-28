@@ -179,6 +179,12 @@ def main():
                     for p in sorted(opencc_data.rglob("*")) if p.is_file()]
     if not dictionaries:
         raise RuntimeError("missing generated OpenCC data")
+    from opencc_dictionary_evidence import verify_generated
+    decoded = root/"opencc-semantic-decode"
+    decoded.mkdir()
+    semantics = verify_generated(opencc_data, oc, builds["opencc"],
+                                 prefix/"bin/opencc_dict.exe", decoded)
+    print(f"OpenCC source and native decoded dictionary semantics: {len(semantics)}/22 PASS", flush=True)
     # Record actual PE headers and import evidence, not complete loader closure.
     report = {"scope":"hosted experimental "+arch+" rebuild only","arch":arch, "production_release_ready":False,
               "complete_corresponding_source_verified":False,"enable_librime_lua":False,
@@ -187,6 +193,7 @@ def main():
               "cmake":subprocess.check_output(["cmake","--version"],text=True),
               "visual_studio_cache": [x for x in cache.splitlines() if x.startswith(("CMAKE_GENERATOR_INSTANCE:","CMAKE_VS_PLATFORM_TOOLSET","CMAKE_CXX_COMPILER:"))],
               "compilers":compilers,"generated_opencc_data":dictionaries,
+              "opencc_dictionary_semantics":semantics,
               "rime_dll_sha256":sha(dll),"rime_dll_size":dll.stat().st_size,
               "pe":metadata,"actual_offline_typing_smoke":"PASS"}
     (ROOT/"librime-rebuild-poc-evidence.json").write_text(json.dumps(report,indent=2,default=str),encoding="utf-8")
