@@ -52,3 +52,10 @@ Identical inputs (even if asset arrays are reordered) produce byte-for-byte iden
 ```bash
 python3 -m unittest discover -s tests -p "test_preview_dependency_audit.py" -v
 ```
+
+
+### Observed hosted native preview system imports
+
+The real preview staging audit of main commit e8b582996d39167b86c328e8f36d7f7d804a8f3d4591213961ea2c219cfe8985 (run 52245111765) discovered nine exact additional names, 42 import occurrences across both architectures. The list is explicit, rejects system name shadowing and still rejects unknown API-set names. The hosted Windows proof resolves each via LoadLibraryExW with LOAD_LIBRARY_SEARCH_SYSTEM32 in both x86 and x64 processes, checks the resolved system image, PE machine, and Microsoft signature; no Hagemi or other project binary is loaded. API-set contracts are resolved by the OS rather than searched as physical DLLs. The proof characterizes the tested runner, not every target Windows build or full runtime loading closure; no system DLL is redistributed.
+
+References: [Microsoft API sets](https://learn.microsoft.com/windows/win32/apiindex/windows-apisets), [LoadLibraryExW](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw), [Windows DLL search order](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order).
