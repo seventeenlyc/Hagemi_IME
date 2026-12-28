@@ -204,9 +204,10 @@ void diagnose_owned_server(HANDLE process){
 }
 int wmain(int argc,wchar_t** argv){
   const bool preflight=argc==2&&std::wstring_view(argv[1])==L"--preflight";
+  const bool trial=argc==2&&std::wstring_view(argv[1])==L"--trial";
   if(argc==2&&std::wstring_view(argv[1])==L"--prepare-user")
     return hosted()&&prepare_user_data()?0:2;
-  if((argc!=1&&!preflight)||!hosted()||!session::program_files_detail::elevated_installer())return 2;
+  if((argc!=1&&!preflight&&!trial)||!hosted()||!session::program_files_detail::elevated_installer())return 2;
   auto parent=session::ProgramFilesParent::open();if(!parent)return 3;
   const auto root=parent->path()/L"HagemiIME",active=root/L"active";
   wchar_t user[32768]{};DWORD user_size=32768;
@@ -252,6 +253,89 @@ int wmain(int argc,wchar_t** argv){
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   if(!job.valid()||!job.value||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return 11;
+  std::optional<Handle> child;
+  if(trial){
+    const auto candidate=work/L"HagemiIME-HostedTrial-Candidate.exe";
+    Handle candidate_file(CreateFileW(candidate.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(!candidate_file.valid()||!canonical_handle(candidate_file.value,candidate,false)){std::cerr<<"Trial candidate canonical file denied\n";return 12;}
+    // The installed trial candidate must refuse privileged operation when
+    // started with the actual ordinary token. No UAC prompt is accepted by CI.
+    auto denied=start(limited->value,job.value,candidate,L"--install-elevated",work);
+    DWORD denied_code=0;
+    if(!denied||WaitForSingleObject(denied->value,15000)!=WAIT_OBJECT_0||
+       !GetExitCodeProcess(denied->value,&denied_code)||denied_code!=3){std::cerr<<"Trial ordinary elevated verb refusal exit="<<denied_code<<"\n";return 12;}
+    auto prepare=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
+    if(!prepare||!success(prepare->value,15000)){std::cerr<<"Trial ordinary user sentinel preparation failed\n";return 12;}
+    // Explicitly test absence before starting anything; the candidate
+    // is a verifier, not an automatic launcher. This direct supervisor path
+    // is the same real ordinary-token launch previously proven in #51.
+    auto absent=start(limited->value,job.value,candidate,L"--verify-running",work);
+    DWORD absent_code=0;
+    if(!absent||WaitForSingleObject(absent->value,15000)!=WAIT_OBJECT_0||
+       !GetExitCodeProcess(absent->value,&absent_code)||absent_code!=54){
+      std::cerr<<"Trial absent runtime verification exit="<<absent_code<<"\n";return 12;
+    }
+    auto deployer=start(limited->value,job.value,deploy,L"/deploy",runtime);
+    if(!deployer||!success(deployer->value,90000)){
+      DWORD code=0;if(deployer)GetExitCodeProcess(deployer->value,&code);
+      std::cerr<<"Direct ordinary deployer exit="<<code<<"\n";return 12;
+    }
+    child=start(limited->value,job.value,server,L"",runtime);
+    if(!child)return 13;
+    const auto pid=GetProcessId(child->value);
+    bool ready=false;
+    for(unsigned i=0;i<360;++i){
+      if(WaitForSingleObject(child->value,0)!=WAIT_TIMEOUT)return 14;
+      const auto state=pipe_identity(pipe,pid);
+      if(state==PipeIdentity::foreign)return 15;
+      if(state==PipeIdentity::owned){ready=true;break;}
+      Sleep(250);
+    }
+    if(!ready)return 15;
+    // Independently exercise verifier twice. It must not launch or replace
+    // the existing service. Both token and pipe identity remain exact.
+    for(unsigned i=0;i<2;++i){
+      auto check=start(limited->value,job.value,candidate,L"--verify-running",work);
+      if(!check||!success(check->value,15000)||pipe_identity(pipe,pid)!=PipeIdentity::owned){
+        DWORD code=0;if(check)GetExitCodeProcess(check->value,&code);
+        std::cerr<<"Read-only candidate verification exit="<<code<<"\n";return 13;
+      }
+    }
+    // Direct administrator uninstall must not bypass the runtime gate.
+    // This supervisor already has the actual hosted admin token; no UAC or
+    // external executable is used. Verify the durable journal byte-for-byte.
+    const auto journal=active.parent_path()/L"journal.v1";
+    const auto read_journal=[&](){
+      std::ifstream f(journal,std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>());
+    };
+    const auto before=read_journal();if(before.empty())return 13;
+    // Keep the exact verified generation and live owned process handles,
+    // but let the real removal transaction acquire its own InstallLease.
+    // Otherwise the test would merely observe our own lock contention.
+    lease.reset();
+    auto command=L"\""+candidate.wstring()+L"\" --remove-elevated";
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+    if(!CreateProcessW(candidate.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,work.c_str(),&si,&pi))return 13;
+    Handle removal(pi.hProcess),removal_thread(pi.hThread);
+    DWORD remove_code=0;
+    if(WaitForSingleObject(removal.value,15000)!=WAIT_OBJECT_0||
+       !GetExitCodeProcess(removal.value,&remove_code)||remove_code!=7||
+       read_journal()!=before||pipe_identity(pipe,pid)!=PipeIdentity::owned){
+      std::cerr<<"Direct admin remove while owned runtime active did not safely refuse: "<<remove_code<<"\n";return 13;
+    }
+    auto reacquired=hagemi::installer_root::InstallLease::try_acquire(root);
+    if(!reacquired)return 13;
+    lease.emplace(std::move(*reacquired));
+    auto refreshed=hagemi::installer_generation::VerifiedGeneration::open(active,kDigest);
+    if(!refreshed||!refreshed->held_manifest_digest()||*refreshed->held_manifest_digest()!=kDigest||
+       read_journal()!=before||pipe_identity(pipe,pid)!=PipeIdentity::owned||
+       !process_medium(child->value))return 13;
+    proof.emplace(std::move(*refreshed));
+    std::cout<<"Direct elevated uninstall while actual server running refused, journal unchanged and lease reverified PASS\n";
+    std::cout<<"Direct ordinary runtime launch and read-only candidate verified same owned server twice PASS\n";
+  }else{
   auto prepare=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
   if(!prepare||!success(prepare->value,15000)){std::cerr<<"Ordinary-token isolated user-data preparation failed\n";return 12;}
   // A second prepare must refuse the existing root and preserve its marker.
@@ -272,8 +356,9 @@ int wmain(int argc,wchar_t** argv){
     DWORD code=0;if(GetExitCodeProcess(deployer->value,&code))std::cerr<<"Actual deployer exit="<<code<<"\n";
     return 12;
   }
-  auto child=start(limited->value,job.value,server,L"",runtime);
+  child=start(limited->value,job.value,server,L"",runtime);
   if(!child)return 13;
+  }
   bool ready=false;
   for(unsigned i=0;i<360;++i){
     if(WaitForSingleObject(child->value,0)!=WAIT_TIMEOUT)return 14;

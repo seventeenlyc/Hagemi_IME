@@ -1,12 +1,16 @@
 // Hosted-only first actual installation entry. No user-machine or public
 // installer is enabled in this test slice; no service is launched elevated.
 #include "payload.hpp"
+#include "setup_transaction.hpp"
 #include "../HagemiNativeRegistrationPort.hpp"
 #include "../../src/installer_session/windows_installer_session.hpp"
 #include <iostream>
 #include <array>
 #include <optional>
 #include <string_view>
+#ifdef HAGEMI_TRIAL_HOSTED_TEST
+#include <tlhelp32.h>
+#endif
 
 #ifndef HAGEMI_HOSTED_SETUP_TEST
 #error This test setup must not be built as a production entry
@@ -19,8 +23,6 @@ namespace reg=hagemi::installer;
 namespace txn=hagemi::installer_transaction;
 using namespace hagemi::install_journal;
 
-enum class Action { install,remove,verify };
-enum class Exit : int { ok=0,invalid=2,denied=3,blocked=4,reverted=5,cleanup_pending=6 };
 std::optional<Action> parse_action(int argc,wchar_t** argv){
   if(argc!=2)return std::nullopt;
   const std::wstring_view arg=argv[1];
@@ -117,6 +119,7 @@ Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manif
   if(result==Exit::ok||result==Exit::reverted){
     // Test-only deterministic sharing conflict against the real authenticated
     // source. No deletion starts until all DELETE handles are validated.
+#ifndef HAGEMI_TRIAL_HOSTED_TEST
     std::optional<se::Handle> block;
     if(native::getenv_w(L"HAGEMI_HOSTED_SETUP_HOLD_SOURCE")==L"1"){
       block.emplace(CreateFileW((source/se::win_detail::native_path(manifest.files.front().path)).c_str(),
@@ -125,9 +128,47 @@ Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manif
     }
     if(!se::cleanup_owned(source,manifest))return Exit::cleanup_pending;
     if(block)return Exit::blocked; // test fault must not silently pass
+#else
+    if(!se::cleanup_owned(source,manifest))return Exit::cleanup_pending;
+#endif
   }
   return result;
 }
+#ifdef HAGEMI_TRIAL_HOSTED_TEST
+// Only a read-only observation, no process is stopped. Any matching-name
+// process whose path cannot be authenticated is treated as indeterminate.
+bool product_runtime_absent(const fs::path& root){
+  using namespace hagemi::installer_root::detail;
+  Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));
+  if(!snapshot.valid())return false;
+  PROCESSENTRY32W item{};item.dwSize=sizeof(item);
+  if(!Process32FirstW(snapshot.value,&item))return false;
+  do{
+    if(!equal_name(item.szExeFile,L"WeaselServer.exe")&&!equal_name(item.szExeFile,L"WeaselDeployer.exe"))continue;
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,item.th32ProcessID));
+    if(!process.value||!process.valid())return false;
+    if(WaitForSingleObject(process.value,0)==WAIT_OBJECT_0)continue;
+    wchar_t image[32768]{};DWORD size=32768;
+    if(!QueryFullProcessImageNameW(process.value,0,image,&size))return false;
+    const auto path=fs::path(std::wstring(image,size));
+    if(!safe_absolute(path))return false;
+    Handle file(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(!file.valid())return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(GetFileType(file.value)!=FILE_TYPE_DISK||!GetFileInformationByHandle(file.value,&info)||
+       (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)))return false;
+    wchar_t canonical[32768]{};
+    const auto n=GetFinalPathNameByHandleW(file.value,canonical,32768,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+    if(!n||n>=32768)return false;
+    for(const auto name:{L"WeaselServer.exe",L"WeaselDeployer.exe"}){
+      if(equal_name(std::wstring_view(canonical,n),L"\\\\?\\"+(root/L"active"/L"x64"/name).wstring())||
+         equal_name(std::wstring_view(canonical,n),L"\\\\?\\"+(root/L"active"/L"x86"/name).wstring()))return false;
+    }
+  }while(Process32NextW(snapshot.value,&item));
+  return GetLastError()==ERROR_NO_MORE_FILES;
+}
+#endif
 Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& manifest){
   const std::string digest(se::generated::manifest_digest);
   const auto root=parent.path()/L"HagemiIME";
@@ -147,6 +188,17 @@ Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& man
   session::GenerationEffects effects(digest,"-",port);
   auto backend=session::LeasedBackend::open_program_files(effects);
   if(!backend)return Exit::blocked;
+#ifdef HAGEMI_TRIAL_HOSTED_TEST
+  // Gate enforced in the actual privileged entry, after registration gate
+  // and product lease; it cannot be bypassed by calling the fixed verb.
+  hagemi::installer_root::detail::Handle runtime_lock(
+      CreateMutexW(nullptr,FALSE,L"Local\\HagemiIME.TrialLauncher.v1"));
+  if(!runtime_lock.value||!runtime_lock.valid())return Exit::blocked;
+  const auto wait=WaitForSingleObject(runtime_lock.value,0);
+  if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(runtime_lock.value);return Exit::blocked;}
+  struct UnlockRuntime{HANDLE h;~UnlockRuntime(){ReleaseMutex(h);}} held_runtime{runtime_lock.value};
+  if(!product_runtime_absent(root))return Exit::runtime_present;
+#endif
   const auto old=backend->read();
   if(old.status!=txn::ReadStatus::present||!old.record)return Exit::blocked;
   const auto retained=terminal_active_digest(*old.record);
@@ -162,22 +214,26 @@ Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& man
   if(backend->rollover(*old.record,remove)!=txn::TickResult::progressed)return Exit::blocked;
   return finish_new_transaction(*backend,remove);
 }
-int wmain(int argc,wchar_t** argv){
+int invoke_fixed_setup(Action action){
   try{
-    const auto action=parse_action(argc,argv);
-    if(!action)return static_cast<int>(Exit::invalid);
     if(!hosted_test()||!session::program_files_detail::native_amd64())return static_cast<int>(Exit::denied);
     const auto manifest=se::validate_embedded();
     if(!manifest)return static_cast<int>(Exit::blocked);
-    if(*action==Action::verify){std::cout<<"Embedded preview 85/85 resources authenticated; no installation\n";return 0;}
+    if(action==Action::verify){std::cout<<"Embedded preview 85/85 resources authenticated; no installation\n";return 0;}
     if(!session::program_files_detail::elevated_installer())return static_cast<int>(Exit::denied);
     const HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     if(FAILED(hr))return static_cast<int>(Exit::denied);
     struct Uninitialize{~Uninitialize(){CoUninitialize();}} uninitialize;
     auto parent=session::ProgramFilesParent::open();
     if(!parent)return static_cast<int>(Exit::blocked);
-    const auto result=*action==Action::install?install(*parent,*manifest):uninstall(*parent,*manifest);
+    const auto result=action==Action::install?install(*parent,*manifest):uninstall(*parent,*manifest);
     std::cout<<"Hagemi hosted setup exit="<<static_cast<int>(result)<<'\n';
     return static_cast<int>(result);
   }catch(...){return static_cast<int>(Exit::blocked);}
 }
+#ifndef HAGEMI_EMBEDDED_TRANSACTION_ONLY
+int wmain(int argc,wchar_t** argv){
+  const auto action=parse_action(argc,argv);
+  return action?invoke_fixed_setup(*action):static_cast<int>(Exit::invalid);
+}
+#endif

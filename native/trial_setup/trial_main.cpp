@@ -1,0 +1,162 @@
+#include "../setup_embedded/setup_transaction.hpp"
+#include "../setup_embedded/payload.hpp"
+#include "../../src/installer_session/windows_program_files_parent.hpp"
+#include "../HagemiProductIdentity.hpp"
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <array>
+#include <filesystem>
+#include <string>
+#include <vector>
+#ifndef HAGEMI_TRIAL_HOSTED_TEST
+#error This trial launcher is only a hosted acceptance candidate
+#endif
+namespace fs=std::filesystem;
+using hagemi::installer_root::detail::Handle;
+using hagemi::installer_root::detail::canonical_handle;
+using hagemi::installer_root::detail::safe_absolute;
+namespace session=hagemi::installer_session;
+namespace generation=hagemi::installer_generation;
+namespace se=hagemi::setup_embedded;
+
+bool hosted_trial(){
+  const auto matches=[](const wchar_t* key,const wchar_t* expected){
+    wchar_t value[128]{};
+    const auto n=GetEnvironmentVariableW(key,value,128);
+    return n&&n<128&&std::wstring_view(value)==expected;
+  };
+  return matches(L"GITHUB_ACTIONS",L"true")&&matches(L"RUNNER_ENVIRONMENT",L"github-hosted")&&
+         matches(L"RUNNER_OS",L"Windows")&&matches(L"GITHUB_REPOSITORY",L"seventeenlyc/Hagemi_IME");
+}
+bool token_standard(HANDLE token){
+  TOKEN_ELEVATION elevation{};DWORD got=0;
+  if(!GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&got)||got!=sizeof(elevation)||elevation.TokenIsElevated)return false;
+  alignas(DWORD) BYTE sid[SECURITY_MAX_SID_SIZE]{};DWORD size=sizeof(sid);HANDLE duplicate=nullptr;
+  if(!CreateWellKnownSid(WinBuiltinAdministratorsSid,nullptr,sid,&size)||
+     !DuplicateTokenEx(token,TOKEN_QUERY,nullptr,SecurityIdentification,TokenImpersonation,&duplicate))return false;
+  Handle identity(duplicate);BOOL admin=TRUE;
+  if(!CheckTokenMembership(identity.value,sid,&admin)||admin)return false;
+  alignas(void*) BYTE integrity[256]{};
+  if(!GetTokenInformation(token,TokenIntegrityLevel,integrity,sizeof(integrity),&got)||
+     got<sizeof(TOKEN_MANDATORY_LABEL)||got>sizeof(integrity))return false;
+  auto label=reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(integrity);
+  if(!IsValidSid(label->Label.Sid))return false;
+  const auto n=*GetSidSubAuthorityCount(label->Label.Sid);
+  if(!n)return false;
+  const auto rid=*GetSidSubAuthority(label->Label.Sid,n-1);
+  return rid>=SECURITY_MANDATORY_MEDIUM_RID&&rid<SECURITY_MANDATORY_HIGH_RID;
+}
+bool ordinary(){
+  HANDLE thread=nullptr;
+  if(OpenThreadToken(GetCurrentThread(),TOKEN_QUERY,TRUE,&thread)){if(thread)CloseHandle(thread);return false;}
+  if(GetLastError()!=ERROR_NO_TOKEN)return false;
+  HANDLE raw=nullptr;
+  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&raw))return false;
+  Handle token(raw);return token_standard(token.value);
+}
+bool no_current_user_shadow(){
+  constexpr wchar_t com[]=L"Software\\Classes\\CLSID\\{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}";
+  constexpr wchar_t tip[]=L"Software\\Microsoft\\CTF\\TIP\\{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}";
+  for(const auto view:{KEY_WOW64_64KEY,KEY_WOW64_32KEY})for(const wchar_t* path:{com,tip}){
+    HKEY key=nullptr;
+    const auto rc=RegOpenKeyExW(HKEY_CURRENT_USER,path,0,KEY_READ|view,&key);
+    if(key)RegCloseKey(key);
+    if(rc!=ERROR_FILE_NOT_FOUND&&rc!=ERROR_PATH_NOT_FOUND)return false;
+  }
+  return true;
+}
+struct UserTree {
+  fs::path rime;
+  std::vector<Handle> held;
+};
+bool hold_user_directory(UserTree& tree,const fs::path& p){
+  Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,
+      OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
+  if(!h.valid()||!canonical_handle(h.value,p,true))return false;
+  tree.held.emplace_back(std::move(h));
+  return true;
+}
+std::optional<UserTree> user_data(){
+  PWSTR raw=nullptr;
+  if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&raw))||!raw)return std::nullopt;
+  fs::path parent(raw);CoTaskMemFree(raw);
+  if(!safe_absolute(parent))return std::nullopt;
+  const auto product=parent/L"HagemiIME",rime=product/L"Rime";
+  UserTree tree{rime,{}};
+  auto current=parent.root_path();
+  for(const auto& part:parent.relative_path()){
+    current/=part;if(!hold_user_directory(tree,current))return std::nullopt;
+  }
+  if(!hold_user_directory(tree,product)||!hold_user_directory(tree,rime))return std::nullopt;
+  return std::optional<UserTree>(std::move(tree));
+}
+std::optional<std::wstring> pipe_name(){
+  wchar_t user[32768]{};DWORD size=32768,session=0;
+  if(!GetUserNameW(user,&size)||size<=1||!ProcessIdToSessionId(GetCurrentProcessId(),&session))return std::nullopt;
+  return std::wstring(L"\\\\.\\pipe\\")+user+L"\\"+HAGEMI_PIPE_W+L"-s"+std::to_wstring(session);
+}
+enum class Running { absent,owned,busy,unknown };
+Running inspect_server(const std::wstring& pipe,const fs::path& expected,DWORD required_pid=0){
+  Handle client(CreateFileW(pipe.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+      SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
+  if(!client.valid()){
+    const auto e=GetLastError();
+    return e==ERROR_FILE_NOT_FOUND?Running::absent:e==ERROR_PIPE_BUSY?Running::busy:Running::unknown;
+  }
+  ULONG pid=0;
+  if(!GetNamedPipeServerProcessId(client.value,&pid)||!pid||(required_pid&&pid!=required_pid))return Running::unknown;
+  Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));
+  if(!process.valid()||WaitForSingleObject(process.value,0)!=WAIT_TIMEOUT)return Running::unknown;
+  wchar_t image[32768]{};DWORD n=32768,own_session=0,other_session=0;
+  if(!QueryFullProcessImageNameW(process.value,0,image,&n)||
+     !hagemi::installer_root::detail::equal_name(std::wstring_view(image,n),expected.wstring())||
+     !ProcessIdToSessionId(GetCurrentProcessId(),&own_session)||!ProcessIdToSessionId(pid,&other_session)||
+     own_session!=other_session)return Running::unknown;
+  HANDLE raw=nullptr;
+  if(!OpenProcessToken(process.value,TOKEN_QUERY|TOKEN_DUPLICATE,&raw))return Running::unknown;
+  Handle token(raw);
+  return token_standard(token.value)?Running::owned:Running::unknown;
+}
+// Read-only runtime verifier. Nested child creation on the artificial
+// hosted restricted token repeatedly returned STATUS_DLL_INIT_FAILED;
+// do not ship or claim an automatic-start mechanism. The actual installed
+// deployer/server are started separately in an ordinary Windows session.
+int verify_running(){
+  if(!ordinary()||!no_current_user_shadow())return 3;
+  auto parent=session::ProgramFilesParent::open();if(!parent)return 51;
+  const auto active=parent->path()/L"HagemiIME"/L"active";
+  auto proof=generation::VerifiedGeneration::open(active,se::generated::manifest_digest);
+  if(!proof)return 52;
+  const auto server=active/L"x64"/L"WeaselServer.exe";
+  auto name=pipe_name();if(!name)return 53;
+  if(inspect_server(*name,server)!=Running::owned)return 54;
+  auto user=user_data();if(!user)return 55;
+  const auto build=user->rime/L"build",compiled=build/L"default.yaml";
+  if(!hold_user_directory(*user,build))return 56;
+  Handle compiled_file(CreateFileW(compiled.c_str(),FILE_READ_ATTRIBUTES,
+       FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+  if(!compiled_file.valid()||!canonical_handle(compiled_file.value,compiled,false))return 56;
+  return 0;
+}
+int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
+  if(!hosted_trial()||!session::program_files_detail::native_amd64())return 3;
+  int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+  if(!argv)return 2;
+  const std::wstring verb=argc==2?argv[1]:L"";
+  LocalFree(argv);
+  if(argc==2){
+    if(verb==L"--install-elevated")return invoke_fixed_setup(Action::install);
+    if(verb==L"--remove-elevated")return invoke_fixed_setup(Action::remove);
+    if(verb==L"--verify-payload")return invoke_fixed_setup(Action::verify);
+    if(verb==L"--verify-running")return verify_running();
+    return 2;
+  }
+  if(argc!=1||!ordinary())return 3;
+  // This unsigned, hosted-only candidate has no trustworthy publisher or
+  // protected mapped-image handoff. Never elevate a reopened user path.
+  // The actual setup bootstrap will be an explicit, separately reviewed
+  // administrator-manifest executable; the ordinary launcher never requests UAC.
+  MessageBoxW(nullptr,L"此托管验证候选不支持交互式安装。仅支持已验收的固定测试入口。",L"Hagemi IME",MB_OK|MB_ICONINFORMATION);
+  return 3;
+}
