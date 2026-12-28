@@ -78,10 +78,17 @@ std::optional<Handle> start(HANDLE token,HANDLE job,const fs::path& application,
   // No fallback to an elevated process, no inherited shell command, no
   // interactive desktop DACL changes. The fixture must prove this works.
   if(!CreateProcessAsUserW(token,application.c_str(),command.data(),nullptr,nullptr,FALSE,
-      CREATE_SUSPENDED,nullptr,cwd.c_str(),&si,&pi))return std::nullopt;
+      CREATE_SUSPENDED,nullptr,cwd.c_str(),&si,&pi)){
+    std::cerr<<"CreateProcessAsUser failed GetLastError="<<GetLastError()<<"\n";return std::nullopt;
+  }
   Handle process(pi.hProcess),thread(pi.hThread);
-  if(!AssignProcessToJobObject(job,process.value)||!process_medium(process.value)||
-     ResumeThread(thread.value)==static_cast<DWORD>(-1)){
+  const bool assigned=AssignProcessToJobObject(job,process.value)!=FALSE;
+  if(!assigned)std::cerr<<"AssignProcessToJobObject failed "<<GetLastError()<<"\n";
+  const bool medium=assigned&&process_medium(process.value);
+  if(assigned&&!medium)std::cerr<<"Child token not verified medium/non-admin\n";
+  const bool resumed=medium&&ResumeThread(thread.value)!=static_cast<DWORD>(-1);
+  if(medium&&!resumed)std::cerr<<"ResumeThread failed "<<GetLastError()<<"\n";
+  if(!resumed){
     TerminateProcess(process.value,1);WaitForSingleObject(process.value,5000);
     return std::nullopt;
   }
@@ -91,10 +98,33 @@ bool success(HANDLE child,DWORD ms){
   DWORD code=1;
   return WaitForSingleObject(child,ms)==WAIT_OBJECT_0&&GetExitCodeProcess(child,&code)&&code==0;
 }
-int wmain(int argc,wchar_t**){
-  if(argc!=1||!hosted()||!session::program_files_detail::elevated_installer())return 2;
+// Connect only for server identity, no data or commands. Identification
+// QoS prevents a pipe server from impersonating the elevated test supervisor.
+enum class PipeIdentity { absent, owned, foreign, unavailable };
+PipeIdentity pipe_identity(const std::wstring& name,DWORD wanted){
+  Handle client(CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+      SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
+  if(!client.valid()){
+    const auto e=GetLastError();
+    return e==ERROR_FILE_NOT_FOUND?PipeIdentity::absent:PipeIdentity::unavailable;
+  }
+  ULONG actual=0;
+  if(!GetNamedPipeServerProcessId(client.value,&actual)||!actual)return PipeIdentity::unavailable;
+  return actual==wanted?PipeIdentity::owned:PipeIdentity::foreign;
+}
+int wmain(int argc,wchar_t** argv){
+  const bool preflight=argc==2&&std::wstring_view(argv[1])==L"--preflight";
+  if((argc!=1&&!preflight)||!hosted()||!session::program_files_detail::elevated_installer())return 2;
   auto parent=session::ProgramFilesParent::open();if(!parent)return 3;
   const auto root=parent->path()/L"HagemiIME",active=root/L"active";
+  wchar_t user[32768]{};DWORD user_size=32768;
+  if(!GetUserNameW(user,&user_size)||user_size<=1)return 9;
+  const auto pipe=std::wstring(L"\\\\.\\pipe\\")+user+L"\\"+HAGEMI_PIPE_W;
+  if(preflight){
+    if(GetFileAttributesW(root.c_str())!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND||
+       pipe_identity(pipe,0)!=PipeIdentity::absent)return 10;
+    return 0;
+  }
   auto lease=hagemi::installer_root::InstallLease::try_acquire(root);
   auto proof=hagemi::installer_generation::VerifiedGeneration::open(active,kDigest);
   if(!lease||!proof)return 4;
@@ -114,28 +144,39 @@ int wmain(int argc,wchar_t**){
   if(!SetEnvironmentVariableW(L"HAGEMI_HOSTED_OFFLINE_SMOKE",L"1")||
      !SetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",L"0")||
      !SetEnvironmentVariableW(L"HAGEMI_LOCAL_MOCK_PREVIEW",L"0"))return 8;
-  wchar_t user[32768]{};DWORD user_size=32768;
-  if(!GetUserNameW(user,&user_size)||user_size<=1)return 9;
-  const auto pipe=std::wstring(L"\\\\.\\pipe\\")+user+L"\\"+HAGEMI_PIPE_W;
-  if(WaitNamedPipeW(pipe.c_str(),0)||GetLastError()!=ERROR_FILE_NOT_FOUND)return 10;
+  if(pipe_identity(pipe,0)!=PipeIdentity::absent)return 10;
+  // Own a temporary server instance only to prove the identity predicate
+  // refuses an unexpected PID. No protocol data and no existing pipe touched.
+  {
+    Handle fixture(CreateNamedPipeW(pipe.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,256,256,0,nullptr));
+    if(!fixture.valid()||pipe_identity(pipe,0)!=PipeIdentity::foreign)return 10;
+  }
+  if(pipe_identity(pipe,0)!=PipeIdentity::absent)return 10;
   Handle job(CreateJobObjectW(nullptr,nullptr));
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   if(!job.valid()||!job.value||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return 11;
   auto deployer=start(limited->value,job.value,deploy,L"/deploy",runtime);
-  if(!deployer||!success(deployer->value,90000))return 12;
+  if(!deployer){std::cerr<<"Actual deployer launch failed\n";return 12;}
+  if(!success(deployer->value,90000)){
+    DWORD code=0;if(GetExitCodeProcess(deployer->value,&code))std::cerr<<"Actual deployer exit="<<code<<"\n";
+    return 12;
+  }
   auto child=start(limited->value,job.value,server,L"",runtime);
   if(!child)return 13;
   bool ready=false;
   for(unsigned i=0;i<120;++i){
     if(WaitForSingleObject(child->value,0)!=WAIT_TIMEOUT)return 14;
-    if(WaitNamedPipeW(pipe.c_str(),200)){ready=true;break;}
+    const auto identity=pipe_identity(pipe,GetProcessId(child->value));
+    if(identity==PipeIdentity::foreign){std::cerr<<"Foreign product pipe rejected\n";return 15;}
+    if(identity==PipeIdentity::owned){ready=true;break;}
     Sleep(250);
   }
   if(!ready)return 15;
   Sleep(1500);
   std::cout<<"Actual installed server token verified medium/non-admin; product pipe ready\n";
-  const auto trace=work/L"hagemi_scope_smoke.trace";
+  const auto trace=work/L"hagemi_installed_offline.trace";
   if(GetFileAttributesW(trace.c_str())!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)return 16;
   auto smoke=start(limited->value,job.value,host,L"--installed-offline-smoke",work);
   if(!smoke||!success(smoke->value,60000)){
@@ -147,8 +188,10 @@ int wmain(int argc,wchar_t**){
   if(!transcript.is_open()||evidence.size()>32768||
      evidence.find("Actual installed offline TSF two native text commits, medium non-elevated token, no fixture AI PASS")==std::string::npos)return 16;
   std::cout<<evidence;
-  auto stop=start(limited->value,job.value,server,L"/q",runtime);
-  if(!stop||!success(stop->value,15000)||!success(child->value,15000))return 17;
-  std::cout<<"Actual installed server ordinary-token offline synthetic TSF input and shutdown PASS\n";
+  // Never send /q to a name that could be replaced by a different server.
+  // The disposable test stops only the processes in its owned job.
+  if(pipe_identity(pipe,GetProcessId(child->value))!=PipeIdentity::owned||
+     !TerminateJobObject(job.value,0)||!success(child->value,15000))return 17;
+  std::cout<<"Actual installed server ordinary-token offline synthetic TSF input and owned termination PASS\n";
   return 0;
 }

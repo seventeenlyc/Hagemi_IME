@@ -23,7 +23,7 @@ bool hotkey_mode = false;
 bool offline_mode = false;
 void trace(const char* stage) {
     if (!smoke_mode) return;
-    HANDLE file = CreateFileW(e2e_mode ? L"hagemi_e2e_host.trace" : L"hagemi_scope_smoke.trace", FILE_APPEND_DATA, FILE_SHARE_READ,
+    HANDLE file = CreateFileW(offline_mode ? L"hagemi_installed_offline.trace" : (e2e_mode ? L"hagemi_e2e_host.trace" : L"hagemi_scope_smoke.trace"), FILE_APPEND_DATA, FILE_SHARE_READ,
                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
     DWORD written = 0;
@@ -263,8 +263,12 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     // No user machine, clipboard, real text, or global hook is involved.
     auto own_foreground=[&]() {
         DWORD pid=0;
+        DWORD edit_pid=0;CLSID current{};BOOL focused=FALSE;
         return authorized_e2e() && GetForegroundWindow()==window && GetFocus()==chat &&
-            GetWindowThreadProcessId(window,&pid) && pid==GetCurrentProcessId();
+            GetWindowThreadProcessId(window,&pid) && pid==GetCurrentProcessId() &&
+            GetWindowThreadProcessId(chat,&edit_pid) && edit_pid==pid &&
+            (!offline_mode||(manager->IsThreadFocus(&focused)==S_OK&&focused&&
+                 keys->GetForeground(&current)==S_OK&&IsEqualCLSID(current,kWeaselClsid)));
     };
     const auto pump_keys=[&](DWORD duration) {
         const auto end=GetTickCount64()+duration;
@@ -330,11 +334,16 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     if (!press('N',70)) result=15;
     if (!result && !press('I',170)) result=16;
     if(offline_mode) {
-        if(!result&&!press(VK_SPACE,70))result=26;
+        if(!result&&(!own_foreground()||!press(VK_SPACE,70)||!own_foreground()))result=26;
         wchar_t typed[16]{};
         if(!result&&(GetWindowTextW(chat,typed,16)!=1||wcscmp(typed,L"你")!=0))result=27;
-        if(!result&&(!press('N',70)||!press('I',100)||!press(VK_SPACE,70)))result=28;
+        if(!result&&(!own_foreground()||!press('N',70)||!press('I',100)||!press(VK_SPACE,70)||!own_foreground()))result=28;
         if(!result&&(GetWindowTextW(chat,typed,16)!=2||wcscmp(typed,L"你你")!=0))result=29;
+        if(!result){
+            SetFocus(password);
+            if(GetFocus()!=password||own_foreground())result=30;
+            else trace("Owned Edit focus loss refused before any key");
+        }
         if(!result)trace("Actual installed offline TSF two native text commits, medium non-elevated token, no fixture AI PASS");
         keys->Release();cleanup();return result;
     }

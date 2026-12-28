@@ -129,14 +129,40 @@ jobs:
               if($process.ExitCode -ne 0){throw "Owned executable $exe failed: exit $($process.ExitCode)"}
             } finally {$process.Dispose()}
           }
-          $installed = $false
+          $product = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'HagemiIME'
+          $journal = Join-Path $product 'journal.v1'
+          $clsid = '{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
+          $com = "Software\Classes\CLSID\$clsid"
+          $tip = "Software\Microsoft\CTF\TIP\$clsid"
+          foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)){
+            foreach($hive in @([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryHive]::CurrentUser)){
+              $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$view)
+              try {
+                foreach($path in @($com,$tip)){
+                  $existing=$key.OpenSubKey($path)
+                  if($existing){$existing.Dispose();throw 'Existing product registration refused'}
+                }
+              } finally {$key.Dispose()}
+            }
+          }
+          Invoke-Owned $runner @('--preflight') 30
+          $ownedJournal = $null
           try {
             Invoke-Owned $setup @('--verify-payload') 60
             Invoke-Owned $setup @('--install') 180
-            $installed = $true
+            $record=Get-Content -LiteralPath $journal
+            if($record.Count -ne 8 -or $record[1] -cne 'i' -or $record[2] -cne 'f' -or $record[3] -cne 'c' -or
+               $record[5] -cnotmatch '^[0-9a-f]{32}$' -or $record[6] -cne '-' -or
+               $record[7] -cne '22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257'){
+              throw 'Fresh installed journal unproven'
+            }
+            $ownedJournal=(Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
             Invoke-Owned $runner @() 260
           } finally {
-            if($installed){Invoke-Owned $setup @('--uninstall') 180}
+            if($ownedJournal){
+              if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $ownedJournal){throw 'Owned fresh journal changed; refusing teardown'}
+              Invoke-Owned $setup @('--uninstall') 180
+            }
           }
           Write-Output 'Installed ordinary-user runtime actual offline TSF path succeeded and setup removed product'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
