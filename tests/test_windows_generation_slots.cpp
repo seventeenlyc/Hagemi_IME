@@ -1,4 +1,6 @@
-#include "../src/installer_generation/windows_generation_slots.hpp"
+#include "../src/installer_generation/windows_generation_cleanup.hpp"
+#include <fstream>
+#include <iterator>
 #include <sddl.h>
 #include <iostream>
 #include <stdexcept>
@@ -195,6 +197,96 @@ void unconfirmed_post_move(const fs::path& base,unsigned mode){
   check(VerifiedGeneration::open(root/L"active",next.digest).has_value()&&!fs::exists(root/L"staged"),
         "recovery mutated generation");
 }
+void terminal_cleanup(const fs::path& base,Operation operation,bool committed){
+  const FixtureImage old("previous"),next("incoming");
+  dir(base);const auto root=base/L"HagemiIME";dir(root);file(root/L"hagemi-install.lock","",true);
+  auto lease=InstallLease::try_acquire(root);check(lease.has_value(),"cleanup lease");
+  WindowsRecordStore store(root,StoreSecurity::protected_product);
+  auto r=initial(operation,old,next);write_record(store,std::nullopt,r);
+  // Construct the valid durable terminal record with the existing transition
+  // model; the corresponding final slot layout is created by this fixture.
+  // No actual registration is performed in this test.
+  if(committed){
+    while(r.completed<step_count(operation)){
+      const auto p=*intent(r,*expected(operation,r.completed));write_record(store,r,p);
+      const auto d=*complete(p,*expected(operation,r.completed+1));write_record(store,p,d);r=d;
+    }
+  }else{
+    auto back=*start_rollback(r,*expected(operation,0));write_record(store,r,back);r=back;
+  }
+  const auto terminal=*finish(r,*expected(operation,r.completed));write_record(store,r,terminal);
+  const auto snapshot=*expected(operation,terminal.completed);
+  const auto make_slot=[&](const fs::path& p,Image image){
+    if(image==Image::previous)old.make(p);
+    else if(image==Image::incoming)next.make(p);
+    else check(image==Image::absent,"unexpected fixture slot image");
+  };
+  make_slot(root/L"active",snapshot.active);
+  make_slot(root/L"parked",snapshot.parked);
+  make_slot(root/L"staged",snapshot.staged);
+  const auto observer=[&]()->std::optional<Image>{return snapshot.registration;};
+  const auto read_bytes=[&](){
+    std::ifstream in(root/L"journal.v1",std::ios::binary);check(bool(in),"read journal bytes");
+    return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+  };
+  const auto bytes=read_bytes();check(bytes==*encode(terminal),"terminal journal bytes");
+  const bool has_parked=snapshot.parked==Image::previous;
+  const bool has_staged=snapshot.staged==Image::incoming;
+  const auto cleanup=[&](){return cleanup_terminal_generation(*lease,terminal,terminal.previous_digest,terminal.incoming_digest,observer);};
+  if(!has_parked&&!has_staged){
+    check(cleanup()==CleanupOutcome::refused,"cleanup with no obsolete slot");
+    check(read_bytes()==bytes,"done cleanup changed journal");
+    if(snapshot.active==Image::absent)check(!fs::exists(root/L"active"),"unexpected active");
+    else check(VerifiedGeneration::open(root/L"active",snapshot.active==Image::previous?old.digest:next.digest).has_value(),
+               "already-clean active damaged");
+    return;
+  }
+  const auto obsolete=root/(has_parked?L"parked":L"staged");
+  const auto& obsolete_digest=has_parked?old.digest:next.digest;
+  const auto verify_active=[&](){
+    if(snapshot.active==Image::absent)check(!fs::exists(root/L"active"),"unexpected active");
+    else check(VerifiedGeneration::open(root/L"active",snapshot.active==Image::previous?old.digest:next.digest).has_value(),
+          "active generation damaged");
+  };
+  const auto verify_refusal=[&](){
+    check(read_bytes()==bytes,"refusal mutated journal");
+    check(VerifiedGeneration::open(obsolete,obsolete_digest).has_value(),"refusal damaged obsolete generation");
+    verify_active();
+  };
+  auto foreign=terminal;foreign.nonce=std::string(32,'8');
+  check(cleanup_terminal_generation(*lease,foreign,foreign.previous_digest,foreign.incoming_digest,observer)==CleanupOutcome::refused,
+        "foreign journal cleanup");
+  verify_refusal();
+  check(cleanup_terminal_generation(*lease,terminal,"-",std::string(64,'e'),observer)==CleanupOutcome::refused,
+        "wrong external digests");
+  verify_refusal();
+  check(cleanup_terminal_generation(*lease,terminal,terminal.previous_digest,terminal.incoming_digest,
+      []()->std::optional<Image>{return std::nullopt;})==CleanupOutcome::refused,"unknown registration permitted cleanup");
+  verify_refusal();
+  // An extra file makes this generation foreign. Never delete its contents.
+  file(obsolete/L"sentinel-extra.bin","keep-extra");
+  check(cleanup()==CleanupOutcome::refused&&fs::exists(obsolete/L"sentinel-extra.bin"),"foreign inventory deletion");
+  check(read_bytes()==bytes,"foreign inventory changed journal");
+  {std::ifstream in(obsolete/L"sentinel-extra.bin",std::ios::binary);
+   std::string value((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+   check(value=="keep-extra","foreign sentinel changed");}
+  check(DeleteFileW((obsolete/L"sentinel-extra.bin").c_str())!=FALSE,"remove only owned fixture sentinel");
+  verify_refusal();
+  {
+    Handle blocked(CreateFileW((obsolete/L"bin"/L"sample.bin").c_str(),GENERIC_READ,FILE_SHARE_READ,
+                   nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    check(blocked.valid(),"preflight blocker");
+    check(cleanup()==CleanupOutcome::refused,"locked member accepted for cleanup");
+    verify_refusal();
+  }
+  check(cleanup()==CleanupOutcome::cleaned,"verified terminal cleanup");
+  check(!fs::exists(obsolete)&&read_bytes()==bytes,"cleanup result/journal");
+  verify_active();
+  check(cleanup()==CleanupOutcome::refused,"terminal cleanup replayed");
+  check(read_bytes()==bytes,"cleanup replay changed journal");
+  auto after=slot_detail::inspect_all(root,terminal);
+  check(recover(terminal,after.snapshot(snapshot.registration))==Recovery::done,"terminal cleanup not recognized");
+}
 int main(){
   fs::path owned;
   try{
@@ -210,7 +302,10 @@ int main(){
     unconfirmed_post_move(owned/L"post-unknown",0);
     unconfirmed_post_move(owned/L"post-foreign",1);
     unconfirmed_post_move(owned/L"post-exception",2);
+    for(const auto op:{Operation::fresh,Operation::upgrade,Operation::remove})
+      for(bool commit:{false,true})
+        terminal_cleanup(owned/(L"cleanup-"+std::to_wstring(static_cast<unsigned>(op))+(commit?L"-commit":L"-revert")),op,commit);
     fs::remove_all(owned);owned.clear();
-    std::cout<<"actual lease-held generation move, reopen, reverse, durable intent and refusal PASS\n";return 0;
+    std::cout<<"actual lease-held generation move, reopen, reverse, durable intent, terminal cleanup and refusal PASS\n";return 0;
   }catch(const std::exception& e){std::error_code ec;if(!owned.empty())fs::remove_all(owned,ec);std::cerr<<e.what()<<'\n';return 1;}
 }
