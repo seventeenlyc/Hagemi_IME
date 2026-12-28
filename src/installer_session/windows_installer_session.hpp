@@ -1,0 +1,177 @@
+#pragma once
+#ifdef _WIN32
+#include "../installer_root/windows_install_lease.hpp"
+#include "../installer_journal/windows_record_store.hpp"
+#include "../installer_transaction/coordinator.hpp"
+#include <sddl.h>
+#include <memory>
+#include <stdexcept>
+
+namespace hagemi::installer_session {
+namespace detail {
+namespace fs=std::filesystem;
+using hagemi::installer_root::ProtectedRoot;
+using hagemi::installer_root::InstallLease;
+using hagemi::installer_root::detail::Handle;
+using hagemi::installer_root::detail::SecurityMemory;
+struct Descriptor {
+  SecurityMemory memory;
+  SECURITY_ATTRIBUTES attributes{};
+  bool initialize(const wchar_t* s){
+    if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(s,SDDL_REVISION_1,&memory.value,nullptr))return false;
+    attributes={static_cast<DWORD>(sizeof(attributes)),memory.value,FALSE};return true;
+  }
+};
+inline bool unnamed_stream_only(const fs::path& path,bool directory){
+  WIN32_FIND_STREAM_DATA data{};
+  const auto find=FindFirstStreamW(path.c_str(),FindStreamInfoStandard,&data,0);
+  if(find==INVALID_HANDLE_VALUE)return directory&&GetLastError()==ERROR_HANDLE_EOF;
+  bool seen=false,valid=true;
+  do{
+    if(seen||std::wstring_view(data.cStreamName)!=L"::$DATA"){valid=false;break;}
+    seen=true;
+  }while(FindNextStreamW(find,&data));
+  if(valid&&GetLastError()!=ERROR_HANDLE_EOF)valid=false;
+  FindClose(find);return valid&&seen;
+}
+inline bool empty_directory(const fs::path& root){
+  WIN32_FIND_DATAW data{};
+  const auto find=FindFirstFileW((root/L"*").c_str(),&data);
+  if(find==INVALID_HANDLE_VALUE)return GetLastError()==ERROR_FILE_NOT_FOUND;
+  bool empty=true;
+  do {
+    const std::wstring_view name(data.cFileName);
+    if(name!=L"."&&name!=L".."){empty=false;break;}
+  }while(FindNextFileW(find,&data));
+  if(empty&&GetLastError()!=ERROR_NO_MORE_FILES)empty=false;
+  FindClose(find);return empty;
+}
+inline bool private_empty_lock(ProtectedRoot& root,const fs::path& lock_path){
+  const auto handle=root.hold_payload(L"hagemi-install.lock");
+  if(!handle)return false;
+  LARGE_INTEGER size{};
+  if(!GetFileSizeEx(*handle,&size)||size.QuadPart!=0||
+     !hagemi::installer_root::detail::protected_security(*handle,true)||!unnamed_stream_only(lock_path,false))return false;
+  // Specifically reject even read access for unrelated identities; an
+  // unprivileged opener should not be able to impede the install lease.
+  PSID owner=nullptr;PACL dacl=nullptr;SecurityMemory descriptor;
+  if(GetSecurityInfo(*handle,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,
+                     &owner,nullptr,&dacl,nullptr,&descriptor.value)!=ERROR_SUCCESS||!dacl)return false;
+  for(DWORD i=0;i<dacl->AceCount;++i){
+    void* raw=nullptr;
+    if(!GetAce(dacl,i,&raw)||!raw)return false;
+    const auto* header=static_cast<const ACE_HEADER*>(raw);
+    if(header->AceType==ACCESS_ALLOWED_ACE_TYPE){
+      const auto* ace=static_cast<const ACCESS_ALLOWED_ACE*>(raw);
+      if(!hagemi::installer_root::detail::trusted_sid(const_cast<DWORD*>(&ace->SidStart)))return false;
+    }
+  }
+  return true;
+}
+inline std::optional<InstallLease> provision_and_acquire(const fs::path& parent){
+  // Caller binds the parent to the intended product scope independently.
+  // A protected, held parent is a prerequisite, not a claim that an arbitrary
+  // caller path is an authorized Program Files installation location.
+  auto parent_guard=ProtectedRoot::open(parent);
+  if(!parent_guard)return std::nullopt;
+  const auto root=parent/L"HagemiIME";
+  Descriptor root_descriptor;
+  if(!root_descriptor.initialize(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)"))
+    return std::nullopt;
+  if(!CreateDirectoryW(root.c_str(),&root_descriptor.attributes)&&GetLastError()!=ERROR_ALREADY_EXISTS)
+    return std::nullopt;
+  auto root_guard=ProtectedRoot::open(root);
+  if(!root_guard||!unnamed_stream_only(root,true))return std::nullopt;
+  const auto lock=root/L"hagemi-install.lock";
+  const auto attrs=GetFileAttributesW(lock.c_str());
+  if(attrs==INVALID_FILE_ATTRIBUTES){
+    if(GetLastError()!=ERROR_FILE_NOT_FOUND||!empty_directory(root))return std::nullopt;
+    Descriptor lock_descriptor;
+    if(!lock_descriptor.initialize(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"))return std::nullopt;
+    {
+      Handle h(CreateFileW(lock.c_str(),GENERIC_WRITE,0,&lock_descriptor.attributes,CREATE_NEW,
+                          FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr));
+      if(!h.valid()){
+        const auto error=GetLastError();
+        if(error!=ERROR_FILE_EXISTS&&error!=ERROR_ALREADY_EXISTS)return std::nullopt;
+      }else if(!FlushFileBuffers(h.value))return std::nullopt;
+    }
+  }
+  if(!private_empty_lock(*root_guard,lock))return std::nullopt;
+  // The temporary guards hold the actual parent/root and lock identity until
+  // the long-lived InstallLease has taken its own guarded reference.
+  return InstallLease::try_acquire(root);
+}
+} // namespace detail
+
+// A narrow adapter from the proven coordinator to the durable Windows
+// record store. All reads/writes occur while the stable root lock is held.
+// The effects implementation MUST authenticate generations and registration
+// identities independently; this adapter itself enables no real effects.
+class Effects {
+ public:
+  virtual ~Effects()=default;
+  virtual std::optional<hagemi::install_journal::Snapshot> observe(const hagemi::install_journal::Record&)=0;
+  virtual void apply(const hagemi::install_journal::Record&,hagemi::install_journal::Step)=0;
+  virtual void cleanup(const hagemi::install_journal::Record&)=0;
+};
+class LeasedBackend final : public hagemi::installer_transaction::Backend {
+ public:
+  LeasedBackend(const LeasedBackend&)=delete;
+  LeasedBackend& operator=(const LeasedBackend&)=delete;
+  LeasedBackend(LeasedBackend&&)=delete;
+  LeasedBackend& operator=(LeasedBackend&&)=delete;
+
+  static std::unique_ptr<LeasedBackend> open(const std::filesystem::path& trusted_parent,Effects& effects) noexcept {
+    try{
+      auto lease=detail::provision_and_acquire(trusted_parent);
+      if(!lease)return {};
+      return std::unique_ptr<LeasedBackend>(new LeasedBackend(trusted_parent/L"HagemiIME",std::move(*lease),effects));
+    }catch(...){return {};}
+  }
+  hagemi::installer_transaction::Readback read() override {
+    using namespace hagemi::install_journal;
+    using hagemi::installer_transaction::ReadStatus;
+    auto r=store_.read();
+    if(r.state==ReadState::absent)return {ReadStatus::absent,std::nullopt};
+    if(r.state==ReadState::valid_record&&r.record)return {ReadStatus::present,std::move(r.record)};
+    return {ReadStatus::blocked,std::nullopt};
+  }
+  hagemi::installer_transaction::PersistStatus persist(const std::optional<hagemi::install_journal::Record>& current,
+                                                       const hagemi::install_journal::Record& next) override{
+    using hagemi::installer_transaction::PersistStatus;
+    using hagemi::install_journal::WriteState;
+    switch(store_.write(current,next)){
+      case WriteState::applied:return PersistStatus::applied;
+      case WriteState::refused:return PersistStatus::refused;
+      case WriteState::ambiguous:return PersistStatus::ambiguous;
+    }
+    return PersistStatus::ambiguous;
+  }
+  std::optional<hagemi::install_journal::Snapshot> observe(const hagemi::install_journal::Record& r) override {
+    return effects_.observe(r);
+  }
+  void apply(const hagemi::install_journal::Record& r,hagemi::install_journal::Step s) override{
+    using namespace hagemi::install_journal;
+    const auto observed=effects_.observe(r);
+    if(!hagemi::installer_transaction::matches(read(),r)||!observed||pending_step(r)!=s||
+       (recover(r,*observed)!=Recovery::execute_forward&&recover(r,*observed)!=Recovery::execute_reverse))
+      throw std::runtime_error("effect does not match durable record and observed state");
+    effects_.apply(r,s);
+  }
+  void cleanup(const hagemi::install_journal::Record& r) override {
+    const auto observed=effects_.observe(r);
+    if(!hagemi::installer_transaction::matches(read(),r)||!observed||
+       hagemi::install_journal::recover(r,*observed)!=hagemi::install_journal::Recovery::cleanup_ready)
+      throw std::runtime_error("cleanup does not match durable terminal record and observed state");
+    effects_.cleanup(r);
+  }
+ private:
+  LeasedBackend(std::filesystem::path root,detail::InstallLease lease,Effects& effects)
+      :lease_(std::move(lease)),store_(std::move(root),hagemi::install_journal::StoreSecurity::protected_product),effects_(effects){}
+  detail::InstallLease lease_;
+  hagemi::install_journal::WindowsRecordStore store_;
+  Effects& effects_;
+};
+} // namespace hagemi::installer_session
+#endif

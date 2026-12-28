@@ -1,0 +1,256 @@
+#include "../src/installer_session/windows_installer_session.hpp"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <vector>
+#include <stdexcept>
+namespace fs=std::filesystem;
+using namespace hagemi::installer_transaction;
+using hagemi::installer_session::LeasedBackend;
+using hagemi::installer_session::Effects;
+using hagemi::installer_session::detail::Descriptor;
+void check(bool c,const char* message){if(!c)throw std::runtime_error(message);}
+std::wstring env(const wchar_t* key){
+  const auto n=GetEnvironmentVariableW(key,nullptr,0);
+  check(n>1&&n<32768,"missing hosted env");
+  std::wstring v(n,L'\0');const auto k=GetEnvironmentVariableW(key,v.data(),n);
+  check(k>0&&k<n,"environment changed");v.resize(k);return v;
+}
+void directory(const fs::path& path,bool protected_dir=true){
+  Descriptor d;
+  check(d.initialize(protected_dir?L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)":
+    L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;BU)"),"descriptor");
+  check(CreateDirectoryW(path.c_str(),&d.attributes)!=FALSE,"fixture directory");
+}
+void protected_file(const fs::path& path,std::string_view bytes,bool public_read=false){
+  Descriptor d;check(d.initialize(public_read?L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GR;;;BU)":
+      L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"),"file descriptor");
+  hagemi::installer_root::detail::Handle h(CreateFileW(path.c_str(),GENERIC_WRITE,0,&d.attributes,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+  check(h.valid(),"fixture file");
+  DWORD n=0;if(!bytes.empty())check(WriteFile(h.value,bytes.data(),static_cast<DWORD>(bytes.size()),&n,nullptr)&&n==bytes.size(),"fixture write");
+}
+struct FixtureEffects final : Effects {
+  Snapshot state;
+  unsigned count=0,apply_calls=0,cleanup_calls=0;
+  explicit FixtureEffects(Operation op):state(*expected(op,0)){}
+  std::optional<Snapshot> observe(const Record&) override{return state;}
+  void apply(const Record& r,Step s) override{
+    ++apply_calls;
+    check(pending_step(r)==s&&r.phase==Phase::intent,"effect not journaled");
+    const auto action=recover(r,state);
+    check(action==Recovery::execute_forward||action==Recovery::execute_reverse,"unexpected effect");
+    state=*expected(r.operation,r.direction==Direction::forward?r.completed+1:r.completed-1);++count;
+  }
+  void cleanup(const Record& r) override{
+    ++cleanup_calls;
+    check(r.phase==Phase::committed||r.phase==Phase::reverted,"cleanup before terminal");
+    state.parked=state.staged=Image::absent;
+  }
+};
+Record first(Operation op){return {op,Direction::forward,Phase::ready,0,std::string(32,'1'),
+  op==Operation::fresh?"-":std::string(64,'2'),op==Operation::remove?"-":std::string(64,'3')};}
+void drive(Backend& b){
+  for(int i=0;i<40;++i){const auto result=advance(b);if(result==TickResult::done)return;check(result==TickResult::progressed,"transaction progress");}
+  throw std::runtime_error("nonterminating transaction");
+}
+std::string read_text(const fs::path& p){std::ifstream f(p,std::ios::binary);return std::string(std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>{});}
+using hagemi::installer_root::detail::Handle;
+struct Child {
+  Handle process;
+  explicit Child(HANDLE h):process(h){}
+  Child(const Child&)=delete;
+  ~Child(){
+    if(process.valid()&&WaitForSingleObject(process.value,0)==WAIT_TIMEOUT){
+      TerminateProcess(process.value,99);WaitForSingleObject(process.value,5000);
+    }
+  }
+};
+std::unique_ptr<Child> launch(const fs::path& parent,const std::wstring& start,const std::wstring& release,const std::wstring& acquired,const std::wstring& ready){
+  wchar_t exe[32768]{};
+  const auto n=GetModuleFileNameW(nullptr,exe,32768);check(n>0&&n<32768,"child exe");
+  std::wstring cmd=L"\""+std::wstring(exe,n)+L"\" --race \""+parent.wstring()+L"\" \""+start+L"\" \""+release+L"\" \""+acquired+L"\" \""+ready+L"\"";
+  STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+  check(CreateProcessW(exe,cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)!=FALSE,"create race child");
+  Handle thread(pi.hThread);return std::make_unique<Child>(pi.hProcess);
+}
+int race_child(const fs::path& parent,const wchar_t* start,const wchar_t* release,const wchar_t* acquired,const wchar_t* ready){
+  const auto scratch=parent.parent_path();
+  if(parent.filename()!=L"race"||scratch.parent_path()!=fs::path(env(L"RUNNER_TEMP"))||
+     scratch.filename().wstring().find(L"hagemi-session-")!=0)return 93;
+  const auto open_event=[](DWORD access,const wchar_t* name){
+    const auto raw=OpenEventW(access,FALSE,name);
+    return Handle(raw?raw:INVALID_HANDLE_VALUE);
+  };
+  auto go=open_event(SYNCHRONIZE,start),done=open_event(SYNCHRONIZE,release),
+       won=open_event(EVENT_MODIFY_STATE,acquired),is_ready=open_event(EVENT_MODIFY_STATE,ready);
+  if(!go.valid()||!done.valid()||!won.valid()||!is_ready.valid()||
+     !SetEvent(is_ready.value)||WaitForSingleObject(go.value,20000)!=WAIT_OBJECT_0)return 90;
+  FixtureEffects effects(Operation::fresh);
+  auto backend=LeasedBackend::open(parent,effects);
+  if(!backend)return 11;
+  if(!SetEvent(won.value))return 92;
+  if(WaitForSingleObject(done.value,30000)!=WAIT_OBJECT_0)return 91;
+  return 10;
+}
+BY_HANDLE_FILE_INFORMATION lock_identity(const fs::path& path){
+  Handle h(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+  BY_HANDLE_FILE_INFORMATION info{};
+  check(h.valid()&&GetFileInformationByHandle(h.value,&info)!=FALSE&&info.nNumberOfLinks==1&&
+        info.nFileSizeLow==0&&info.nFileSizeHigh==0,"lock identity");return info;
+}
+void race_first_creation(const fs::path& parent){
+  directory(parent);const auto root=parent/L"HagemiIME";
+  const auto nonce=std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+  const auto start_name=L"Local\\HagemiSessionGo-"+nonce,release_name=L"Local\\HagemiSessionDone-"+nonce,acquired_name=L"Local\\HagemiSessionAcquired-"+nonce;
+  const auto ready_a_name=L"Local\\HagemiSessionReadyA-"+nonce,ready_b_name=L"Local\\HagemiSessionReadyB-"+nonce;
+  const auto new_event=[](const std::wstring& name){
+    const auto raw=CreateEventW(nullptr,TRUE,FALSE,name.c_str());
+    const auto error=GetLastError();
+    Handle handle(raw?raw:INVALID_HANDLE_VALUE);
+    check(handle.valid()&&error!=ERROR_ALREADY_EXISTS,"unique race event");
+    return handle;
+  };
+  auto start=new_event(start_name),release=new_event(release_name),acquired=new_event(acquired_name),
+       ready_a=new_event(ready_a_name),ready_b=new_event(ready_b_name);
+  auto a=launch(parent,start_name,release_name,acquired_name,ready_a_name),
+       b=launch(parent,start_name,release_name,acquired_name,ready_b_name);
+  const HANDLE ready_events[]{ready_a.value,ready_b.value};
+  check(WaitForMultipleObjects(2,ready_events,TRUE,20000)==WAIT_OBJECT_0,"both children not ready");
+  check(SetEvent(start.value)!=FALSE,"start race");
+  const HANDLE children[]{a->process.value,b->process.value};
+  const auto first=WaitForMultipleObjects(2,children,FALSE,20000);
+  check(first==WAIT_OBJECT_0||first==WAIT_OBJECT_0+1,"race loser did not return");
+  const auto loser=first-WAIT_OBJECT_0,winner=1u-loser;
+  DWORD code=99;
+  check(GetExitCodeProcess(children[loser],&code)!=FALSE&&code==11,"expected one refused process");
+  check(WaitForSingleObject(acquired.value,20000)==WAIT_OBJECT_0&&WaitForSingleObject(children[winner],0)==WAIT_TIMEOUT,"winning child did not hold lease");
+  const auto old=lock_identity(root/L"hagemi-install.lock");
+  check(SetEvent(release.value)!=FALSE,"release race winner");
+  check(WaitForSingleObject(children[winner],15000)==WAIT_OBJECT_0&&GetExitCodeProcess(children[winner],&code)!=FALSE&&code==10,"winning child result");
+  FixtureEffects effects(Operation::fresh);auto owner=LeasedBackend::open(parent,effects);
+  check(bool(owner)&&owner->read().status==ReadStatus::absent,"race left residual journal or unusable lock");
+  const auto current=lock_identity(root/L"hagemi-install.lock");
+  check(old.dwVolumeSerialNumber==current.dwVolumeSerialNumber&&old.nFileIndexHigh==current.nFileIndexHigh&&old.nFileIndexLow==current.nFileIndexLow,"lock replaced across first race");
+}
+void change_owner_to_current_user(const fs::path& path){
+  HANDLE token_raw=nullptr;check(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token_raw)!=FALSE,"query caller token");
+  Handle token(token_raw);DWORD bytes=0;
+  check(!GetTokenInformation(token.value,TokenUser,nullptr,0,&bytes)&&GetLastError()==ERROR_INSUFFICIENT_BUFFER&&bytes>0&&bytes<65536,"token size");
+  std::vector<unsigned char> storage(bytes);
+  check(GetTokenInformation(token.value,TokenUser,storage.data(),bytes,&bytes)!=FALSE,"token user");
+  const auto* user=reinterpret_cast<const TOKEN_USER*>(storage.data());
+  check(!hagemi::installer_root::detail::trusted_sid(user->User.Sid),"fixture caller is trusted group/system");
+  std::wstring mutable_path=path.wstring();
+  check(SetNamedSecurityInfoW(mutable_path.data(),SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION,
+                              user->User.Sid,nullptr,nullptr,nullptr)==ERROR_SUCCESS,"fixture owner");
+}
+void transaction(const fs::path& parent,Operation op,bool reverse){
+  directory(parent);FixtureEffects effects(op);
+  auto backend=LeasedBackend::open(parent,effects);check(bool(backend),"provision and acquire");
+  const auto root=parent/L"HagemiIME";
+  check(fs::file_size(root/L"hagemi-install.lock")==0,"lock bytes");
+  check(!LeasedBackend::open(parent,effects),"second lease acquired");
+  check(begin(*backend,first(op))==TickResult::progressed,"begin durable");
+  bool direct_refused=false;
+  try{backend->apply(first(op),*step_at(op,0));}catch(const std::runtime_error&){direct_refused=true;}
+  check(direct_refused&&effects.count==0&&effects.apply_calls==0,"direct effect without intent accepted");
+  direct_refused=false;
+  try{backend->cleanup(first(op));}catch(const std::runtime_error&){direct_refused=true;}
+  check(direct_refused&&effects.cleanup_calls==0,"direct cleanup without terminal accepted");
+  check(advance(*backend)==TickResult::progressed,"intent durable");
+  const auto saved=backend->read();check(saved.record.has_value(),"accepted intent record");
+  auto foreign=*saved.record;foreign.nonce=std::string(32,'9');
+  direct_refused=false;
+  try{backend->apply(foreign,*pending_step(foreign));}catch(const std::runtime_error&){direct_refused=true;}
+  check(direct_refused&&effects.apply_calls==0,"foreign nonce reached effect");
+  direct_refused=false;
+  const auto wrong=*pending_step(*saved.record)==Step::unregister_previous?Step::publish_incoming:Step::unregister_previous;
+  try{backend->apply(*saved.record,wrong);}catch(const std::runtime_error&){direct_refused=true;}
+  check(direct_refused&&effects.apply_calls==0,"wrong step reached effect");
+  check(advance(*backend)==TickResult::progressed,"fixture effect applied");
+  direct_refused=false;
+  try{backend->apply(*saved.record,*pending_step(*saved.record));}catch(const std::runtime_error&){direct_refused=true;}
+  check(direct_refused&&effects.apply_calls==1,"already applied intent reached effect");
+  // Close and reopen around a pending, already applied intent. The actual
+  // record must survive; the synthetic effects state simulates the observer.
+  backend.reset();backend=LeasedBackend::open(parent,effects);check(bool(backend),"reopen after interruption");
+  const auto pending=backend->read();
+  check(pending.record&&pending.record->phase==Phase::intent&&pending.record->completed==0,"persistent intent lost");
+  if(reverse)check(request_rollback(*backend)==TickResult::progressed,"atomic rollback intent");
+  backend.reset();backend=LeasedBackend::open(parent,effects);check(bool(backend),"reopen after rollback request");
+  drive(*backend);
+  const auto read=backend->read();
+  check(read.record&&read.record->phase==(reverse?Phase::reverted:Phase::committed),"terminal record");
+  const unsigned n=effects.count;
+  const auto cleanup_calls=effects.cleanup_calls;
+  direct_refused=false;
+  try{backend->cleanup(*read.record);}catch(const std::runtime_error&){direct_refused=true;}
+  check(direct_refused&&effects.cleanup_calls==cleanup_calls,"already clean terminal reached cleanup");
+  check(advance(*backend)==TickResult::done&&effects.count==n,"terminal replay");
+  backend.reset();
+  // Only an externally loosened fixture journal is changed for this negative.
+  Descriptor loose,strict;
+  check(loose.initialize(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")&&
+        strict.initialize(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"),"negative ACL descriptor");
+  const auto journal=root/L"journal.v1";
+  const auto original=read_text(journal);
+  check(SetFileSecurityW(journal.c_str(),DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,loose.memory.value)!=FALSE,"loosen journal");
+  backend=LeasedBackend::open(parent,effects);check(bool(backend),"lease with loose journal");
+  check(backend->read().status==ReadStatus::blocked&&advance(*backend)==TickResult::blocked&&effects.count==n,"loose journal accepted");
+  backend.reset();
+  check(SetFileSecurityW(journal.c_str(),DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,strict.memory.value)!=FALSE,"restore journal");
+  check(read_text(journal)==original,"blocked journal mutated");
+}
+int wmain(int argc,wchar_t** argv){
+  fs::path owned;
+  try{
+    check(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_OS")==L"Windows"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted"&&
+          env(L"GITHUB_REPOSITORY")==L"seventeenlyc/Hagemi_IME","hosted only");
+    if(argc==7&&std::wstring_view(argv[1])==L"--race")return race_child(argv[2],argv[3],argv[4],argv[5],argv[6]);
+    check(argc==1,"unexpected fixture arguments");
+    const auto candidate=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-session-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    check(CreateDirectoryW(candidate.c_str(),nullptr)!=FALSE,"fixture ownership");owned=candidate;
+    race_first_creation(owned/L"race");
+    transaction(owned/L"fresh",Operation::fresh,false);
+    transaction(owned/L"upgrade",Operation::upgrade,true);
+    transaction(owned/L"remove",Operation::remove,false);
+    FixtureEffects effects(Operation::fresh);
+    const auto loose=owned/L"loose-parent";directory(loose,false);
+    check(!LeasedBackend::open(loose,effects)&&!fs::exists(loose/L"HagemiIME"),"unprotected parent mutated");
+    const auto existing=owned/L"existing";directory(existing);directory(existing/L"HagemiIME");
+    protected_file(existing/L"HagemiIME"/L"sentinel","keep");
+    check(!LeasedBackend::open(existing,effects)&&!fs::exists(existing/L"HagemiIME"/L"hagemi-install.lock"),"nonempty orphan provisioned");
+    check(read_text(existing/L"HagemiIME"/L"sentinel")=="keep","orphan modified");
+    const auto public_lock=owned/L"public-lock";directory(public_lock);directory(public_lock/L"HagemiIME");
+    protected_file(public_lock/L"HagemiIME"/L"hagemi-install.lock","",true);
+    check(!LeasedBackend::open(public_lock,effects),"non-private lock accepted");
+    const auto ads_root=owned/L"ads-root";directory(ads_root);directory(ads_root/L"HagemiIME");
+    const auto root_stream=fs::path((ads_root/L"HagemiIME").wstring()+L":extra");
+    protected_file(root_stream,"keep");
+    check(!LeasedBackend::open(ads_root,effects)&&!fs::exists(ads_root/L"HagemiIME"/L"hagemi-install.lock")&&read_text(root_stream)=="keep","root ADS accepted or changed");
+    const auto ads_lock=owned/L"ads-lock";directory(ads_lock);directory(ads_lock/L"HagemiIME");
+    const auto lock_path=ads_lock/L"HagemiIME"/L"hagemi-install.lock";
+    protected_file(lock_path,"");const auto lock_stream=fs::path(lock_path.wstring()+L":extra");protected_file(lock_stream,"keep");
+    check(!LeasedBackend::open(ads_lock,effects)&&read_text(lock_stream)=="keep"&&fs::file_size(lock_path)==0,"lock ADS accepted or changed");
+    const auto linked=owned/L"linked";directory(linked);directory(linked/L"HagemiIME");
+    const auto linked_lock=linked/L"HagemiIME"/L"hagemi-install.lock";
+    protected_file(linked_lock,"");check(CreateHardLinkW((linked/L"outside.link").c_str(),linked_lock.c_str(),nullptr)!=FALSE,"external lock hardlink");
+    check(!LeasedBackend::open(linked,effects),"hardlinked lock accepted");
+    check(fs::remove(linked/L"outside.link")&&bool(LeasedBackend::open(linked,effects)),"restored lock refused");
+    const auto wrong_owner=owned/L"wrong-owner";directory(wrong_owner);directory(wrong_owner/L"HagemiIME");
+    const auto changed_lock=wrong_owner/L"HagemiIME"/L"hagemi-install.lock";protected_file(changed_lock,"");change_owner_to_current_user(changed_lock);
+    check(!LeasedBackend::open(wrong_owner,effects),"untrusted lock owner accepted");
+    const auto inherited=owned/L"inherited-lock";directory(inherited);
+    Descriptor private_dir;check(private_dir.initialize(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"),"private directory ACL");
+    check(CreateDirectoryW((inherited/L"HagemiIME").c_str(),&private_dir.attributes)!=FALSE,"private root");
+    const auto inherited_lock=inherited/L"HagemiIME"/L"hagemi-install.lock";protected_file(inherited_lock,"");
+    Descriptor unprotected;check(unprotected.initialize(L"O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)"),"unprotected descriptor");
+    check(SetFileSecurityW(inherited_lock.c_str(),DACL_SECURITY_INFORMATION|UNPROTECTED_DACL_SECURITY_INFORMATION,unprotected.memory.value)!=FALSE,"remove lock DACL protection");
+    check(!LeasedBackend::open(inherited,effects),"unprotected lock accepted");
+    const auto nonempty_lock=owned/L"nonempty-lock";directory(nonempty_lock);directory(nonempty_lock/L"HagemiIME");
+    protected_file(nonempty_lock/L"HagemiIME"/L"hagemi-install.lock","bad");
+    check(!LeasedBackend::open(nonempty_lock,effects)&&read_text(nonempty_lock/L"HagemiIME"/L"hagemi-install.lock")=="bad","foreign lock mutated");
+    fs::remove_all(owned);owned.clear();
+    std::cout<<"actual protected provisioning, exclusive lease, persistent coordinator, recovery and ACL gates PASS\n";return 0;
+  }catch(const std::exception& e){std::error_code ec;if(!owned.empty())fs::remove_all(owned,ec);std::cerr<<e.what()<<'\n';return 1;}
+}
