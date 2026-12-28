@@ -19,5 +19,7 @@ journal writes, physical forward/reverse directory moves and actual terminal
 deletion, but synthetic paired registration. Debug/Release cover all three
 operations forward/reverse, wrong trusted digest independent of matching on-disk records and partial registration
 refusal, lease/proof held during pair, and an injected unconfirmed registration
-result and an applied result with partial post-readback, both with durable recovery/no replay. It never installs anything into
+result and an applied result with partial post-readback, both with durable recovery/no replay. A direct leased effect call separately
+asserts post-observation and refusal before the outer coordinator can mask an
+unconfirmed result. It never installs anything into
 Program Files, runs a payload or modifies the host registration. 
