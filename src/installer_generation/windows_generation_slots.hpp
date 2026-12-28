@@ -79,24 +79,28 @@ MoveOutcome apply_generation_move(const hagemi::installer_root::InstallLease& le
     const auto source_name=retire?(forward?L"active":L"parked"):(forward?L"staged":L"active");
     const auto target_name=retire?(forward?L"parked":L"active"):(forward?L"active":L"staged");
     const auto source=*root/source_name,target=*root/target_name;
-    // Release only the source generation proof so Windows can rename it.
-    // The protected product root and operation lock stay held throughout.
-    // Other verified generations remain held until the post-state check.
-    if(retire){if(forward)held.active.proof.reset();else held.parked.proof.reset();}
-    else{if(forward)held.staged.proof.reset();else held.active.proof.reset();}
-    if(!exact_journal(store,r)||observe_registration()!=before_registration)
+    // Keep all proofs through the last journal, registration and destination
+    // checks. The source proof is released immediately before the rename.
+    if(observe_registration()!=before_registration||!exact_journal(store,r))
       return MoveOutcome::refused;
     const auto attrs=GetFileAttributesW(target.c_str());
     if(attrs!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)
       return MoveOutcome::refused;
+    // Only the source protection must be released to permit this rename.
+    // The product operation lease and all other proofs remain held.
+    if(retire){if(forward)held.active.proof.reset();else held.parked.proof.reset();}
+    else{if(forward)held.staged.proof.reset();else held.active.proof.reset();}
     // No replace, no cross-volume copy, no delete. If Windows reports
     // failure the caller reconciles durable intent against observed state.
     if(!MoveFileExW(source.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH))
       return MoveOutcome::ambiguous;
+    // Verify entire post-move inventories first. Only then observe current
+    // registration and re-read the durable intent immediately before return.
+    auto after=inspect_all(*root,r);
+    if(!exact_journal(store,r))return MoveOutcome::ambiguous;
     const auto after_registration=observe_registration();
     if(!after_registration||*after_registration!=Image::absent||!exact_journal(store,r))
       return MoveOutcome::ambiguous;
-    auto after=inspect_all(*root,r);
     return recover(r,after.snapshot(*after_registration))==Recovery::record_completion
       ?MoveOutcome::moved:MoveOutcome::ambiguous;
   }catch(...){return MoveOutcome::ambiguous;}

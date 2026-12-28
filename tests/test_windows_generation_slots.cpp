@@ -133,7 +133,64 @@ void blocked(const fs::path& base){
   auto foreign=pending;foreign.nonce=std::string(32,'3');
   check(apply_generation_move(*lease,foreign,r.previous_digest,r.incoming_digest,registration_absent)==MoveOutcome::refused,
         "foreign intent accepted");
-  check(move()==MoveOutcome::moved,"explicit recovery move after guard released");
+  unsigned calls=0;
+  const auto observer=[&]()->std::optional<Image>{
+    ++calls;
+    if(calls==2){
+      Handle writer(CreateFileW((root/L"staged"/L"bin"/L"sample.bin").c_str(),GENERIC_WRITE,
+                                 FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+      check(!writer.valid(),"source writable during final registration check");
+      check(!MoveFileExW((root/L"staged").c_str(),(root/L"other").c_str(),0),
+            "source directory movable during final registration check");
+    }
+    return Image::absent;
+  };
+  check(apply_generation_move(*lease,pending,r.previous_digest,r.incoming_digest,observer)==MoveOutcome::moved&&calls==3,
+        "explicit recovery move after final guarded checks");
+}
+void unconfirmed_post_move(const fs::path& base,unsigned mode){
+  const FixtureImage old("previous"),next("incoming");dir(base);
+  const auto root=base/L"HagemiIME";dir(root);file(root/L"hagemi-install.lock","",true);
+  next.make(root/L"staged");
+  auto lease=InstallLease::try_acquire(root);check(lease.has_value(),"lease");
+  WindowsRecordStore store(root,StoreSecurity::protected_product);
+  auto r=initial(Operation::fresh,old,next);write_record(store,std::nullopt,r);
+  const auto pending=*intent(r,*expected(r.operation,0));write_record(store,r,pending);
+  unsigned calls=0;
+  const auto observer=[&]()->std::optional<Image>{
+    if(++calls<3)return Image::absent;
+    // Actual move happened before this observer. Simulate the real
+    // registration adapter returning an incomplete or changed readback.
+    check(!fs::exists(root/L"staged")&&VerifiedGeneration::open(root/L"active",next.digest),
+          "observer ran before actual move");
+    Handle writer(CreateFileW((root/L"active"/L"bin"/L"sample.bin").c_str(),GENERIC_WRITE,
+                             FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+    check(!writer.valid(),"post-move proof released before registration observation");
+    if(mode==0)return std::nullopt;
+    if(mode==1)return Image::foreign;
+    throw std::runtime_error("fixture observation failed");
+  };
+  check(apply_generation_move(*lease,pending,r.previous_digest,r.incoming_digest,observer)==MoveOutcome::ambiguous&&calls==3,
+        "unconfirmed real move acknowledged");
+  check(!fs::exists(root/L"staged")&&VerifiedGeneration::open(root/L"active",next.digest),
+        "ambiguous real move was not applied");
+  auto state=store.read();
+  check(state.record&&same_record(*state.record,pending),"ambiguous intent overwritten");
+  lease.reset();
+  auto recovered=InstallLease::try_acquire(root);check(recovered.has_value(),"reacquire after unconfirmed move");
+  WindowsRecordStore reopened(root,StoreSecurity::protected_product);
+  state=reopened.read();check(state.record&&same_record(*state.record,pending),"original intent lost");
+  {
+    auto observed=slot_detail::inspect_all(root,*state.record);
+    check(recover(*state.record,observed.snapshot(Image::absent))==Recovery::record_completion,
+          "post-move recovery failed to recognize completion");
+  }
+  check(apply_generation_move(*recovered,pending,r.previous_digest,r.incoming_digest,registration_absent)==MoveOutcome::refused,
+        "post-move replay allowed");
+  const auto completed=*complete(pending,*expected(pending.operation,1));
+  write_record(reopened,pending,completed);
+  check(VerifiedGeneration::open(root/L"active",next.digest).has_value()&&!fs::exists(root/L"staged"),
+        "recovery mutated generation");
 }
 int main(){
   fs::path owned;
@@ -147,6 +204,9 @@ int main(){
     test_cycle(owned/L"upgrade",Operation::upgrade,true);
     test_cycle(owned/L"remove",Operation::remove,true);
     blocked(owned/L"blocked");
+    unconfirmed_post_move(owned/L"post-unknown",0);
+    unconfirmed_post_move(owned/L"post-foreign",1);
+    unconfirmed_post_move(owned/L"post-exception",2);
     fs::remove_all(owned);owned.clear();
     std::cout<<"actual lease-held generation move, reopen, reverse, durable intent and refusal PASS\n";return 0;
   }catch(const std::exception& e){std::error_code ec;if(!owned.empty())fs::remove_all(owned,ec);std::cerr<<e.what()<<'\n';return 1;}
