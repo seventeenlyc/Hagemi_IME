@@ -5,6 +5,10 @@
 #include <map>
 #include <iostream>
 #include <stdexcept>
+#ifdef HAGEMI_REAL_PREVIEW_REGISTRATION
+#include "../native/HagemiRegistrationBackend.hpp"
+#include "../src/installer_session/registration_evidence.hpp"
+#endif
 
 namespace fs=std::filesystem;
 using namespace hagemi::installer_generation;
@@ -87,7 +91,7 @@ void copy_member(HANDLE in,const fs::path& target,std::uint64_t expected){
   }
   require_eof(in);require(GetFileSizeEx(in,&len)&&len.QuadPart>0&&static_cast<std::uint64_t>(len.QuadPart)==expected,"held source size changed");require(FlushFileBuffers(out.value)!=FALSE,"protected copy flush");
 }
-void mirror_verified_stage(const fs::path& stage,const fs::path& destination){
+std::string mirror_verified_stage(const fs::path& stage,const fs::path& destination,bool registration_layout=false){
   using namespace win_detail;
   const auto attrs=GetFileAttributesW(stage.c_str());
   require(attrs!=INVALID_FILE_ATTRIBUTES&&(attrs&FILE_ATTRIBUTE_DIRECTORY)&&!(attrs&FILE_ATTRIBUTE_REPARSE_POINT),
@@ -112,17 +116,50 @@ void mirror_verified_stage(const fs::path& stage,const fs::path& destination){
     require(held_files.emplace(member.path,std::move(h)).second,"duplicate held source");
   }
   require(enumerate(stage,*manifest),"source inventory");
+  // The source preview predates the installed registration DLL names.
+  // Derive a new manifest solely from the authenticated original bytes;
+  // do not let a renamed or self-reported inventory choose trusted digests.
+  auto target=[](std::string_view path,bool rename){
+    if(rename&&path=="x64/weaselx64.dll")return std::string("x64/HagemiIMEx64.dll");
+    if(rename&&path=="x86/weasel.dll")return std::string("x86/HagemiIME.dll");
+    return std::string(path);
+  };
+  std::string target_bytes=bytes;
+  if(registration_layout){
+    std::map<std::string,std::string> lines;
+    unsigned renamed=0;
+    for(const auto& member:manifest->files){
+      const auto path=target(member.path,true);
+      if(path!=member.path)++renamed;
+      require(lines.emplace(fold(path),member.sha256+"\t"+std::to_string(member.bytes)+"\t"+path+"\n").second,
+              "registration layout collision");
+    }
+    require(renamed==2,"registration layout did not rename both verified TSF DLLs");
+    target_bytes=std::string(kHeader);
+    for(const auto& line:lines)target_bytes+=line.second;
+    const auto mapped=parse_manifest(target_bytes);
+    require(mapped&&mapped->files.size()==85,"registration layout manifest");
+  }
+  hagemi::installer_payload::Digest target_digest{};
+  require(hash_manifest_bytes(target_bytes,target_digest),"derived manifest SHA");
+  std::string trusted;
+  constexpr char hex[]="0123456789abcdef";
+  for(auto byte:target_digest){trusted+=hex[byte>>4];trusted+=hex[byte&15];}
+  require(registration_layout?trusted!=kExpectedDigest:trusted==kExpectedDigest,"manifest layout digest");
   protected_dir(destination);
   for(const auto& item:manifest->members)
     if(item.second.directory)protected_dir(destination/native_path(item.second.path));
   {
     auto h=new_file(destination/native_path(kManifestName));
-    write_bytes(h.value,bytes.data(),static_cast<DWORD>(bytes.size()));
+    write_bytes(h.value,target_bytes.data(),static_cast<DWORD>(target_bytes.size()));
     require(FlushFileBuffers(h.value)!=FALSE,"manifest mirror flush");
   }
   for(const auto& member:manifest->files)
-    copy_member(held_files.at(member.path).value,destination/native_path(member.path),member.bytes);
+    copy_member(held_files.at(member.path).value,destination/native_path(target(member.path,registration_layout)),member.bytes);
   require(enumerate(stage,*manifest),"source inventory changed during mirror");
+  const auto proof=VerifiedGeneration::open(destination,trusted);
+  require(proof&&proof->manifest().files.size()==85,"derived native inventory proof");
+  return trusted;
 }
 void checked_image(const fs::path& p){
   auto proof=VerifiedGeneration::open(p,kExpectedDigest);
@@ -245,6 +282,99 @@ void run(const fs::path& root,const fs::path& stage){
   std::cout<<"Actual preview 85/85 native verified; independent digest "<<kExpectedDigest
            <<"; real payload tamper/extra refusal, lease-held forward/reverse physical directory transition, durable readback and replay refusal PASS (synthetic registration)\n";
 }
+
+#ifdef HAGEMI_REAL_PREVIEW_REGISTRATION
+namespace reg=hagemi::installer;
+namespace native=hagemi::installer_registration_native;
+void require_exact(const WindowsRecordStore& store,const Record& r){
+  require(slot_detail::exact_journal(store,r),"exact durable registration intent");
+}
+void run_real_registration(const fs::path& root,const fs::path& stage){
+  protected_dir(root);
+  {auto lock=new_file(root/L"hagemi-install.lock",true);require(FlushFileBuffers(lock.value)!=FALSE,"flush lease");}
+  auto lease=InstallLease::try_acquire(root);require(lease.has_value(),"actual registry fixture lease");
+  native::RegistrationLock registry_lock;require(registry_lock.acquired,"exclusive native registration lock");
+  const auto active=root/L"active";
+  const auto digest=mirror_verified_stage(stage,root/L"staged",true);
+  require(digest=="22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257",
+          "deterministic fixed renamed manifest digest");
+  native::WindowsRegistrationObserver observer(active);
+  require(observer.inspect().absent(),"product already registered; refuse fixture");
+  Record record{Operation::fresh,Direction::forward,Phase::ready,0,std::string(32,'7'),"-",digest};
+  WindowsRecordStore store(root,StoreSecurity::protected_product);
+  const auto read_registration=[&]()->std::optional<Image>{
+    const auto slot=slot_detail::inspect(active,record);
+    return hagemi::installer_session::registration_image(observer.inspect(),slot.image);
+  };
+  const auto read_state=[&](){
+    auto slots=slot_detail::inspect_all(root,record);
+    auto registered=hagemi::installer_session::registration_image(observer.inspect(),slots.active.image);
+    require(registered.has_value(),"unknown native registration evidence");
+    return slots.snapshot(*registered);
+  };
+  const auto save_step=[&](const std::optional<Record>& next){
+    require(next.has_value(),"invalid native fixture transition");
+    persist(store,record,*next);record=*next;
+  };
+  persist(store,std::nullopt,record);
+  save_step(intent(record,read_state()));
+  require(apply_generation_move(*lease,record,"-",digest,read_registration)==MoveOutcome::moved,
+          "actual registry fixture publish");
+  save_step(complete(record,read_state()));
+  save_step(intent(record,read_state()));
+  require(pending_step(record)==Step::register_incoming,"register intent");
+  {
+    const auto proof=VerifiedGeneration::open(active,digest);
+    require(proof&&proof->manifest().files.size()==85,"native active proof");
+    require(!VerifiedGeneration::open(active,kExpectedDigest),"original renamed layout digest accepted");
+    require_exact(store,record);
+    require(!InstallLease::try_acquire(root),"actual fixture lease not exclusive");
+    native::WindowsBackend backend(active);
+    require(backend.inspect().absent(),"pre-registration must be absent");
+    const auto original=journal_bytes(root);
+    require(SetEnvironmentVariableW(L"HAGEMI_REG_FIXTURE_FAIL_X86",L"1")!=FALSE,"controlled failure flag");
+    const auto failed=reg::transact(backend,reg::Request::install);
+    require(SetEnvironmentVariableW(L"HAGEMI_REG_FIXTURE_FAIL_X86",L"0")!=FALSE,"clear controlled flag");
+    require(failed==reg::Result::failed_restored&&backend.fixture_failure_hits()==1&&
+            observer.inspect().absent()&&journal_bytes(root)==original,
+            "native second architecture failure not restored");
+    require_exact(store,record);
+    require(reg::transact(backend,reg::Request::install)==reg::Result::applied,
+            "native registration failed");
+    require(observer.inspect().registered()&&backend.fixture_failure_hits()==1&&journal_bytes(root)==original,
+            "native registered evidence or journal mismatch");
+    require(!MoveFileExW(active.c_str(),(root/L"unexpected").c_str(),0),"active registration proof did not hold directory");
+  }
+  save_step(complete(record,read_state()));
+  // Explicit rollback after genuine paired registration, before commit.
+  save_step(start_rollback(record,read_state()));
+  save_step(intent(record,read_state()));
+  require(pending_step(record)==Step::register_incoming,"reverse register intent");
+  {
+    const auto proof=VerifiedGeneration::open(active,digest);
+    require(proof&&proof->manifest().files.size()==85,"native active rollback proof");
+    require_exact(store,record);
+    native::WindowsBackend backend(active);
+    require(backend.inspect().registered(),"pre-unregistration ownership");
+    const auto original=journal_bytes(root);
+    require(reg::transact(backend,reg::Request::uninstall)==reg::Result::applied&&
+            observer.inspect().absent()&&journal_bytes(root)==original,"native paired unregister");
+  }
+  save_step(complete(record,read_state()));
+  save_step(intent(record,read_state()));
+  require(apply_generation_move(*lease,record,"-",digest,read_registration)==MoveOutcome::moved,
+          "actual native reverse physical publish");
+  save_step(complete(record,read_state()));
+  save_step(finish(record,read_state()));
+  require(record.phase==Phase::reverted&&observer.inspect().absent(),"native rollback terminal");
+  absent_path(active);
+  require(VerifiedGeneration::open(root/L"staged",digest).has_value(),"native rollback staged proof");
+  // Preserve staged inventory and journal as evidence until runner disposal.
+  std::cout<<"Actual 85/85 renamed preview generation "<<digest
+           <<"; same lease, paired x64/x86 registry, controlled failure restored, explicit rollback, final registry absent PASS\n";
+}
+#endif
+
 int main(){
   fs::path owned;
   try{
@@ -256,12 +386,25 @@ int main(){
                                L"-"+std::to_wstring(GetTickCount64()));
     require(CreateDirectoryW(candidate.c_str(),nullptr)!=FALSE,"exclusive fixture ownership");
     owned=candidate;
+#ifdef HAGEMI_REAL_PREVIEW_REGISTRATION
+    const HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    require(SUCCEEDED(hr),"COM initialize");
+    struct Uninitialize{~Uninitialize(){CoUninitialize();}} uninit;
+    run_real_registration(owned/L"HagemiIME",runner/L"hagemi-047-staging");
+#else
     source_guard_probe(owned,runner/L"hagemi-047-junction"/L"alias");
     run(owned/L"HagemiIME",runner/L"hagemi-047-staging");
+#endif
     require(fs::remove_all(owned)>0,"owned fixture cleanup");owned.clear();
     return 0;
   }catch(const std::exception& e){
+#ifdef HAGEMI_REAL_PREVIEW_REGISTRATION
+    // On uncertain registry effects retain the active DLLs, journal and
+    // entire isolated fixture. The hosted runner owns emergency disposal.
+    std::cerr<<"native fixture retained for hosted runner disposal\n";
+#else
     if(!owned.empty()){std::error_code ignored;fs::remove_all(owned,ignored);}
+#endif
     std::cerr<<e.what()<<'\n';return 1;
   }
 }
