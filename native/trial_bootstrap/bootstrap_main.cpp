@@ -8,6 +8,9 @@
 #endif
 namespace session=hagemi::installer_session;
 bool hosted_bootstrap(){
+#if defined(HAGEMI_OWNER_TRIAL_BUILD) && defined(HAGEMI_TRIAL_HOSTED_TEST)
+  return true;
+#else
   const auto same=[](const wchar_t* key,const wchar_t* expected){
     wchar_t value[128]{};
     const auto n=GetEnvironmentVariableW(key,value,128);
@@ -15,6 +18,7 @@ bool hosted_bootstrap(){
   };
   return same(L"GITHUB_ACTIONS",L"true")&&same(L"RUNNER_OS",L"Windows")&&
     same(L"RUNNER_ENVIRONMENT",L"github-hosted")&&same(L"GITHUB_REPOSITORY",L"seventeenlyc/Hagemi_IME");
+#endif
 }
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
   if(!hosted_bootstrap()||!session::program_files_detail::native_amd64()||
@@ -39,8 +43,13 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
   // The OS already elevated this exact image through its manifest. Never
   // reopen a user path, and never request another elevation or launch a
   // service/deployer while elevated.
-  const int choice=MessageBoxW(nullptr,
-      L"托管验证用离线安装包\n是：安装或验证现有安装\n否：卸载（先从托盘退出输入法）\n取消：不修改系统。",
+  const wchar_t* message=
+#ifdef HAGEMI_OWNER_TRIAL_BUILD
+      L"内部离线试用包（未签名；不得公开分发）\n是：安装或验证现有安装\n否：卸载（先从托盘退出输入法）\n取消：不修改系统。";
+#else
+      L"托管验证用离线安装包\n是：安装或验证现有安装\n否：卸载（先从托盘退出输入法）\n取消：不修改系统。";
+#endif
+  const int choice=MessageBoxW(nullptr,message,
       L"Hagemi IME",MB_YESNOCANCEL|MB_DEFBUTTON3|MB_ICONINFORMATION);
   if(choice==IDCANCEL)return 0;
   if(choice!=IDYES&&choice!=IDNO)return static_cast<int>(Exit::invalid);

@@ -32,9 +32,16 @@ std::optional<Action> parse_action(int argc,wchar_t** argv){
   return std::nullopt;
 }
 bool hosted_test() {
+#if defined(HAGEMI_OWNER_TRIAL_BUILD) && defined(HAGEMI_TRIAL_HOSTED_TEST) && defined(HAGEMI_EMBEDDED_TRANSACTION_ONLY)
+  // Owner-only review build: the OS manifest and the actual elevated-token
+  // validation still apply. No environment variable can enable this mode.
+  // Public distribution is disabled by the packaging policy, not this binary.
+  return true;
+#else
   return native::getenv_w(L"GITHUB_ACTIONS")==L"true"&&native::getenv_w(L"RUNNER_OS")==L"Windows"&&
          native::getenv_w(L"RUNNER_ENVIRONMENT")==L"github-hosted"&&
          native::getenv_w(L"GITHUB_REPOSITORY")==L"seventeenlyc/Hagemi_IME";
+#endif
 }
 std::optional<std::string> nonce(){
   std::array<unsigned char,16> bytes{};
