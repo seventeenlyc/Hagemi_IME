@@ -311,6 +311,10 @@ int wmain(int argc,wchar_t** argv){
       return std::string(std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>());
     };
     const auto before=read_journal();if(before.empty())return 13;
+    // Keep the exact verified generation and live owned process handles,
+    // but let the real removal transaction acquire its own InstallLease.
+    // Otherwise the test would merely observe our own lock contention.
+    lease.reset();
     auto command=L"\""+candidate.wstring()+L"\" --remove-elevated";
     STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
     if(!CreateProcessW(candidate.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,work.c_str(),&si,&pi))return 13;
@@ -321,7 +325,15 @@ int wmain(int argc,wchar_t** argv){
        read_journal()!=before||pipe_identity(pipe,pid)!=PipeIdentity::owned){
       std::cerr<<"Direct admin remove while owned runtime active did not safely refuse: "<<remove_code<<"\n";return 13;
     }
-    std::cout<<"Direct elevated uninstall while actual server running refused, journal unchanged PASS\n";
+    auto reacquired=hagemi::installer_root::InstallLease::try_acquire(root);
+    if(!reacquired)return 13;
+    lease.emplace(std::move(*reacquired));
+    auto refreshed=hagemi::installer_generation::VerifiedGeneration::open(active,kDigest);
+    if(!refreshed||!refreshed->held_manifest_digest()||*refreshed->held_manifest_digest()!=kDigest||
+       read_journal()!=before||pipe_identity(pipe,pid)!=PipeIdentity::owned||
+       !process_medium(child->value))return 13;
+    proof.emplace(std::move(*refreshed));
+    std::cout<<"Direct elevated uninstall while actual server running refused, journal unchanged and lease reverified PASS\n";
     std::cout<<"Direct ordinary runtime launch and read-only candidate verified same owned server twice PASS\n";
   }else{
   auto prepare=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
