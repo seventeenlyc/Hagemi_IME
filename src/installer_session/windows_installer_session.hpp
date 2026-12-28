@@ -117,6 +117,44 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
       return std::unique_ptr<LeasedBackend>(new LeasedBackend(parent->path()/L"HagemiIME",std::move(*lease),effects));
     }catch(...){return {};}
   }
+  // Explicit adoption of a fresh transaction after terminal cleanup. No
+  // effect or cleanup is invoked; the new transaction's independent trust
+  // pair is supplied by its Effects implementation. Re-observe under the
+  // held lease, require the complete exact initial layout and replace the
+  // terminal record with one atomic compare-and-swap.
+  hagemi::installer_transaction::TickResult rollover(
+      const hagemi::install_journal::Record& terminal,
+      const hagemi::install_journal::Record& initial) noexcept {
+    using namespace hagemi::install_journal;
+    using hagemi::installer_transaction::TickResult;
+    using hagemi::installer_transaction::matches;
+    try {
+      if(!lease_.held_root_path()||!matches(read(),terminal)||
+         !legal_successor(std::nullopt,initial))return TickResult::blocked;
+      const auto retained=terminal_active_digest(terminal);
+      if(!retained||*retained!=initial.previous_digest||
+         terminal.nonce==initial.nonce)return TickResult::blocked;
+      // Unlike normal observe(), an initial rollover record is not yet
+      // persisted. Only this exact terminal-bound transition may ask the
+      // effects observer to authenticate that candidate layout.
+      const auto observed=effects_.observe(lease_,initial);
+      if(!observed||recover(initial,*observed)!=Recovery::persist_intent||
+         !matches(read(),terminal))return TickResult::blocked;
+      const auto convert=[&](Image image)->std::string {
+        if(image==Image::absent)return "-";
+        if(image==Image::previous)return initial.previous_digest;
+        if(image==Image::incoming)return initial.incoming_digest;
+        throw std::runtime_error("untrusted rollover image");
+      };
+      const DigestSnapshot evidence{convert(observed->active),convert(observed->parked),
+                                    convert(observed->staged),convert(observed->registration)};
+      if(!legal_terminal_rollover(terminal,initial,evidence)||
+         effects_.observe(lease_,initial)!=observed||!matches(read(),terminal))
+        return TickResult::blocked;
+      return store_.write_rollover(terminal,initial,evidence)==WriteState::applied&&matches(read(),initial)
+          ?TickResult::progressed:TickResult::blocked;
+    }catch(...){return TickResult::blocked;}
+  }
   hagemi::installer_transaction::Readback read() override {
     using namespace hagemi::install_journal;
     using hagemi::installer_transaction::ReadStatus;

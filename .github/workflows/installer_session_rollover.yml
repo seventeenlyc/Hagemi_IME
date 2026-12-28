@@ -1,0 +1,63 @@
+name: Installer leased terminal rollover CI
+on:
+  push:
+    branches: ["ai/**", main]
+    paths:
+      - "src/installer_session/**"
+      - "src/installer_root/**"
+      - "src/installer_journal/**"
+      - "src/installer_transaction/**"
+      - "src/installer_registration/registration_transaction.hpp"
+      - "tests/test_windows_installer_rollover.cpp"
+      - "tests/installer_rollover/**"
+      - "src/installer_generation/**"
+      - "src/installer_payload/**"
+      - ".github/workflows/installer_session_rollover.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/installer_session/**"
+      - "src/installer_root/**"
+      - "src/installer_journal/**"
+      - "src/installer_transaction/**"
+      - "src/installer_registration/registration_transaction.hpp"
+      - "tests/test_windows_installer_rollover.cpp"
+      - "tests/installer_rollover/**"
+      - "src/installer_generation/**"
+      - "src/installer_payload/**"
+      - ".github/workflows/installer_session_rollover.yml"
+permissions:
+  contents: read
+jobs:
+  actual-windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Actual leased terminal journal rollover
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw "not hosted Windows" }
+          cmake -S tests/installer_rollover -B build-rollover -A x64
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
+          foreach ($config in @('Debug', 'Release')) {
+            cmake --build build-rollover --config $config
+            if ($LASTEXITCODE -ne 0) { throw "build failed" }
+            ctest --test-dir build-rollover -C $config --output-on-failure --no-tests=error
+            if ($LASTEXITCODE -ne 0) { throw "test failed" }
+          }
