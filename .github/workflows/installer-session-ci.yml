@@ -7,6 +7,7 @@ on:
       - "src/installer_root/**"
       - "src/installer_journal/**"
       - "src/installer_transaction/**"
+      - "src/installer_registration/registration_transaction.hpp"
       - "tests/test_windows_installer_session.cpp"
       - ".github/workflows/installer-session-ci.yml"
   pull_request:
@@ -16,6 +17,7 @@ on:
       - "src/installer_root/**"
       - "src/installer_journal/**"
       - "src/installer_transaction/**"
+      - "src/installer_registration/registration_transaction.hpp"
       - "tests/test_windows_installer_session.cpp"
       - ".github/workflows/installer-session-ci.yml"
 permissions:
