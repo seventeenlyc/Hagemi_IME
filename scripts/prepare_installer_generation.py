@@ -432,8 +432,10 @@ def prepare_staging(
     expected_zip_name, _expected_src_name = vpr.bundle_names(commit)
     repo_root = repo_root.absolute()
     ips._safe_root(repo_root)
+    repo_root = repo_root.resolve(strict=True)
     staging_dir = staging_dir.absolute()
     ips._safe_root(staging_dir.parent)
+    staging_dir = staging_dir.parent.resolve(strict=True) / staging_dir.name
     if staging_dir.is_relative_to(repo_root):
         raise StagingError("staging output must be outside the repository")
     if staging_dir.exists() or staging_dir.is_symlink():
