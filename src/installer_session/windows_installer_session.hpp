@@ -1,6 +1,7 @@
 #pragma once
 #ifdef _WIN32
 #include "../installer_root/windows_install_lease.hpp"
+#include "windows_program_files_parent.hpp"
 #include "../installer_journal/windows_record_store.hpp"
 #include "../installer_transaction/coordinator.hpp"
 #include <sddl.h>
@@ -68,12 +69,9 @@ inline bool private_empty_lock(ProtectedRoot& root,const fs::path& lock_path){
   }
   return true;
 }
-inline std::optional<InstallLease> provision_and_acquire(const fs::path& parent){
-  // Caller binds the parent to the intended product scope independently.
-  // A protected, held parent is a prerequisite, not a claim that an arbitrary
-  // caller path is an authorized Program Files installation location.
-  auto parent_guard=ProtectedRoot::open(parent);
-  if(!parent_guard)return std::nullopt;
+inline std::optional<InstallLease> provision_under_held_parent(const fs::path& parent){
+  // Internal only: the caller holds either the protected isolated parent or
+  // the OS-selected, authenticated Program Files parent throughout provisioning.
   const auto root=parent/L"HagemiIME";
   Descriptor root_descriptor;
   if(!root_descriptor.initialize(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)"))
@@ -102,6 +100,11 @@ inline std::optional<InstallLease> provision_and_acquire(const fs::path& parent)
   // the long-lived InstallLease has taken its own guarded reference.
   return InstallLease::try_acquire(root);
 }
+inline std::optional<InstallLease> provision_and_acquire(const fs::path& parent){
+  auto parent_guard=ProtectedRoot::open(parent);
+  if(!parent_guard)return std::nullopt;
+  return provision_under_held_parent(parent);
+}
 } // namespace detail
 
 // A narrow adapter from the proven coordinator to the durable Windows
@@ -127,6 +130,20 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
       auto lease=detail::provision_and_acquire(trusted_parent);
       if(!lease)return {};
       return std::unique_ptr<LeasedBackend>(new LeasedBackend(trusted_parent/L"HagemiIME",std::move(*lease),effects));
+    }catch(...){return {};}
+  }
+  // Future elevated installer entry point: no caller-controlled target path.
+  // Do not call until the installer supplies independently validated effects
+  // and the authenticated release manifest. This only provisions the stable
+  // private container/lease; no installer executable calls it yet.
+  static std::unique_ptr<LeasedBackend> open_program_files(Effects& effects) noexcept {
+    try{
+      if(!program_files_detail::elevated_installer())return {};
+      auto parent=ProgramFilesParent::open();
+      if(!parent)return {};
+      auto lease=detail::provision_under_held_parent(parent->path());
+      if(!lease)return {};
+      return std::unique_ptr<LeasedBackend>(new LeasedBackend(parent->path()/L"HagemiIME",std::move(*lease),effects));
     }catch(...){return {};}
   }
   hagemi::installer_transaction::Readback read() override {

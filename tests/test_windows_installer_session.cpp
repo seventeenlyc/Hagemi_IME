@@ -201,6 +201,34 @@ void transaction(const fs::path& parent,Operation op,bool reverse){
   check(SetFileSecurityW(journal.c_str(),DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,strict.memory.value)!=FALSE,"restore journal");
   check(read_text(journal)==original,"blocked journal mutated");
 }
+void known_folder_parent(){
+  using hagemi::installer_session::ProgramFilesParent;
+  using hagemi::installer_session::program_files_detail::parent_descriptor;
+  const auto accepts=[](const wchar_t* sddl){
+    Descriptor d;check(d.initialize(sddl),"parent descriptor fixture");
+    return parent_descriptor(d.memory.value);
+  };
+  check(accepts(L"O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+                L"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)(A;OICIIO;FA;;;CO)"),
+        "TrustedInstaller owner and inherit-only Creator Owner refused");
+  check(!accepts(L"O:BUD:(A;;FA;;;SY)(A;;GRGX;;;BU)"),"untrusted parent owner");
+  check(!accepts(L"O:BAD:(A;;FA;;;SY)(A;;FA;;;BU)"),"untrusted parent write allowed");
+  check(!accepts(L"O:BAD:(A;;GR;;;BU)(A;;0x40;;;BU)"),"untrusted parent delete-child allowed");
+  check(!accepts(L"O:BAD:(D;;FA;;;BU)(A;;FA;;;BU)"),"deny masked permissive parent allow");
+  check(!accepts(L"O:BAD:(A;;FA;;;SY)(A;;FW;;;CO)"),"effective Creator Owner grant allowed");
+  hagemi::installer_session::program_files_detail::ShellPath os;
+  check(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64,0,nullptr,&os.value))&&os.value,
+        "native x64 known-folder lookup failed");
+  const fs::path expected_parent(os.value);
+  const auto product=expected_parent/L"HagemiIME";
+  const auto before=GetFileAttributesW(product.c_str());
+  auto parent=ProgramFilesParent::open();
+  check(parent.has_value()&&parent->path()==expected_parent,"actual Program Files parent proof refused");
+  // The OS directory itself is only read. Never invoke the provisioning
+  // entry point on Program Files in these tests.
+  check(GetFileAttributesW(product.c_str())==before,"read-only parent proof changed product");
+  std::cout<<"native x64 Program Files parent identity and effective ACL PASS (read-only)\n";
+}
 int wmain(int argc,wchar_t** argv){
   fs::path owned;
   try{
@@ -208,6 +236,7 @@ int wmain(int argc,wchar_t** argv){
           env(L"GITHUB_REPOSITORY")==L"seventeenlyc/Hagemi_IME","hosted only");
     if(argc==7&&std::wstring_view(argv[1])==L"--race")return race_child(argv[2],argv[3],argv[4],argv[5],argv[6]);
     check(argc==1,"unexpected fixture arguments");
+    known_folder_parent();
     const auto candidate=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-session-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
     check(CreateDirectoryW(candidate.c_str(),nullptr)!=FALSE,"fixture ownership");owned=candidate;
     race_first_creation(owned/L"race");
