@@ -8,6 +8,10 @@
 #ifdef HAGEMI_REAL_PREVIEW_REGISTRATION
 #include "../native/HagemiRegistrationBackend.hpp"
 #include "../src/installer_session/registration_evidence.hpp"
+#ifdef HAGEMI_NATIVE_PORT_FIXTURE
+#include "../native/HagemiNativeRegistrationPort.hpp"
+#include <thread>
+#endif
 #endif
 
 namespace fs=std::filesystem;
@@ -373,6 +377,129 @@ void run_real_registration(const fs::path& root,const fs::path& stage){
   std::cout<<"Actual 85/85 renamed preview generation "<<digest
            <<"; same lease, paired x64/x86 registry, controlled failure restored, explicit rollback, final registry absent PASS\n";
 }
+
+#ifdef HAGEMI_NATIVE_PORT_FIXTURE
+namespace txn=hagemi::installer_transaction;
+namespace session=hagemi::installer_session;
+constexpr std::string_view kRenamedDigest="22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257";
+void run_native_port_boundaries(const fs::path& parent,const fs::path& stage){
+  protected_dir(parent);
+  const auto root=parent/L"HagemiIME";
+  protected_dir(root);
+  {auto lock=new_file(root/L"hagemi-install.lock",true);require(FlushFileBuffers(lock.value)!=FALSE,"flush boundary lease");}
+  auto lease=InstallLease::try_acquire(root);require(lease.has_value(),"boundary lease");
+  const auto active=root/L"active";
+  const auto staged=root/L"staged";
+  require(mirror_verified_stage(stage,active,true)==kRenamedDigest&&
+          mirror_verified_stage(stage,staged,true)==kRenamedDigest,"real boundary fixture bytes");
+  native::WindowsRegistrationObserver observer(active);
+  require(observer.inspect().absent(),"boundary product must be absent");
+  {
+    native::NativeRegistrationPort port("-",std::string(kRenamedDigest));
+    require(port.ready()&&port.inspect(*lease).absent(),"bound port ready");
+    native::NativeRegistrationPort recursive("-",std::string(kRenamedDigest));
+    require(!recursive.ready()&&recursive.inspect(*lease).profile==reg::Profile::unknown,
+            "same-thread native mutex recursion accepted");
+    auto wrong=VerifiedGeneration::open(staged,kRenamedDigest);
+    auto proof=VerifiedGeneration::open(active,kRenamedDigest);
+    require(wrong&&proof&&proof->held_root_path()&&*proof->held_root_path()==active,"actual active path proof");
+    bool competing_ready=true,foreign_rejected=false;
+    std::thread competing([&]{
+      native::NativeRegistrationPort other("-",std::string(kRenamedDigest));
+      competing_ready=other.ready();
+      foreign_rejected=!port.ready()&&port.inspect(*lease).profile==reg::Profile::unknown&&
+          port.apply_pair(*lease,*proof,reg::Request::install)==reg::Result::refused;
+    });
+    competing.join();require(!competing_ready&&foreign_rejected,"native registration thread gate failed");
+    require(port.apply_pair(*lease,*wrong,reg::Request::install)==reg::Result::refused,"staged proof registered active");
+    auto moved=std::move(*proof);
+    require(!proof->held_root_path()&&!proof->held_manifest_digest()&&
+            port.apply_pair(*lease,*proof,reg::Request::install)==reg::Result::refused,"moved-from active proof accepted");
+    require(moved.held_root_path()&&*moved.held_root_path()==active,"proof move lost held identity");
+    auto held_lease=std::move(*lease);
+    require(!lease->held_root_path()&&port.inspect(*lease).profile==reg::Profile::unknown&&
+            port.apply_pair(*lease,moved,reg::Request::install)==reg::Result::refused,"moved-from lease accepted");
+    lease.reset();
+    require(observer.inspect().absent()&&port.fixture_failure_hits()==0,"boundary rejects caused registration");
+  }
+  auto again=InstallLease::try_acquire(root);require(again.has_value(),"boundary lease released");
+  {
+    native::NativeRegistrationPort wrong_digest("-",std::string(64,'f'));
+    auto proof=VerifiedGeneration::open(active,kRenamedDigest);
+    require(wrong_digest.ready()&&proof&&
+            wrong_digest.apply_pair(*again,*proof,reg::Request::install)==reg::Result::refused&&
+            observer.inspect().absent(),"actual valid but independently untrusted active proof accepted");
+  }
+  std::cout<<"Native port wrong slot/digest, moved-from proof/lease, recursive/cross-thread mutex and foreign-thread call refusal PASS\n";
+}
+void run_coordinated_native(const fs::path& parent,const fs::path& stage,bool fail,bool poison=false){
+  protected_dir(parent);
+  const auto root=parent/L"HagemiIME";
+  native::NativeRegistrationPort port("-",std::string(kRenamedDigest));
+  require(port.ready(),"native port registration gate");
+  if(poison)port.fixture_report_uncertain_after_restoration();
+  session::GenerationEffects effects("-",std::string(kRenamedDigest),port);
+  auto backend=session::LeasedBackend::open(parent,effects);
+  require(bool(backend)&&!InstallLease::try_acquire(root),"single actual coordinator lease");
+  require(mirror_verified_stage(stage,root/L"staged",true)==kRenamedDigest,"actual coordinator staged digest");
+  native::WindowsRegistrationObserver observer(root/L"active");
+  require(observer.inspect().absent(),"coordinator preflight registration absent");
+  const Record initial{Operation::fresh,Direction::forward,Phase::ready,0,
+      std::string(32,fail?'4':'3'),"-",std::string(kRenamedDigest)};
+  require(txn::begin(*backend,initial)==txn::TickResult::progressed,"coordinator begin");
+  for(unsigned tick=0;tick<10;++tick){
+    const auto state=backend->read();
+    require(state.record.has_value(),"actual coordinator durable record");
+    if(state.record->phase==Phase::intent&&pending_step(*state.record)==Step::register_incoming)break;
+    require(txn::advance(*backend)==txn::TickResult::progressed,"actual publish/intent transition");
+    require(tick!=9,"did not reach register intent");
+  }
+  const auto pending=backend->read();
+  require(pending.record&&pending_step(*pending.record)==Step::register_incoming,"expected persisted registry intent");
+  const auto before=journal_bytes(root);
+  if(fail){
+    require(SetEnvironmentVariableW(L"HAGEMI_REG_FIXTURE_FAIL_X86",L"1")!=FALSE,"controlled x86 fixture fault");
+    auto result=txn::advance(*backend);
+    require(SetEnvironmentVariableW(L"HAGEMI_REG_FIXTURE_FAIL_X86",L"0")!=FALSE,"reset fixture switch");
+    require(result==txn::TickResult::blocked&&port.fixture_failure_hits()==1&&observer.inspect().absent()&&
+            journal_bytes(root)==before,"failed paired effect was not restored or was acknowledged");
+  }else{
+    require(txn::advance(*backend)==txn::TickResult::progressed&&observer.inspect().registered()&&
+            journal_bytes(root)==before&&port.fixture_failure_hits()==0,"real coordinator paired operation");
+    require(txn::advance(*backend)==txn::TickResult::progressed,"persist actual registration completion");
+  }
+  if(poison){
+    require(!port.ready()&&!backend->observe(*pending.record)&&
+            txn::advance(*backend)==txn::TickResult::blocked&&
+            txn::request_rollback(*backend)==txn::TickResult::blocked&&
+            port.fixture_failure_hits()==1&&journal_bytes(root)==before&&observer.inspect().absent(),
+            "uncertain result not permanently poisoned or was replayed");
+    require(VerifiedGeneration::open(root/L"active",kRenamedDigest).has_value(),"poisoned fixture active bytes changed");
+    std::cout<<"Real coordinator simulated uncertain result after actual compensation; poisoned port, no observation/replay or journal mutation PASS\n";
+    // The fixture deliberately simulates uncertainty only after the real
+    // registry is restored; retain the pending journal until fixture disposal.
+    return;
+  }
+  require(port.ready(),"confirmed result improperly poisoned");
+  require(txn::request_rollback(*backend)==txn::TickResult::progressed,"explicit real coordinator rollback");
+  bool finished=false;
+  for(unsigned tick=0;tick<30;++tick){
+    auto result=txn::advance(*backend);
+    if(result==txn::TickResult::done){finished=true;break;}
+    require(result==txn::TickResult::progressed,"actual rollback transaction blocked");
+  }
+  const auto terminal=backend->read();
+  require(finished&&terminal.record&&terminal.record->phase==Phase::reverted&&observer.inspect().absent(),
+          "actual rollback terminal or registry evidence missing");
+  absent_path(root/L"active");absent_path(root/L"staged");absent_path(root/L"parked");
+  const auto terminal_bytes=journal_bytes(root);
+  require(txn::advance(*backend)==txn::TickResult::done&&journal_bytes(root)==terminal_bytes&&observer.inspect().absent(),
+          "actual terminal replay");
+  std::cout<<(fail?"Real coordinator x86 failure compensation":"Real coordinator successful 85/85 registry pair")
+           <<"; explicit reverse move, terminal cleanup, durable replay refusal and final absence PASS\n";
+}
+#endif
+
 #endif
 
 int main(){
@@ -390,7 +517,14 @@ int main(){
     const HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     require(SUCCEEDED(hr),"COM initialize");
     struct Uninitialize{~Uninitialize(){CoUninitialize();}} uninit;
+#ifdef HAGEMI_NATIVE_PORT_FIXTURE
+    run_native_port_boundaries(owned/L"port-boundaries",runner/L"hagemi-047-staging");
+    run_coordinated_native(owned/L"port-pair",runner/L"hagemi-047-staging",false);
+    run_coordinated_native(owned/L"port-fault",runner/L"hagemi-047-staging",true);
+    run_coordinated_native(owned/L"port-poison",runner/L"hagemi-047-staging",true,true);
+#else
     run_real_registration(owned/L"HagemiIME",runner/L"hagemi-047-staging");
+#endif
 #else
     source_guard_probe(owned,runner/L"hagemi-047-junction"/L"alias");
     run(owned/L"HagemiIME",runner/L"hagemi-047-staging");

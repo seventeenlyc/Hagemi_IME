@@ -168,6 +168,11 @@ class ProtectedRoot {
     } catch(...) { return std::nullopt; }
   }
 
+  // Only a guard still holding the canonical directory conveys a path.
+  const std::filesystem::path* held_root_path()const noexcept {
+    return !held_.empty()&&held_.front().valid()?&root_:nullptr;
+  }
+
   // Borrowed handle remains valid while this guard is alive. No path reopen
   // is needed for subsequent payload digest checking. Does not claim that
   // the content is genuine or permitted to be loaded/registered.

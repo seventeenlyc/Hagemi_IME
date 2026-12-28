@@ -97,6 +97,8 @@ class VerifiedGeneration {
   VerifiedGeneration(const VerifiedGeneration&)=delete;
   VerifiedGeneration& operator=(const VerifiedGeneration&)=delete;
   const Manifest& manifest()const noexcept{return manifest_;}
+  const std::filesystem::path* held_root_path()const noexcept{return guard_.held_root_path();}
+  const std::string* held_manifest_digest()const noexcept{return held_root_path()?&digest_:nullptr;}
   static std::optional<VerifiedGeneration> open(const std::filesystem::path& root,
                                                 std::string_view expected_digest) noexcept {
     try{
@@ -127,14 +129,15 @@ class VerifiedGeneration {
       for(const auto& entry:manifest->files)
         if(!hagemi::installer_payload::verify_payload(*guard,native_path(entry.path),entry.bytes,entry.sha256))return std::nullopt;
       if(!enumerate(root,*manifest))return std::nullopt;
-      return std::optional<VerifiedGeneration>(VerifiedGeneration(std::move(*guard),std::move(*manifest)));
+      return std::optional<VerifiedGeneration>(VerifiedGeneration(std::move(*guard),std::move(*manifest),std::string(expected_digest)));
     }catch(...){return std::nullopt;}
   }
  private:
-  VerifiedGeneration(hagemi::installer_root::ProtectedRoot guard, Manifest manifest)
-      :guard_(std::move(guard)),manifest_(std::move(manifest)){}
+  VerifiedGeneration(hagemi::installer_root::ProtectedRoot guard, Manifest manifest,std::string digest)
+      :guard_(std::move(guard)),manifest_(std::move(manifest)),digest_(std::move(digest)){}
   hagemi::installer_root::ProtectedRoot guard_;
   Manifest manifest_;
+  std::string digest_;
 };
 } // namespace hagemi::installer_generation
 #endif

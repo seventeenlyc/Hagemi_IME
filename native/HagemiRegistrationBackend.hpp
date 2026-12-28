@@ -94,15 +94,23 @@ struct RegistrationLock {
   HANDLE h = nullptr;
   bool acquired = false;
   RegistrationLock() {
+    // Win32 mutex acquisition is recursive on the owning thread. Reject
+    // that second acquisition: every product registration session must
+    // have exactly one owner, even within a single process.
+    if (local_acquired_) return;
     h = CreateMutexW(nullptr,FALSE,L"Global\\HagemiIME-Registration-EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6");
     if (!h) return;
     DWORD rc = WaitForSingleObject(h,0);
     acquired = rc == WAIT_OBJECT_0;
+    if (acquired) local_acquired_=true;
     if (rc == WAIT_ABANDONED) ReleaseMutex(h);
   }
-  ~RegistrationLock() { if (h) { if (acquired) ReleaseMutex(h); CloseHandle(h); } }
+  ~RegistrationLock() { if (h) { if (acquired) { ReleaseMutex(h); local_acquired_=false; } CloseHandle(h); } }
   RegistrationLock(const RegistrationLock&) = delete;
   RegistrationLock& operator=(const RegistrationLock&) = delete;
+ private:
+  // RegistrationLock is thread-affine, like the underlying Win32 mutex.
+  inline static thread_local bool local_acquired_=false;
 };
 class WindowsBackend final: public RegistrationBackend {
  public:
