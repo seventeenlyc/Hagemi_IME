@@ -140,6 +140,13 @@ void source_guard_probe(const fs::path& owned,const fs::path& junction){
   require(n==4,"source probe bytes");
   require(!MoveFileExW((probe/L"child").c_str(),(probe/L"other").c_str(),0),"held source directory replaced");
   require(read_bounded(sentinel.value,n)=="keep","source guard sentinel changed");
+  const auto junction_attrs=GetFileAttributesW(junction.c_str());
+  require(junction_attrs!=INVALID_FILE_ATTRIBUTES&&(junction_attrs&FILE_ATTRIBUTE_DIRECTORY)&&
+          (junction_attrs&FILE_ATTRIBUTE_REPARSE_POINT),"fixture junction missing or not a reparse directory");
+  const auto target=junction.parent_path()/L"target";
+  auto normal_target=held_source_dir(target);
+  std::uint64_t outside_bytes=0;auto outside=source_handle(target/L"sentinel.txt",outside_bytes);
+  require(outside_bytes>0,"junction target sentinel absent");
   bool junction_refused=false;
   try{auto unexpected=held_source_dir(junction);(void)unexpected;}
   catch(const std::exception&){junction_refused=true;}
