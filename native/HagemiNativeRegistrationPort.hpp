@@ -36,9 +36,10 @@ class NativeRegistrationPort final : public hagemi::installer_session::Registrat
   Result apply_pair(const Lease& lease,const Proof& proof,Request request)override {
     try {
       const auto active=active_path(lease);
+      if(active.empty())return Result::refused;
       const auto* path=proof.held_root_path();
       const auto* digest=proof.held_manifest_digest();
-      if(active.empty()||!path||*path!=active||!digest||
+      if(!path||*path!=active||!digest||
          (*digest!=previous_&&*digest!=incoming_)||
          !member(proof,"x64/HagemiIMEx64.dll")||!member(proof,"x86/HagemiIME.dll")||
          (request!=Request::install&&request!=Request::uninstall))return Result::refused;
@@ -46,9 +47,15 @@ class NativeRegistrationPort final : public hagemi::installer_session::Registrat
       // including both DLLs and all non-system dependencies. The underlying
       // backend also checks exact product filenames, PE machine and ownership.
       WindowsBackend backend(active);
-      const auto result=transact(backend,request);
+      auto result=transact(backend,request);
 #ifdef HAGEMI_REGISTRATION_FIXTURE
       failure_hits_+=backend.fixture_failure_hits();
+#endif
+#ifdef HAGEMI_NATIVE_PORT_FIXTURE
+      // Only this isolated fixture can simulate uncertainty after the real
+      // controlled fault has been successfully compensated. It deliberately
+      // cannot inject registry mutations or leave partial registry state.
+      if(fixture_uncertain_&&result==Result::failed_restored)result=Result::failed_not_restored;
 #endif
       if(result==Result::failed_not_restored)poisoned_=true;
       return result;
@@ -57,13 +64,17 @@ class NativeRegistrationPort final : public hagemi::installer_session::Registrat
 #ifdef HAGEMI_REGISTRATION_FIXTURE
   unsigned fixture_failure_hits()const noexcept{return failure_hits_;}
 #endif
+#ifdef HAGEMI_NATIVE_PORT_FIXTURE
+  void fixture_report_uncertain_after_restoration()noexcept{fixture_uncertain_=true;}
+#endif
  private:
   static Snapshot unknown()noexcept{
     return {Ownership::unknown,Ownership::unknown,Profile::unknown};
   }
   std::filesystem::path active_path(const Lease& lease)const {
+    if(!ready())return {};
     const auto* root=lease.held_root_path();
-    if(!ready()||!root||root->filename()!=L"HagemiIME")return {};
+    if(!root||root->filename()!=L"HagemiIME")return {};
     return *root/L"active";
   }
   static bool member(const Proof& proof,std::string_view path){
@@ -76,6 +87,9 @@ class NativeRegistrationPort final : public hagemi::installer_session::Registrat
   bool poisoned_=false;
 #ifdef HAGEMI_REGISTRATION_FIXTURE
   unsigned failure_hits_=0;
+#endif
+#ifdef HAGEMI_NATIVE_PORT_FIXTURE
+  bool fixture_uncertain_=false;
 #endif
 };
 } // namespace hagemi::installer_registration_native

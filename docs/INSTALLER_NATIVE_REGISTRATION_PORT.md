@@ -13,9 +13,11 @@ unrestored registration effects remain blocked rather than silently replayed.
 
 The one-off hosted Windows fixture uses the fixed previously audited 85-file
 preview generation, including the two product DLL filename mappings. It checks
-wrong slot/digest, moved-from proof/lease, cross-thread mutex exclusion, real
+wrong slot/digest, moved-from proof/lease, non-recursive same-thread and cross-thread mutex exclusion, real
 paired registration through the persisted coordinator, controlled second-view
-failure and compensation, explicit rollback, terminal cleanup and no replay.
+failure and compensation, explicit rollback, terminal cleanup and no replay. An isolated fixture reports an uncertain result
+only after actual successful compensation, verifies the port remains poisoned
+with its original intent intact, and never leaves real registry leftovers.
 It runs Debug and Release with COM initialized in the same thread. Fixture
 failure injection is not enabled in a production build.
 

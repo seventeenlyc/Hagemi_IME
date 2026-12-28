@@ -397,15 +397,20 @@ void run_native_port_boundaries(const fs::path& parent,const fs::path& stage){
   {
     native::NativeRegistrationPort port("-",std::string(kRenamedDigest));
     require(port.ready()&&port.inspect(*lease).absent(),"bound port ready");
-    bool competing_ready=true;
-    std::thread competing([&]{
-      native::NativeRegistrationPort other("-",std::string(kRenamedDigest));
-      competing_ready=other.ready();
-    });
-    competing.join();require(!competing_ready,"native registration mutex not exclusive across threads");
+    native::NativeRegistrationPort recursive("-",std::string(kRenamedDigest));
+    require(!recursive.ready()&&recursive.inspect(*lease).profile==reg::Profile::unknown,
+            "same-thread native mutex recursion accepted");
     auto wrong=VerifiedGeneration::open(staged,kRenamedDigest);
     auto proof=VerifiedGeneration::open(active,kRenamedDigest);
     require(wrong&&proof&&proof->held_root_path()&&*proof->held_root_path()==active,"actual active path proof");
+    bool competing_ready=true,foreign_rejected=false;
+    std::thread competing([&]{
+      native::NativeRegistrationPort other("-",std::string(kRenamedDigest));
+      competing_ready=other.ready();
+      foreign_rejected=!port.ready()&&port.inspect(*lease).profile==reg::Profile::unknown&&
+          port.apply_pair(*lease,*proof,reg::Request::install)==reg::Result::refused;
+    });
+    competing.join();require(!competing_ready&&foreign_rejected,"native registration thread gate failed");
     require(port.apply_pair(*lease,*wrong,reg::Request::install)==reg::Result::refused,"staged proof registered active");
     auto moved=std::move(*proof);
     require(!proof->held_root_path()&&!proof->held_manifest_digest()&&
@@ -425,13 +430,14 @@ void run_native_port_boundaries(const fs::path& parent,const fs::path& stage){
             wrong_digest.apply_pair(*again,*proof,reg::Request::install)==reg::Result::refused&&
             observer.inspect().absent(),"actual valid but independently untrusted active proof accepted");
   }
-  std::cout<<"Native port wrong slot/digest, moved-from proof/lease, concurrent mutex refusal PASS\n";
+  std::cout<<"Native port wrong slot/digest, moved-from proof/lease, recursive/cross-thread mutex and foreign-thread call refusal PASS\n";
 }
-void run_coordinated_native(const fs::path& parent,const fs::path& stage,bool fail){
+void run_coordinated_native(const fs::path& parent,const fs::path& stage,bool fail,bool poison=false){
   protected_dir(parent);
   const auto root=parent/L"HagemiIME";
   native::NativeRegistrationPort port("-",std::string(kRenamedDigest));
   require(port.ready(),"native port registration gate");
+  if(poison)port.fixture_report_uncertain_after_restoration();
   session::GenerationEffects effects("-",std::string(kRenamedDigest),port);
   auto backend=session::LeasedBackend::open(parent,effects);
   require(bool(backend)&&!InstallLease::try_acquire(root),"single actual coordinator lease");
@@ -462,6 +468,19 @@ void run_coordinated_native(const fs::path& parent,const fs::path& stage,bool fa
             journal_bytes(root)==before&&port.fixture_failure_hits()==0,"real coordinator paired operation");
     require(txn::advance(*backend)==txn::TickResult::progressed,"persist actual registration completion");
   }
+  if(poison){
+    require(!port.ready()&&!backend->observe(*pending.record)&&
+            txn::advance(*backend)==txn::TickResult::blocked&&
+            txn::request_rollback(*backend)==txn::TickResult::blocked&&
+            port.fixture_failure_hits()==1&&journal_bytes(root)==before&&observer.inspect().absent(),
+            "uncertain result not permanently poisoned or was replayed");
+    require(VerifiedGeneration::open(root/L"active",kRenamedDigest).has_value(),"poisoned fixture active bytes changed");
+    std::cout<<"Real coordinator simulated uncertain result after actual compensation; poisoned port, no observation/replay or journal mutation PASS\n";
+    // The fixture deliberately simulates uncertainty only after the real
+    // registry is restored; retain the pending journal until fixture disposal.
+    return;
+  }
+  require(port.ready(),"confirmed result improperly poisoned");
   require(txn::request_rollback(*backend)==txn::TickResult::progressed,"explicit real coordinator rollback");
   bool finished=false;
   for(unsigned tick=0;tick<30;++tick){
@@ -502,6 +521,7 @@ int main(){
     run_native_port_boundaries(owned/L"port-boundaries",runner/L"hagemi-047-staging");
     run_coordinated_native(owned/L"port-pair",runner/L"hagemi-047-staging",false);
     run_coordinated_native(owned/L"port-fault",runner/L"hagemi-047-staging",true);
+    run_coordinated_native(owned/L"port-poison",runner/L"hagemi-047-staging",true,true);
 #else
     run_real_registration(owned/L"HagemiIME",runner/L"hagemi-047-staging");
 #endif
