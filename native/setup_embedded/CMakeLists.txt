@@ -6,6 +6,7 @@ endif()
 if(NOT HAGEMI_HOSTED_SETUP_TEST OR NOT DEFINED HAGEMI_EMBEDDED_RESOURCE_DIR)
   message(FATAL_ERROR "Explicit hosted setup fixture and generated resources required")
 endif()
+file(TO_CMAKE_PATH "${HAGEMI_EMBEDDED_RESOURCE_DIR}" HAGEMI_EMBEDDED_RESOURCE_DIR)
 if(NOT EXISTS "${HAGEMI_EMBEDDED_RESOURCE_DIR}/payload_resources.hpp" OR
    NOT EXISTS "${HAGEMI_EMBEDDED_RESOURCE_DIR}/payload.rc")
   message(FATAL_ERROR "Generated payload resources missing")
