@@ -42,6 +42,17 @@ SYSTEM_DLL_ALLOWLIST: frozenset[str] = frozenset(
         "version.dll",
         "winhttp.dll",
         "ws2_32.dll",
+        # Actual x86/x64 hosted preview imports; verify the explicit names
+        # on hosted Windows with verify_preview_system_dependencies.ps1.
+        "api-ms-win-shcore-scaling-l1-1-1.dll",
+        "d2d1.dll",
+        "d3d11.dll",
+        "dbghelp.dll",
+        "dcomp.dll",
+        "dwrite.dll",
+        "dxgi.dll",
+        "msimg32.dll",
+        "wininet.dll",
         # Explicit core API-Set contracts used by MSVC / MinGW C++ runtimes.
         "api-ms-win-core-console-l1-1-0.dll",
         "api-ms-win-core-errorhandling-l1-1-0.dll",

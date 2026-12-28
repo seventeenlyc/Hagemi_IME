@@ -53,6 +53,23 @@ class PreviewDependencyAuditTests(unittest.TestCase):
         self.assertEqual(report["finding_count"], 0)
         self.assertEqual(report["asset_count"], 4)
 
+    def test_actual_windows_system_imports_exact_names_and_no_shadowing(self) -> None:
+        names = [
+            "api-ms-win-shcore-scaling-l1-1-1.dll", "d2d1.dll", "d3d11.dll",
+            "dbghelp.dll", "dcomp.dll", "dwrite.dll", "dxgi.dll", "msimg32.dll", "wininet.dll",
+        ]
+        for arch in ("x86", "x64"):
+            with self.subTest(arch=arch):
+                app = {"path": arch + "/app.dll", "arch": arch,
+                       "imports": names[:5], "delay_imports": names[5:]}
+                self.assertEqual(audit.audit_manifest({"assets": [app]})["status"], "pass")
+                shadows = [{"path": arch + "/" + name, "arch": arch} for name in names]
+                result = audit.audit_manifest({"assets": [app] + shadows})
+                self.assertEqual(sum(f["code"] == "SYSTEM_NAME_COLLISION" for f in result["findings"]), 9)
+                invalid = dict(app, imports=["api-ms-win-shcore-scaling-l1-1-9.dll", "d2d2.dll"])
+                result = audit.audit_manifest({"assets": [invalid]})
+                self.assertEqual(sum(f["code"] == "MISSING_DEPENDENCY" for f in result["findings"]), 2)
+
     def test_cross_arch_import_rejected(self) -> None:
         manifest = {
             "assets": [
