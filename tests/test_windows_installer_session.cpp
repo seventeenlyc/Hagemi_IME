@@ -65,20 +65,26 @@ struct Child {
     }
   }
 };
-std::unique_ptr<Child> launch(const fs::path& parent,const std::wstring& start,const std::wstring& release,const std::wstring& acquired){
+std::unique_ptr<Child> launch(const fs::path& parent,const std::wstring& start,const std::wstring& release,const std::wstring& acquired,const std::wstring& ready){
   wchar_t exe[32768]{};
   const auto n=GetModuleFileNameW(nullptr,exe,32768);check(n>0&&n<32768,"child exe");
-  std::wstring cmd=L"\""+std::wstring(exe,n)+L"\" --race \""+parent.wstring()+L"\" \""+start+L"\" \""+release+L"\" \""+acquired+L"\"";
+  std::wstring cmd=L"\""+std::wstring(exe,n)+L"\" --race \""+parent.wstring()+L"\" \""+start+L"\" \""+release+L"\" \""+acquired+L"\" \""+ready+L"\"";
   STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
   check(CreateProcessW(exe,cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)!=FALSE,"create race child");
   Handle thread(pi.hThread);return std::make_unique<Child>(pi.hProcess);
 }
-int race_child(const fs::path& parent,const wchar_t* start,const wchar_t* release,const wchar_t* acquired){
+int race_child(const fs::path& parent,const wchar_t* start,const wchar_t* release,const wchar_t* acquired,const wchar_t* ready){
   const auto scratch=parent.parent_path();
   if(parent.filename()!=L"race"||scratch.parent_path()!=fs::path(env(L"RUNNER_TEMP"))||
      scratch.filename().wstring().find(L"hagemi-session-")!=0)return 93;
-  Handle go(OpenEventW(SYNCHRONIZE,FALSE,start)),done(OpenEventW(SYNCHRONIZE,FALSE,release)),won(OpenEventW(EVENT_MODIFY_STATE,FALSE,acquired));
-  if(!go.value||!done.value||!won.value||WaitForSingleObject(go.value,20000)!=WAIT_OBJECT_0)return 90;
+  const auto open_event=[](DWORD access,const wchar_t* name){
+    const auto raw=OpenEventW(access,FALSE,name);
+    return Handle(raw?raw:INVALID_HANDLE_VALUE);
+  };
+  auto go=open_event(SYNCHRONIZE,start),done=open_event(SYNCHRONIZE,release),
+       won=open_event(EVENT_MODIFY_STATE,acquired),is_ready=open_event(EVENT_MODIFY_STATE,ready);
+  if(!go.valid()||!done.valid()||!won.valid()||!is_ready.valid()||
+     !SetEvent(is_ready.value)||WaitForSingleObject(go.value,20000)!=WAIT_OBJECT_0)return 90;
   FixtureEffects effects(Operation::fresh);
   auto backend=LeasedBackend::open(parent,effects);
   if(!backend)return 11;
@@ -96,11 +102,20 @@ void race_first_creation(const fs::path& parent){
   directory(parent);const auto root=parent/L"HagemiIME";
   const auto nonce=std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
   const auto start_name=L"Local\\HagemiSessionGo-"+nonce,release_name=L"Local\\HagemiSessionDone-"+nonce,acquired_name=L"Local\\HagemiSessionAcquired-"+nonce;
-  Handle start(CreateEventW(nullptr,TRUE,FALSE,start_name.c_str()));const auto e1=GetLastError();
-  Handle release(CreateEventW(nullptr,TRUE,FALSE,release_name.c_str()));const auto e2=GetLastError();
-  Handle acquired(CreateEventW(nullptr,TRUE,FALSE,acquired_name.c_str()));const auto e3=GetLastError();
-  check(start.value&&release.value&&acquired.value&&e1!=ERROR_ALREADY_EXISTS&&e2!=ERROR_ALREADY_EXISTS&&e3!=ERROR_ALREADY_EXISTS,"unique race events");
-  auto a=launch(parent,start_name,release_name,acquired_name),b=launch(parent,start_name,release_name,acquired_name);
+  const auto ready_a_name=L"Local\\HagemiSessionReadyA-"+nonce,ready_b_name=L"Local\\HagemiSessionReadyB-"+nonce;
+  const auto new_event=[](const std::wstring& name){
+    const auto raw=CreateEventW(nullptr,TRUE,FALSE,name.c_str());
+    const auto error=GetLastError();
+    Handle handle(raw?raw:INVALID_HANDLE_VALUE);
+    check(handle.valid()&&error!=ERROR_ALREADY_EXISTS,"unique race event");
+    return handle;
+  };
+  auto start=new_event(start_name),release=new_event(release_name),acquired=new_event(acquired_name),
+       ready_a=new_event(ready_a_name),ready_b=new_event(ready_b_name);
+  auto a=launch(parent,start_name,release_name,acquired_name,ready_a_name),
+       b=launch(parent,start_name,release_name,acquired_name,ready_b_name);
+  const HANDLE ready_events[]{ready_a.value,ready_b.value};
+  check(WaitForMultipleObjects(2,ready_events,TRUE,20000)==WAIT_OBJECT_0,"both children not ready");
   check(SetEvent(start.value)!=FALSE,"start race");
   const HANDLE children[]{a->process.value,b->process.value};
   const auto first=WaitForMultipleObjects(2,children,FALSE,20000);
@@ -191,7 +206,7 @@ int wmain(int argc,wchar_t** argv){
   try{
     check(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_OS")==L"Windows"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted"&&
           env(L"GITHUB_REPOSITORY")==L"seventeenlyc/Hagemi_IME","hosted only");
-    if(argc==6&&std::wstring_view(argv[1])==L"--race")return race_child(argv[2],argv[3],argv[4],argv[5]);
+    if(argc==7&&std::wstring_view(argv[1])==L"--race")return race_child(argv[2],argv[3],argv[4],argv[5],argv[6]);
     check(argc==1,"unexpected fixture arguments");
     const auto candidate=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-session-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
     check(CreateDirectoryW(candidate.c_str(),nullptr)!=FALSE,"fixture ownership");owned=candidate;
