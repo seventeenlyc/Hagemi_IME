@@ -4,6 +4,8 @@ on:
     branches: ["ai/**", main]
     paths:
       - "src/installer_session/**"
+      - "src/installer_generation/**"
+      - "src/installer_payload/**"
       - "src/installer_root/**"
       - "src/installer_journal/**"
       - "src/installer_transaction/**"
@@ -14,6 +16,8 @@ on:
     branches: [main]
     paths:
       - "src/installer_session/**"
+      - "src/installer_generation/**"
+      - "src/installer_payload/**"
       - "src/installer_root/**"
       - "src/installer_journal/**"
       - "src/installer_transaction/**"
