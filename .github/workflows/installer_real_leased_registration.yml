@@ -1,0 +1,125 @@
+name: Actual preview lease-bound registration
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-051-REAL-LEASED-REGISTRATION"]
+  pull_request:
+    branches: [main]
+    paths:
+      - tests/test_real_preview_generation_move.cpp
+      - tests/real_preview_generation/**
+      - .github/workflows/installer_real_leased_registration.yml
+      - native/HagemiRegistrationBackend.hpp
+      - native/HagemiRegistrationObserver.hpp
+      - native/HagemiRegistrationTool.cpp
+      - docs/INSTALLER_REAL_LEASED_REGISTRATION.md
+      - src/installer_generation/**
+      - src/installer_journal/**
+      - src/installer_root/**
+      - src/installer_payload/**
+      - scripts/prepare_installer_generation.py
+permissions:
+  contents: read
+jobs:
+  actual-hosted-preview:
+    # One immutable, independently reviewed artifact, only for this task branch.
+    # Its 30-day retention is not a permanent regression dependency for other PRs.
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-051-REAL-LEASED-REGISTRATION' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-051-REAL-LEASED-REGISTRATION')
+    runs-on: windows-2022
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BASE_SHA: e8b582996d39167b86c328e8f36d7f7d804a8f3d4591213961ea2c219cfe8985
+      PREVIEW_SHA256: 6b5176ec93dc1e04f7d82e4cd91de891ff862fec30fc6bfab4e48cab08f9e807
+      EXPECTED_MANIFEST_SHA256: f817cea97354deefc1c8cd807838e8309626b7ad77ec2101b3044a9631196080
+    steps:
+      - name: Checkout exact SHA-256-aware revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Independently fetch exact source base for license and data locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/hagemi-047-baseline"
+          mkdir "$base"
+          git -C "$base" init --object-format=sha256
+          git -C "$base" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$base" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$base" checkout --detach FETCH_HEAD
+          test "$(git -C "$base" rev-parse HEAD)" = "$BASE_SHA"
+      - name: Download verified previous main-run preview
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: preview-e8b582996d39167b86c328e8f36d7f7d804a8f3d4591213961ea2c219cfe8985
+          path: ${{ runner.temp }}/hagemi-047-preview
+          github-token: ${{ github.token }}
+          run-id: 52245111765
+      - name: Audit and stage actual ZIP bytes (preview-only)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'hagemi-047-preview/HagemiIME-preview-e8b582996d39-windows-x86-x64.zip'
+          $base = Join-Path $env:RUNNER_TEMP 'hagemi-047-baseline'
+          $stage = Join-Path $env:RUNNER_TEMP 'hagemi-047-staging'
+          $report = Join-Path $env:RUNNER_TEMP 'hagemi-047-staging.json'
+          python scripts/prepare_installer_generation.py --zip $zip --expected-zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --repo-root $base --staging-dir $stage --mode preview-only --report-out $report
+          if ($LASTEXITCODE -ne 0) { throw 'Actual preview staging audit failed' }
+          $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          $manifest = Join-Path $stage 'generation.manifest'
+          if ($result.status -ne 'pass' -or $result.scope -ne 'preview_physical_staging_audit_only' -or $result.mode -ne 'preview-only' -or $result.commit -cne $env:BASE_SHA -or $result.input_zip_sha256 -cne $env:PREVIEW_SHA256 -or ($result.staging_created -isnot [bool]) -or (-not $result.staging_created) -or ($result.production_release_ready -isnot [bool]) -or ($result.corresponding_source_verified -isnot [bool]) -or ($result.complete_distribution_verified -isnot [bool]) -or $result.static_data_count -ne 68 -or $result.pe_asset_count -ne 11 -or $result.license_text_count -ne 6 -or $result.asset_count -ne 85 -or $result.production_release_ready -ne $false -or $result.corresponding_source_verified -ne $false -or $result.complete_distribution_verified -ne $false -or (Get-FileHash -Algorithm SHA256 $manifest).Hash.ToLowerInvariant() -ne $result.manifest_sha256 -or $result.manifest_sha256 -cne $env:EXPECTED_MANIFEST_SHA256) {
+            throw 'Actual staging report contract mismatch'
+          }
+          Write-Output 'Actual hosted preview staging: 11 PE + 68 data + 6 license = 85 assets verified; preview-only.'
+          Write-Output ("Generation manifest SHA-256: " + $result.manifest_sha256)
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+      - name: Verify physical move and native registration rollback under exclusive lease
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path $env:RUNNER_TEMP 'hagemi-047-native-build'
+          cmake -S tests/real_preview_generation -B $build -A x64 -DHAGEMI_REAL_PREVIEW_REGISTRATION_FIXTURE=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Native fixture configure failed' }
+          $probe = Join-Path $env:RUNNER_TEMP 'hagemi-047-junction'
+          $target = Join-Path $probe 'target'
+          $alias = Join-Path $probe 'alias'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          try {
+            New-Item -ItemType Directory -Path $target | Out-Null
+            Set-Content -LiteralPath (Join-Path $target 'sentinel.txt') -Value 'junction-safe' -Encoding ascii
+            New-Item -ItemType Junction -Path $alias -Target $target | Out-Null
+            foreach ($config in @('Debug','Release')) {
+              cmake --build $build --config $config --parallel 2
+              if ($LASTEXITCODE -ne 0) { throw "Native fixture build failed: $config" }
+              ctest --test-dir $build -C $config --verbose --no-tests=error
+              if ($LASTEXITCODE -ne 0) { throw "Actual preview native registration/move failed: $config" }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $alias) { [IO.Directory]::Delete($alias) }
+            if ((Get-Content -LiteralPath (Join-Path $target 'sentinel.txt')) -cne 'junction-safe') {
+              throw 'Junction target sentinel changed'
+            }
+            Remove-Item -LiteralPath $probe -Recurse
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: real-preview-registration-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/hagemi-047-staging.json
+            ${{ runner.temp }}/hagemi-047-staging/generation.manifest
+          if-no-files-found: error
+          retention-days: 7
