@@ -6,6 +6,8 @@
 #include "../HagemiProductIdentity.hpp"
 #include <windows.h>
 #include <sddl.h>
+#include <aclapi.h>
+#include <shlobj.h>
 #include <iostream>
 #include <fstream>
 #include <iterator>
@@ -98,6 +100,63 @@ bool success(HANDLE child,DWORD ms){
   DWORD code=1;
   return WaitForSingleObject(child,ms)==WAIT_OBJECT_0&&GetExitCodeProcess(child,&code)&&code==0;
 }
+bool installed_access(HANDLE token,const fs::path& active,const hagemi::installer_generation::Manifest& manifest){
+  HANDLE impersonation_raw=nullptr;
+  if(!DuplicateTokenEx(token,TOKEN_QUERY,nullptr,SecurityImpersonation,TokenImpersonation,&impersonation_raw))return false;
+  Handle impersonation(impersonation_raw);
+  const auto check=[&](const fs::path& relative,bool executable){
+    Handle file(CreateFileW((active/relative).c_str(),READ_CONTROL,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(!file.valid()||!canonical_handle(file.value,active/relative,false))return false;
+    PSECURITY_DESCRIPTOR descriptor=nullptr;
+    if(GetSecurityInfo(file.value,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|
+        DACL_SECURITY_INFORMATION,nullptr,nullptr,nullptr,nullptr,&descriptor)!=ERROR_SUCCESS||!descriptor)return false;
+    struct FreeDescriptor{PSECURITY_DESCRIPTOR value;~FreeDescriptor(){LocalFree(value);}} free{descriptor};
+    GENERIC_MAPPING mapping{FILE_GENERIC_READ,FILE_GENERIC_WRITE,FILE_GENERIC_EXECUTE,FILE_ALL_ACCESS};
+    auto grants=[&](DWORD mask,bool expected){
+      DWORD granted=0, size=1024;BOOL allowed=FALSE;
+      alignas(PRIVILEGE_SET) BYTE privileges[1024]{};
+      MapGenericMask(&mask,&mapping);
+      return AccessCheck(descriptor,impersonation.value,mask,&mapping,
+          reinterpret_cast<PRIVILEGE_SET*>(privileges),&size,&granted,&allowed)&&
+          (allowed!=FALSE)==expected&&(!expected||(granted&mask)==mask);
+    };
+    return grants(GENERIC_READ,true)&&grants(FILE_EXECUTE,executable)&&
+           grants(FILE_WRITE_DATA,false)&&grants(FILE_APPEND_DATA,false)&&
+           grants(DELETE,false)&&grants(WRITE_DAC,false)&&grants(WRITE_OWNER,false);
+  };
+  unsigned pe=0,data=0;
+  for(const auto& entry:manifest.files){
+    const auto path=hagemi::installer_generation::win_detail::native_path(entry.path);
+    const auto arch=path.parent_path().wstring(),ext=path.extension().wstring();
+    using hagemi::installer_root::detail::equal_name;
+    const bool executable=(equal_name(arch,L"x64")||equal_name(arch,L"x86"))&&
+                          (equal_name(ext,L".exe")||equal_name(ext,L".dll"));
+    if(!check(path,executable)){std::cerr<<"Installed ACL access policy mismatch\n";return false;}
+    executable?++pe:++data;
+  }
+  if(pe!=11||data!=74||!check(L"generation.manifest",false))return false;
+  std::cout<<"Installed ordinary-token access: 11 PE RX, 74 data/license + manifest R, writes/delete/ACL changes denied PASS\n";
+  return true;
+}
+// Establish the product-owned user folder using the same limited token that
+// will run the runtime. Never create it with the elevated supervisor.
+bool prepare_user_data(){
+  HANDLE raw=nullptr;
+  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&raw))return false;
+  Handle token(raw);
+  if(!medium_no_admin(token.value))return false;
+  PWSTR roaming=nullptr;
+  if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&roaming))||!roaming)return false;
+  fs::path parent(roaming);CoTaskMemFree(roaming);
+  const auto create=[](const fs::path& path){
+    if(!CreateDirectoryW(path.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return false;
+    Handle h(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
+    return h.valid()&&canonical_handle(h.value,path,true);
+  };
+  return create(parent/L"HagemiIME")&&create(parent/L"HagemiIME"/L"Rime");
+}
 // Connect only for server identity, no data or commands. Identification
 // QoS prevents a pipe server from impersonating the elevated test supervisor.
 enum class PipeIdentity { absent, owned, foreign, unavailable };
@@ -114,6 +173,8 @@ PipeIdentity pipe_identity(const std::wstring& name,DWORD wanted){
 }
 int wmain(int argc,wchar_t** argv){
   const bool preflight=argc==2&&std::wstring_view(argv[1])==L"--preflight";
+  if(argc==2&&std::wstring_view(argv[1])==L"--prepare-user")
+    return hosted()&&prepare_user_data()?0:2;
   if((argc!=1&&!preflight)||!hosted()||!session::program_files_detail::elevated_installer())return 2;
   auto parent=session::ProgramFilesParent::open();if(!parent)return 3;
   const auto root=parent->path()/L"HagemiIME",active=root/L"active";
@@ -138,7 +199,7 @@ int wmain(int argc,wchar_t** argv){
   Handle host_file(CreateFileW(host.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
       FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
   if(!host_file.valid()||!canonical_handle(host_file.value,host,false))return 6;
-  auto limited=limited_token();if(!limited)return 7;
+  auto limited=limited_token();if(!limited||!installed_access(limited->value,active,proof->manifest()))return 7;
   // Explicitly disable any offline-provider synthetic override. The actual
   // installed runtime uses its default local Rime data and real user profile.
   if(!SetEnvironmentVariableW(L"HAGEMI_HOSTED_OFFLINE_SMOKE",L"1")||
@@ -157,6 +218,8 @@ int wmain(int argc,wchar_t** argv){
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   if(!job.valid()||!job.value||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return 11;
+  auto prepare=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
+  if(!prepare||!success(prepare->value,15000)){std::cerr<<"Ordinary-token isolated user-data preparation failed\n";return 12;}
   auto deployer=start(limited->value,job.value,deploy,L"/deploy",runtime);
   if(!deployer){std::cerr<<"Actual deployer launch failed\n";return 12;}
   if(!success(deployer->value,90000)){

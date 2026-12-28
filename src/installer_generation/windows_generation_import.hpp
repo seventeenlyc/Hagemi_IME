@@ -26,7 +26,17 @@ inline bool create_protected_directory(const fs::path& path){
   return security.initialize(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)")&&
          CreateDirectoryW(path.c_str(),&security.attributes)!=FALSE;
 }
-inline bool copy_verified_member(const fs::path& source,const fs::path& dest,std::uint64_t expected){
+// Only authenticated direct x86/x64 PE payload names receive ordinary-user
+// execute rights. Data and manifests remain read-only; SYSTEM/admin retain
+// exclusive modification, ownership and deletion permissions.
+inline bool runtime_member(const fs::path& relative){
+  const auto arch=relative.parent_path().wstring();
+  const auto ext=relative.extension().wstring();
+  using hagemi::installer_root::detail::equal_name;
+  return (equal_name(arch,L"x64")||equal_name(arch,L"x86"))&&
+         (equal_name(ext,L".exe")||equal_name(ext,L".dll"));
+}
+inline bool copy_verified_member(const fs::path& source,const fs::path& dest,std::uint64_t expected,bool runtime=false){
   using hagemi::installer_root::detail::canonical_handle;
   Handle in(CreateFileW(source.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                       FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
@@ -34,7 +44,8 @@ inline bool copy_verified_member(const fs::path& source,const fs::path& dest,std
   if(!in.valid()||!canonical_handle(in.value,source,false)||!GetFileSizeEx(in.value,&size)||
      size.QuadPart<=0||static_cast<std::uint64_t>(size.QuadPart)!=expected)return false;
   Descriptor security;
-  if(!security.initialize(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GR;;;BU)"))return false;
+  if(!security.initialize(runtime?L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;BU)":
+                                    L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GR;;;BU)"))return false;
   Handle out(CreateFileW(dest.c_str(),GENERIC_WRITE|FILE_READ_ATTRIBUTES,0,&security.attributes,CREATE_NEW,
                         FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr));
   if(!out.valid()||!canonical_handle(out.value,dest,false))return false;
@@ -96,7 +107,7 @@ inline bool import_incoming_generation(const hagemi::installer_root::InstallLeas
       if(member.directory&&!create_protected_directory(scratch/win_detail::native_path(member.path)))return false;
     for(const auto& entry:source.manifest().files){
       const auto relative=win_detail::native_path(entry.path);
-      if(!copy_verified_member(*from/relative,scratch/relative,entry.bytes))return false;
+      if(!copy_verified_member(*from/relative,scratch/relative,entry.bytes,runtime_member(relative)))return false;
 #ifdef HAGEMI_INCOMING_IMPORT_FIXTURE
       if(fixture_fail_after_first_copy){++fixture_copy_failure_hits;return false;}
 #endif
