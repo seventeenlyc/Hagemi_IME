@@ -328,7 +328,11 @@ Copy-Item -LiteralPath $dll64 -Destination $renamed64
 Copy-Item -LiteralPath $dll32 -Destination $renamed32
 # Production mutation is not yet enabled and the test-only helper is gated.
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
-if ((Run-RegistrationFixture $fixtureExe @('register')) -eq 0) { throw 'Fixture guard failed' }
+if ((Run-RegistrationFixture $fixtureExe @('register')) -ne 65) { throw 'Fixture guard failed' }
+if ((Run-RegistrationFixture $fixtureExe @('observe-active')) -ne 65) { throw 'Active observer fixture guard failed' }
+foreach ($verb in @('observe-active','register-active','unregister-active')) {
+    if ((Run-RegistrationFixture $prodExe @($verb)) -ne 64) { throw "Production active fixture verb accepted: $verb" }
+}
 foreach ($verb in @('register','unregister')) {
     if ((Run-RegistrationFixture $prodExe @($verb)) -ne 65 -or
         !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stderr.txt') -SimpleMatch 'production registration mutation disabled' -Quiet)) {
@@ -336,9 +340,112 @@ foreach ($verb in @('register','unregister')) {
     }
 }
 Assert-CleanRegistration
+function Assert-ActiveObservation {
+    param([string]$Expected64,[string]$Expected86,[string]$ExpectedProfile,[int]$ExpectedCode)
+    $rc = Run-RegistrationFixture $fixtureExe @('observe-active')
+    if ($rc -ne $ExpectedCode) { throw "Active registration observer returned $rc instead of $ExpectedCode" }
+    $observed = Get-Content -LiteralPath (Join-Path $installFixture 'fixture-stdout.txt') -Raw | ConvertFrom-Json
+    if ($observed.x64 -ne $Expected64 -or $observed.x86 -ne $Expected86 -or $observed.profile -ne $ExpectedProfile) {
+        throw 'Unexpected active registry observation'
+    }
+    Write-Host "Active registry observation $Expected64/$Expected86/$ExpectedProfile PASS"
+}
+# Create only a new leaf. RegCreateKeyEx reports if an existing registry
+# key was merely opened; such a key must never be written or cleaned up.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+public static class HagemiFixtureNewRegistryKey {
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int RegCreateKeyExW(SafeRegistryHandle parent, string path, uint reserved,
+        string className, uint options, uint access, IntPtr security, out IntPtr result, out uint disposition);
+    public static RegistryKey CreateNew(RegistryKey parent, string path, RegistryView view) {
+        IntPtr result;
+        uint disposition;
+        uint viewFlag = view == RegistryView.Registry64 ? 0x100u : 0x200u;
+        int status = RegCreateKeyExW(parent.Handle, path, 0, null, 0, 0x2001fu | viewFlag,
+            IntPtr.Zero, out result, out disposition);
+        if (status != 0) throw new System.ComponentModel.Win32Exception(status);
+        var handle = new SafeRegistryHandle(result, true);
+        if (disposition != 1) { handle.Dispose(); return null; }
+        try { return RegistryKey.FromHandle(handle, view); }
+        catch { handle.Dispose(); throw; }
+    }
+}
+'@
+function Test-OwnedObserverShadow {
+    param([Microsoft.Win32.RegistryKey]$Key,[string]$Marker,[string]$Token)
+    if ($null -eq $Key -or $Key.SubKeyCount -ne 0 -or $Key.ValueCount -ne 1) { return $false }
+    if ($Key.GetValueNames()[0] -cne $Marker) { return $false }
+    return ($Key.GetValueKind($Marker) -eq [Microsoft.Win32.RegistryValueKind]::String -and
+        $Key.GetValue($Marker,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -ceq $Token)
+}
+function Assert-ActiveUserShadowRefused {
+    param([string]$View,[string]$Kind)
+    Assert-CleanRegistration
+    $user = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,[Microsoft.Win32.RegistryView]$View)
+    $shadowPath = if ($Kind -eq 'COM') { "Software\Classes\CLSID\$clsid" } else { "Software\Microsoft\CTF\TIP\$clsid" }
+    $marker = 'HagemiObserverFixtureSentinel'
+    $token = [guid]::NewGuid().ToString('N')
+    $created = $false
+    try {
+        $prior = $user.OpenSubKey($shadowPath)
+        if ($null -ne $prior) { $prior.Dispose(); throw 'User shadow already existed' }
+        $key = [HagemiFixtureNewRegistryKey]::CreateNew($user,$shadowPath,[Microsoft.Win32.RegistryView]$View)
+        if ($null -eq $key) { throw 'User shadow creation raced with another key' }
+        try {
+            $key.SetValue($marker,$token,[Microsoft.Win32.RegistryValueKind]::String)
+            $created = $true
+            $collision = [HagemiFixtureNewRegistryKey]::CreateNew($user,$shadowPath,[Microsoft.Win32.RegistryView]$View)
+            if ($null -ne $collision) { $collision.Dispose(); throw 'Existing user shadow was accepted as new' }
+            if (!(Test-OwnedObserverShadow $key $marker $token)) { throw 'Existing marker changed after rejected creation' }
+            # Same textual contents with a different kind must not qualify for cleanup.
+            $key.SetValue($marker,$token,[Microsoft.Win32.RegistryValueKind]::ExpandString)
+            if (Test-OwnedObserverShadow $key $marker $token) { throw 'Wrong marker kind accepted for cleanup' }
+            $key.SetValue($marker,$token,[Microsoft.Win32.RegistryValueKind]::String)
+            if (!(Test-OwnedObserverShadow $key $marker $token)) { throw 'Expected marker not restored' }
+        } finally { $key.Dispose() }
+        $code = Run-RegistrationFixture $fixtureExe @('observe-active')
+        if ($code -ne 66) { throw 'Active observer accepted a user shadow' }
+        $observed = Get-Content -LiteralPath (Join-Path $installFixture 'fixture-stdout.txt') -Raw | ConvertFrom-Json
+        if ($Kind -eq 'COM') {
+            $selected = if ($View -eq 'Registry64') { $observed.x64 } else { $observed.x86 }
+            if ($selected -ne 'foreign' -or $observed.profile -ne 'absent') { throw 'COM shadow not recognized' }
+        } elseif ($observed.x64 -ne 'absent' -or $observed.x86 -ne 'absent' -or $observed.profile -ne 'unknown') {
+            throw 'TIP shadow not recognized'
+        }
+        if ((Run-RegistrationFixture $fixtureExe @('register-active') 120) -ne 67 -or
+            !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stdout.txt') -SimpleMatch '"refused"' -Quiet)) {
+            throw 'Active registration did not refuse the user shadow'
+        }
+        $key = $user.OpenSubKey($shadowPath)
+        if ($null -eq $key) { throw 'User shadow was removed' }
+        try { if (!(Test-OwnedObserverShadow $key $marker $token)) { throw 'User shadow was changed' } }
+        finally { $key.Dispose() }
+        Write-Host "Active registry observer $Kind $View user shadow refusal PASS"
+    } finally {
+        try {
+            if ($created) {
+                $key = $user.OpenSubKey($shadowPath)
+                if ($null -ne $key) {
+                    try { $owned = Test-OwnedObserverShadow $key $marker $token }
+                    finally { $key.Dispose() }
+                    if ($owned) { $user.DeleteSubKey($shadowPath,$false) }
+                    else { throw 'Unexpected user shadow state; leave for runner disposal' }
+                }
+            }
+        } finally { $user.Dispose() }
+    }
+    Assert-CleanRegistration
+}
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
 try {
     Require-Code (Run-RegistrationFixture $fixtureExe @('status')) 'Initial clean registration status'
+    $activeSlot = Join-Path $installFixture 'active'
+    if (Test-Path -LiteralPath $activeSlot) { throw 'Active slot unexpectedly present' }
+    Assert-ActiveObservation 'absent' 'absent' 'absent' 0
     $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '1'
     $rc = Run-RegistrationFixture $fixtureExe @('register') 120
     $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
@@ -350,6 +457,7 @@ try {
     Require-Code (Run-RegistrationFixture $fixtureExe @('register') 120) 'Paired registration transaction'
     Assert-RegisteredDll 'Registry64' $renamed64
     Assert-RegisteredDll 'Registry32' $renamed32
+    Assert-ActiveObservation 'foreign' 'foreign' 'owned' 66
     # A synthetic extra profile must not allow shared TIP deletion.
     $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
     $extraPath = "Software\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000409"
@@ -359,6 +467,7 @@ try {
         $extra = $machine.CreateSubKey($extraPath)
         $extra.Dispose()
         try {
+            Assert-ActiveObservation 'foreign' 'foreign' 'unknown' 66
             if ((Run-RegistrationFixture $fixtureExe @('unregister')) -ne 67) { throw 'Unexpected profile did not refuse unregistration' }
             $extra = $machine.OpenSubKey($extraPath)
             if ($null -eq $extra) { throw 'Unexpected profile was deleted' }
@@ -374,6 +483,25 @@ try {
     Require-Code (Run-RegistrationFixture $fixtureExe @('unregister')) 'Unregistration idempotence'
     Assert-CleanRegistration
     Require-Code (Run-Bounded $smoke @('--absent')) 'Product class absent after paired unregistration'
+    # Only after verified absence, place the already built fixture payload in
+    # the fixed active slot. No production path or real user data is touched.
+    New-Item -ItemType Directory -Path $activeSlot | Out-Null
+    Move-Item -LiteralPath $abi64 -Destination $activeSlot
+    Move-Item -LiteralPath $abi32 -Destination $activeSlot
+    $active64 = Join-Path $activeSlot 'x64\HagemiIMEx64.dll'
+    $active32 = Join-Path $activeSlot 'x86\HagemiIME.dll'
+    Assert-ActiveObservation 'absent' 'absent' 'absent' 0
+    foreach ($view in @('Registry64','Registry32')) {
+        foreach ($kind in @('COM','TIP')) { Assert-ActiveUserShadowRefused $view $kind }
+    }
+    Require-Code (Run-RegistrationFixture $fixtureExe @('register-active') 120) 'Active slot paired registration fixture'
+    Assert-RegisteredDll 'Registry64' $active64
+    Assert-RegisteredDll 'Registry32' $active32
+    Assert-ActiveObservation 'owned' 'owned' 'owned' 0
+    Require-Code (Run-RegistrationFixture $fixtureExe @('unregister-active') 120) 'Active slot paired unregistration fixture'
+    Assert-CleanRegistration
+    Assert-ActiveObservation 'absent' 'absent' 'absent' 0
+    Require-Code (Run-Bounded $smoke @('--absent')) 'Active slot final product class absent'
 } finally {
     # Read-only evidence limited to product-specific registry keys on this
     # disposable hosted runner; print key paths and value names, not data.
