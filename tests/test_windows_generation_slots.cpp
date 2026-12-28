@@ -272,6 +272,31 @@ void terminal_cleanup(const fs::path& base,Operation operation,bool committed){
    check(value=="keep-extra","foreign sentinel changed");}
   check(DeleteFileW((obsolete/L"sentinel-extra.bin").c_str())!=FALSE,"remove only owned fixture sentinel");
   verify_refusal();
+  const auto sample=obsolete/L"bin"/L"sample.bin";
+  const auto alternate=fs::path(sample.wstring()+L":fixture-extra");
+  {
+    Handle stream(CreateFileW(alternate.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+    check(stream.valid(),"owned alternate stream");
+    DWORD written=0;check(WriteFile(stream.value,"keep-stream",11,&written,nullptr)&&written==11,"alternate stream write");
+  }
+  check(cleanup()==CleanupOutcome::refused,"alternate stream permitted cleanup");
+  {std::ifstream in(alternate,std::ios::binary);check(bool(in),"alternate stream missing");
+   const std::string content((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+   check(content=="keep-stream","alternate stream modified");}
+  check(read_bytes()==bytes,"alternate stream changed journal");
+  check(DeleteFileW(alternate.c_str())!=FALSE,"remove only owned extra stream");
+  verify_refusal();
+  // A partial inventory, as could remain after an ambiguous deletion,
+  // cannot authorize another cleanup. The surviving manifest stays exact.
+  const auto manifest_path=obsolete/L"generation.manifest";
+  const auto& image=has_parked?old:next;
+  check(DeleteFileW(sample.c_str())!=FALSE,"create owned partial inventory");
+  check(cleanup()==CleanupOutcome::refused&&!fs::exists(sample),"partial cleanup retried");
+  {std::ifstream in(manifest_path,std::ios::binary);check(bool(in),"partial manifest removed");
+   const std::string content((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+   check(content==image.manifest,"partial manifest modified");}
+  check(read_bytes()==bytes,"partial cleanup changed journal");
+  verify_active();file(sample,image.data);verify_refusal();
   {
     Handle blocked(CreateFileW((obsolete/L"bin"/L"sample.bin").c_str(),GENERIC_READ,FILE_SHARE_READ,
                    nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));

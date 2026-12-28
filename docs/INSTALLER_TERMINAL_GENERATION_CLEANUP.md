@@ -31,6 +31,6 @@ post-state verification and the existing recovery model's done verdict.
 
 Hosted Windows tests exercise committed/reverted cases for all three
 operations, absent obsolete slot, invalid digest/record/registration,
-unexpected file and locked member refusal, exact retained active contents
+unexpected file, alternate stream, partial inventory and locked member refusal, exact retained active contents
 and terminal record, physical deletion and replay refusal. Registration
 observations are synthetic, no actual registration or user data access.
