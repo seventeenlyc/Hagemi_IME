@@ -159,6 +159,36 @@ $removedJournal=(Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algor
 Invoke-Setup @('--uninstall')
 Assert-Removed
 if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $removedJournal){throw 'Idempotent uninstall mutated journal'}
+# A remove nonce never owns an installation source, even if a matching
+# complete inventory appears at the deterministic name.
+$oldRecord=Get-Content -LiteralPath (Join-Path $root 'journal.v1')
+if($oldRecord.Count -ne 8 -or $oldRecord[1] -cne 'r' -or $oldRecord[5] -cnotmatch '^[0-9a-f]{32}$'){throw 'Unexpected removal journal'}
+$unowned=Join-Path $program ('HagemiIME.Payload-'+$oldRecord[5])
+if(Test-Path -LiteralPath $unowned){throw 'Unexpected removal-nonce source preexists'}
+Copy-Item -LiteralPath (Split-Path $Manifest) -Destination $unowned -Recurse
+$unownedMembers=@(Get-ChildItem -LiteralPath $unowned -Recurse -File -Force)
+if($unownedMembers.Count -ne 86 -or (Get-FileHash -LiteralPath (Join-Path $unowned 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $knownDigest){throw 'Foreign fixture inventory'}
+# Match the original protected source ownership and DACL, not just its names.
+$dirSecurity=[Security.AccessControl.DirectorySecurity]::new()
+$dirSecurity.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)')
+$fileSecurity=[Security.AccessControl.FileSecurity]::new()
+$fileSecurity.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GR;;;BU)')
+Set-Acl -LiteralPath $unowned -AclObject $dirSecurity
+foreach($directory in @(Get-ChildItem -LiteralPath $unowned -Recurse -Directory -Force)){Set-Acl -LiteralPath $directory.FullName -AclObject $dirSecurity}
+foreach($member in $unownedMembers){Set-Acl -LiteralPath $member.FullName -AclObject $fileSecurity}
+$reference=Split-Path $Manifest
+foreach($member in $unownedMembers){
+  $relative=$member.FullName.Substring($unowned.Length+1)
+  if((Get-FileHash -LiteralPath $member.FullName -Algorithm SHA256).Hash -cne
+     (Get-FileHash -LiteralPath (Join-Path $reference $relative) -Algorithm SHA256).Hash){throw 'Foreign clone bytes differ'}
+}
+Invoke-Setup @('--install') 6
+Invoke-Setup @('--uninstall') 6
+if(@(Get-ChildItem -LiteralPath $unowned -Recurse -File -Force).Count -ne 86){throw 'Removal nonce source was deleted'}
+if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $removedJournal){throw 'Unowned source mutated removal journal'}
+# Remove only the test-owned clone and only after retention was established.
+Remove-Item -LiteralPath $unowned -Recurse
+Write-Output 'Remove nonce cannot authorize cleanup despite matching source inventory'
 # Real first cleanup refusal: a held file denies DELETE, leaving all 85 assets
 # and manifest intact. Repeated install must report pending until the exact
 # source is disposable, and must not rewrite the committed journal.
@@ -186,15 +216,47 @@ Write-Output 'Actual held source and extra member rejected; exact cleanup retry 
 
 Assert-Registration $true
 Assert-Payload
+if(-not ('HostedSetupRegistryFixture' -as [type])){Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class HostedSetupRegistryFixture {
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int RegCreateKeyExW(SafeRegistryHandle parent, string name, uint reserved,
+        string cls, uint options, uint access, IntPtr security, out SafeRegistryHandle result, out uint disposition);
+    public static void CreateNew(SafeRegistryHandle parent, string name) {
+        SafeRegistryHandle result;
+        uint disposition;
+        int rc = RegCreateKeyExW(parent, name, 0, null, 0, 0x20019, IntPtr.Zero, out result, out disposition);
+        using(result) {
+            if(rc != 0 || disposition != 1) throw new InvalidOperationException("Fixture key is not newly created");
+        }
+    }
+}
+'@
+}
 $machine=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
 $tip=$machine.OpenSubKey("$tipKey\LanguageProfile",$true)
 try{
-  $bad=$tip.CreateSubKey('0x00000409');$bad.Dispose()
+  if($tip.GetSubKeyNames() -contains '0x00000409'){throw 'Unexpected fixture language already present'}
+  # The clean disposable runner, owned product root and exact preceding
+  # observation exclude an existing key. Use only the new empty leaf.
+  [HostedSetupRegistryFixture]::CreateNew($tip.Handle,'0x00000409')
+  $bad=$tip.OpenSubKey('0x00000409')
+  if($null -eq $bad){throw 'Fixture key missing'}
+  if($bad.SubKeyCount -ne 0 -or $bad.ValueCount -ne 0){$bad.Dispose();throw 'Unexpected nonempty fixture language'}
+  $bad.Dispose()
   $failed=$false
-  try{Assert-Registration $true}catch{$failed=$true}
+  try{Assert-Registration $true}catch{
+    if($_.Exception.Message -notlike 'Wrong language set *'){throw}
+    $failed=$true
+  }
   if(-not $failed){throw 'External observer accepted extra language'}
   Invoke-Setup @('--install') 4
-  $tip.DeleteSubKeyTree('0x00000409')
+  $bad=$tip.OpenSubKey('0x00000409')
+  if($null -eq $bad){throw 'Fixture language disappeared'}
+  try{if($bad.SubKeyCount -ne 0 -or $bad.ValueCount -ne 0){throw 'Fixture language changed'}}finally{$bad.Dispose()}
+  $tip.DeleteSubKey('0x00000409',$true)
 }finally{$tip.Dispose();$machine.Dispose()}
 Assert-Registration $true
 Invoke-Setup @('--uninstall')

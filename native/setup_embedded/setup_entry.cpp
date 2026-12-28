@@ -76,6 +76,9 @@ bool source_cleared(const session::ProgramFilesParent& parent,const Record& reco
   const auto source=source_for(parent,record.nonce);
   const auto attrs=GetFileAttributesW(source.c_str());
   if(attrs==INVALID_FILE_ATTRIBUTES)return GetLastError()==ERROR_FILE_NOT_FOUND;
+  // Only fresh transactions with this exact embedded incoming image created a
+  // source. Removal and foreign-version records never authorize its deletion.
+  if(record.operation!=Operation::fresh||record.incoming_digest!=se::generated::manifest_digest)return false;
   return se::cleanup_owned(source,manifest);
 }
 Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manifest){
@@ -148,7 +151,10 @@ Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& man
   if(old.status!=txn::ReadStatus::present||!old.record)return Exit::blocked;
   const auto retained=terminal_active_digest(*old.record);
   if(!retained)return Exit::blocked;
-  if(*retained=="-")return terminal_done(*backend,*old.record,Phase::committed)?Exit::ok:Exit::blocked;
+  if(*retained=="-"){
+    if(!terminal_done(*backend,*old.record,Phase::committed))return Exit::blocked;
+    return source_cleared(parent,*old.record,manifest)?Exit::ok:Exit::cleanup_pending;
+  }
   if(*retained!=digest)return Exit::blocked;
   if(!source_cleared(parent,*old.record,manifest))return Exit::cleanup_pending;
   const auto id=nonce();if(!id)return Exit::blocked;
