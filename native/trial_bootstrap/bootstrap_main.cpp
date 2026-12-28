@@ -40,7 +40,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
   // reopen a user path, and never request another elevation or launch a
   // service/deployer while elevated.
   const int choice=MessageBoxW(nullptr,
-      L"托管验证用离线安装包\n是：安装或修复\n否：卸载（先从托盘退出输入法）\n取消：不修改系统。",
+      L"托管验证用离线安装包\n是：安装或验证现有安装\n否：卸载（先从托盘退出输入法）\n取消：不修改系统。",
       L"Hagemi IME",MB_YESNOCANCEL|MB_DEFBUTTON3|MB_ICONINFORMATION);
   if(choice==IDCANCEL)return 0;
   if(choice!=IDYES&&choice!=IDNO)return static_cast<int>(Exit::invalid);

@@ -174,6 +174,25 @@ jobs:
             }
           }
           Invoke-Owned $runner @('--preflight') 30
+          # Simulated original Weasel data, never touch a preexisting path.
+          # Dedicated disposable hosted machine; marker is created once.
+          $originalUser = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)) 'Rime'
+          $originalProgram = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'Rime'
+          foreach($root in @($originalUser,$originalProgram)){
+            if(Test-Path -LiteralPath $root){throw 'Existing original product path refused for isolated fixture'}
+          }
+          [void](New-Item -ItemType Directory -Path $originalUser -ErrorAction Stop)
+          [void](New-Item -ItemType Directory -Path $originalProgram -ErrorAction Stop)
+          $originalMarkers = @((Join-Path $originalUser 'hagemi-original-sentinel.bin'),(Join-Path $originalProgram 'hagemi-original-sentinel.bin'))
+          $originalHashes = @{}
+          foreach($marker in $originalMarkers){
+            $stream = [IO.File]::Open($marker,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try{
+              $bytes=[Text.Encoding]::UTF8.GetBytes("original-weasel-fixture-"+[Guid]::NewGuid().ToString('N'))
+              $stream.Write($bytes,0,$bytes.Length)
+            }finally{$stream.Dispose()}
+            $originalHashes[$marker]=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+          }
           $ownedJournal = $null
           $lockedLog = $null
           $lockedPath = $null
@@ -245,6 +264,10 @@ jobs:
           $userMarker = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)) 'HagemiIME/Rime/hosted-fixture.txt'
           if((Get-Content -LiteralPath $userMarker -Raw) -cne 'owned-hosted-fixture'){throw 'User data sentinel changed'}
           Write-Output 'Dual-view registry and generation absence plus existing user sentinel preserved PASS' 
+          foreach($marker in $originalMarkers){
+            if((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash -cne $originalHashes[$marker]){throw 'Original Weasel fixture contents changed'}
+          }
+          Write-Output 'Original simulated Weasel program and user-data sentinel hashes unchanged PASS' 
           Write-Output 'Actual exclusive diagnostic read failure did not skip owned uninstall PASS'
           Write-Output 'Installed ordinary-user runtime actual offline TSF path succeeded and setup removed product'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
