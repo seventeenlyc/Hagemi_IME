@@ -20,9 +20,10 @@ bool smoke_mode = false;
 bool e2e_mode = false;
 bool selection_mode = false;
 bool hotkey_mode = false;
+bool offline_mode = false;
 void trace(const char* stage) {
     if (!smoke_mode) return;
-    HANDLE file = CreateFileW(e2e_mode ? L"hagemi_e2e_host.trace" : L"hagemi_scope_smoke.trace", FILE_APPEND_DATA, FILE_SHARE_READ,
+    HANDLE file = CreateFileW(offline_mode ? L"hagemi_installed_offline.trace" : (e2e_mode ? L"hagemi_e2e_host.trace" : L"hagemi_scope_smoke.trace"), FILE_APPEND_DATA, FILE_SHARE_READ,
                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
     DWORD written = 0;
@@ -157,6 +158,38 @@ bool hosted_e2e() {
         GetEnvironmentVariableW(L"GITHUB_ACTIONS",value,32)==4 && wcscmp(value,L"true")==0 &&
         GetEnvironmentVariableW(L"GITHUB_REPOSITORY",repo,128)>0 && wcscmp(repo,L"seventeenlyc/Hagemi_IME")==0;
 }
+bool hosted_offline() {
+    wchar_t value[32]{},repo[128]{};
+    if(GetEnvironmentVariableW(L"HAGEMI_HOSTED_OFFLINE_SMOKE",value,32)!=1||value[0]!=L'1'||
+       GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",value,32)!=13||wcscmp(value,L"github-hosted")!=0||
+       GetEnvironmentVariableW(L"GITHUB_ACTIONS",value,32)!=4||wcscmp(value,L"true")!=0||
+       GetEnvironmentVariableW(L"GITHUB_REPOSITORY",repo,128)==0||wcscmp(repo,L"seventeenlyc/Hagemi_IME")!=0)
+        return false;
+    if((GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",value,32)==1&&value[0]==L'1')||
+       (GetEnvironmentVariableW(L"HAGEMI_LOCAL_MOCK_PREVIEW",value,32)==1&&value[0]==L'1'))return false;
+    HANDLE token=nullptr;
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return false;
+    TOKEN_ELEVATION elevation{};DWORD got=0;
+    const bool not_elevated=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&got)&&
+                           got==sizeof(elevation)&&elevation.TokenIsElevated==0;
+    alignas(DWORD) BYTE sid[SECURITY_MAX_SID_SIZE]{};DWORD size=sizeof(sid);
+    BOOL admin=TRUE;
+    const bool standard=CreateWellKnownSid(WinBuiltinAdministratorsSid,nullptr,sid,&size)&&
+        CheckTokenMembership(nullptr,sid,&admin)&&!admin;
+    alignas(void*) BYTE integrity[256]{};
+    const bool medium=GetTokenInformation(token,TokenIntegrityLevel,integrity,sizeof(integrity),&got)&&
+                      got<=sizeof(integrity)&&got>=sizeof(TOKEN_MANDATORY_LABEL)&&[&]{
+      const auto* label=reinterpret_cast<TOKEN_MANDATORY_LABEL*>(integrity);
+      if(!IsValidSid(label->Label.Sid))return false;
+      const auto count=*GetSidSubAuthorityCount(label->Label.Sid);
+      if(!count)return false;
+      const auto rid=*GetSidSubAuthority(label->Label.Sid,count-1);
+      return rid>=SECURITY_MANDATORY_MEDIUM_RID&&rid<SECURITY_MANDATORY_HIGH_RID;
+    }();
+    CloseHandle(token);
+    return not_elevated&&standard&&medium;
+}
+bool authorized_e2e(){return offline_mode?hosted_offline():hosted_e2e();}
 std::string bridge_trace() {
     std::ifstream f("hagemi_e2e_bridge.trace",std::ios::binary);
     return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};
@@ -175,7 +208,7 @@ bool pump(DWORD millis, HWND target) {
     return true;
 }
 int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
-    if (!hosted_e2e() || GetForegroundWindow()!=window ||
+    if (!authorized_e2e() || GetForegroundWindow()!=window ||
         !pump_and_probe(manager,client,chat,IS_CHAT,true)) return 10;
     ITfInputProcessorProfileMgr* profiles=nullptr;
     if(FAILED(CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,
@@ -230,8 +263,12 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     // No user machine, clipboard, real text, or global hook is involved.
     auto own_foreground=[&]() {
         DWORD pid=0;
-        return hosted_e2e() && GetForegroundWindow()==window && GetFocus()==chat &&
-            GetWindowThreadProcessId(window,&pid) && pid==GetCurrentProcessId();
+        DWORD edit_pid=0;CLSID current{};BOOL focused=FALSE;
+        return authorized_e2e() && GetForegroundWindow()==window && GetFocus()==chat &&
+            GetWindowThreadProcessId(window,&pid) && pid==GetCurrentProcessId() &&
+            GetWindowThreadProcessId(chat,&edit_pid) && edit_pid==pid &&
+            (!offline_mode||(manager->IsThreadFocus(&focused)==S_OK&&focused&&
+                 keys->GetForeground(&current)==S_OK&&IsEqualCLSID(current,kWeaselClsid)));
     };
     const auto pump_keys=[&](DWORD duration) {
         const auto end=GetTickCount64()+duration;
@@ -270,7 +307,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         return own_foreground();
     };
     const auto press=[&](WORD vk,DWORD hold) {
-        if(!own_foreground() || (vk!='N' && vk!='I' && vk!=VK_SPACE)) return false;
+        if(!own_foreground() || (vk!='N' && vk!='I' && vk!=VK_SPACE)) {trace("pre-key focus or TSF identity unproven");return false;}
         // Abort rather than modify any modifier or toggle state. Release the
         // exact synthetic key even if focus is lost after its down event.
         if ((GetAsyncKeyState(VK_SHIFT)&0x8000) || (GetAsyncKeyState(VK_CONTROL)&0x8000) ||
@@ -285,7 +322,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         return held && pump_keys(70);
     };
     const auto run_start=bridge_trace().size();
-    if ((selection_mode || hotkey_mode) && GetWindowTextLengthW(chat)!=0) {
+    if ((selection_mode || hotkey_mode || offline_mode) && GetWindowTextLengthW(chat)!=0) {
         trace("fresh selection fixture unexpectedly nonempty");
         keys->Release(); cleanup(); return 19;
     }
@@ -294,8 +331,31 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     std::snprintf(log,sizeof(log),"IsThreadFocus HRESULT=0x%08lx focused=%d",static_cast<unsigned long>(focusHr),tsfFocus);
     trace(log);
     int result=0;
-    if (!press('N',70)) result=15;
+    if(offline_mode){
+        bool stable=false;
+        for(unsigned attempt=0;attempt<30;++attempt){
+            if(GetForegroundWindow()!=window||GetFocus()!=chat)break;
+            if(own_foreground()&&pump_keys(100)){stable=true;break;}
+            if(!pump(100,chat))break;
+        }
+        if(!stable){trace("offline pre-key readiness did not stabilize");result=15;}
+    }
+    if (!result && !press('N',70)) result=15;
     if (!result && !press('I',170)) result=16;
+    if(offline_mode) {
+        if(!result&&(!own_foreground()||!press(VK_SPACE,70)||!own_foreground()))result=26;
+        wchar_t typed[16]{};
+        if(!result&&(GetWindowTextW(chat,typed,16)!=1||wcscmp(typed,L"你")!=0))result=27;
+        if(!result&&(!own_foreground()||!press('N',70)||!press('I',100)||!press(VK_SPACE,70)||!own_foreground()))result=28;
+        if(!result&&(GetWindowTextW(chat,typed,16)!=2||wcscmp(typed,L"你你")!=0))result=29;
+        if(!result){
+            SetFocus(password);
+            if(GetFocus()!=password||own_foreground())result=30;
+            else trace("Owned Edit focus loss refused before any key");
+        }
+        if(!result)trace("Actual installed offline TSF two native text commits, medium non-elevated token, no fixture AI PASS");
+        keys->Release();cleanup();return result;
+    }
     if (!result) {
         const auto observed=bridge_trace();
         const auto specific=observed.find("worker expected ni result",run_start);
@@ -434,15 +494,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, INT show) {
     int argc = 0;
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 64;
+    offline_mode = argc==2 && std::wcscmp(argv[1],L"--installed-offline-smoke")==0;
     selection_mode = argc==2 && std::wcscmp(argv[1],L"--selection-smoke")==0;
     hotkey_mode = argc==2 && std::wcscmp(argv[1],L"--hotkey-smoke")==0;
-    e2e_mode = selection_mode || hotkey_mode || (argc == 2 && std::wcscmp(argv[1], L"--e2e-smoke") == 0);
+    e2e_mode = offline_mode || selection_mode || hotkey_mode || (argc == 2 && std::wcscmp(argv[1], L"--e2e-smoke") == 0);
     smoke_mode = e2e_mode || (argc == 2 && std::wcscmp(argv[1], L"--scope-smoke") == 0);
     const bool unexpected = argc != 1 && !smoke_mode;
     LocalFree(argv);
-    if (unexpected || (e2e_mode && !hosted_e2e())) return 64;
+    if (unexpected || (e2e_mode && !authorized_e2e())) return 64;
     if (smoke_mode) SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    trace(hotkey_mode ? "hotkey-smoke entered" : (selection_mode ? "selection-smoke entered" : (e2e_mode ? "e2e-smoke entered" : "scope-smoke entered")));
+    trace(offline_mode?"installed-offline-smoke entered":hotkey_mode ? "hotkey-smoke entered" : (selection_mode ? "selection-smoke entered" : (e2e_mode ? "e2e-smoke entered" : "scope-smoke entered")));
 
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     trace("CoInitializeEx returned");
