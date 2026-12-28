@@ -1,5 +1,6 @@
 #include "../src/installer_session/windows_installer_session.hpp"
 #include "../src/installer_session/registration_evidence.hpp"
+#include "../src/installer_session/windows_generation_effects.hpp"
 #include <type_traits>
 #include <fstream>
 #include <iostream>
@@ -345,6 +346,132 @@ void known_folder_parent(){
   check(GetFileAttributesW(product.c_str())==before,"read-only parent proof changed product");
   std::cout<<"native x64 Program Files parent identity and effective ACL PASS (read-only)\n";
 }
+
+using hagemi::installer_session::GenerationEffects;
+using hagemi::installer_session::RegistrationPort;
+using hagemi::installer_generation::VerifiedGeneration;
+std::string hash_bytes(std::string_view bytes){
+  hagemi::installer_payload::Digest digest{};
+  check(hagemi::installer_generation::win_detail::hash_manifest_bytes(bytes,digest),"fixture hash");
+  constexpr char hex[]="0123456789abcdef";
+  std::string out;
+  for(auto byte:digest){out+=hex[byte>>4];out+=hex[byte&15];}
+  return out;
+}
+struct PhysicalImage{
+  std::string payload,manifest,digest;
+  explicit PhysicalImage(std::string value):payload(std::move(value)),
+    manifest("HAGEMI-GENERATION-1\n"+hash_bytes(payload)+"\t"+std::to_string(payload.size())+"\tbin/payload.bin\n"),
+    digest(hash_bytes(manifest)){}
+  void create(const fs::path& path)const{
+    directory(path);directory(path/L"bin");
+    protected_file(path/L"bin"/L"payload.bin",payload,true);
+    protected_file(path/L"generation.manifest",manifest,true);
+  }
+};
+struct RegistrationFixture final:RegistrationPort{
+  using Ownership=hagemi::installer::Ownership;
+  using Profile=hagemi::installer::Profile;
+  using Evidence=hagemi::installer::Snapshot;
+  using Request=hagemi::installer::Request;
+  using Result=hagemi::installer::Result;
+  fs::path root;
+  bool registered=false,partial=false,fail_after_effect=false;
+  unsigned calls=0;
+  RegistrationFixture(const fs::path& expected,bool is_registered):root(expected),registered(is_registered){}
+  Evidence inspect(const Lease& lease)override{
+    check(lease.held_root_path()&&*lease.held_root_path()==root&&!Lease::try_acquire(root),
+          "registration observer lacks actual lease");
+    if(partial)return {Ownership::owned,Ownership::absent,Profile::unknown};
+    return registered?Evidence{Ownership::owned,Ownership::owned,Profile::owned}:
+                      Evidence{Ownership::absent,Ownership::absent,Profile::absent};
+  }
+  Result apply_pair(const Lease& lease,const Proof& proof,Request request)override{
+    (void)inspect(lease);
+    check(proof.manifest().files.size()==1,"registration did not borrow whole active proof");
+    Handle writer(CreateFileW((root/L"active"/L"bin"/L"payload.bin").c_str(),GENERIC_WRITE,
+        FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+    check(!writer.valid(),"active proof did not prevent write at registration effect");
+    check(!MoveFileExW((root/L"active").c_str(),(root/L"unexpected").c_str(),0),"active proof did not prevent rename");
+    check(!partial&&registered==(request==Request::uninstall),"unexpected paired action");
+    ++calls;registered=request==Request::install;
+    return fail_after_effect?Result::failed_not_restored:Result::applied;
+  }
+};
+void physical_transaction(const fs::path& parent,Operation op,bool reverse){
+  const PhysicalImage old("previous"),next("incoming");
+  directory(parent);const auto root=parent/L"HagemiIME";
+  RegistrationFixture port(root,op!=Operation::fresh);
+  Record initial=first(op);
+  initial.previous_digest=op==Operation::fresh?"-":old.digest;
+  initial.incoming_digest=op==Operation::remove?"-":next.digest;
+  GenerationEffects effects(initial.previous_digest,initial.incoming_digest,port);
+  auto b=LeasedBackend::open(parent,effects);check(bool(b),"physical transaction lease");
+  if(op!=Operation::fresh)old.create(root/L"active");
+  if(op!=Operation::remove)next.create(root/L"staged");
+  auto bad=initial;
+  if(op==Operation::remove)bad.previous_digest=std::string(64,'a');
+  else bad.incoming_digest=std::string(64,'a');
+  check(begin(*b,bad)==TickResult::blocked&&b->read().status==ReadStatus::absent,"wrong trusted digest created record");
+  port.partial=true;
+  check(begin(*b,initial)==TickResult::blocked&&b->read().status==ReadStatus::absent,"partial registration created record");
+  port.partial=false;
+  check(begin(*b,initial)==TickResult::progressed,"physical durable begin");
+  // Advance all real effects, but interrupt before committing, so rollback
+  // uses the same durable coordinator and reverses every completed effect.
+  for(unsigned tick=0;tick<30;++tick){
+    const auto current=b->read();
+    check(current.record.has_value(),"physical journal missing");
+    if(current.record->phase==Phase::ready&&current.record->completed==step_count(op))break;
+    check(advance(*b)==TickResult::progressed,"physical forward advance");
+    check(tick!=29,"physical forward did not converge");
+  }
+  const auto before=b->read();
+  check(before.record&&before.record->phase==Phase::ready&&before.record->completed==step_count(op),"physical forward not complete");
+  check(port.calls==(op==Operation::upgrade?2u:1u),"paired forward actions skipped");
+  if(reverse){
+    check(request_rollback(*b)==TickResult::progressed,"physical rollback intent");
+    // Reacquire the same on-disk record and continue; no simulated journal.
+    b.reset();b=LeasedBackend::open(parent,effects);check(bool(b),"physical rollback reacquire");
+  }
+  drive(*b);
+  const auto terminal=b->read();
+  check(terminal.record&&terminal.record->phase==(reverse?Phase::reverted:Phase::committed),"physical terminal record");
+  const auto expected_active=reverse?initial.previous_digest:initial.incoming_digest;
+  check(port.registered==(expected_active!="-"),"physical registration outcome");
+  check(expected_active=="-"?!fs::exists(root/L"active"):bool(VerifiedGeneration::open(root/L"active",expected_active)),
+        "physical active generation");
+  check(!fs::exists(root/L"parked")&&!fs::exists(root/L"staged"),"physical terminal cleanup incomplete");
+  const auto journal=read_text(root/L"journal.v1");
+  const auto calls=port.calls;
+  check(advance(*b)==TickResult::done&&port.calls==calls&&read_text(root/L"journal.v1")==journal,"physical terminal replay");
+  check(calls==(op==Operation::upgrade?2u:1u)*(reverse?2u:1u),"paired reverse actions skipped");
+}
+void physical_ambiguous_registration(const fs::path& parent){
+  const PhysicalImage next("incoming");directory(parent);const auto root=parent/L"HagemiIME";
+  RegistrationFixture port(root,false);
+  auto initial=first(Operation::fresh);initial.incoming_digest=next.digest;
+  GenerationEffects effects(initial.previous_digest,initial.incoming_digest,port);
+  auto b=LeasedBackend::open(parent,effects);check(bool(b),"ambiguous transaction lease");
+  next.create(root/L"staged");
+  check(begin(*b,initial)==TickResult::progressed,"ambiguous begin");
+  for(unsigned i=0;i<4;++i)check(advance(*b)==TickResult::progressed,"publish/registration intent");
+  const auto pending=b->read();
+  check(pending.record&&pending_step(*pending.record)==Step::register_incoming,"expected registration intent");
+  const auto journal=read_text(root/L"journal.v1");
+  port.fail_after_effect=true;
+  check(advance(*b)==TickResult::blocked&&port.registered&&port.calls==1&&
+        read_text(root/L"journal.v1")==journal,"ambiguous paired result acknowledged");
+  check(bool(VerifiedGeneration::open(root/L"active",next.digest)),"active proof lost");
+  port.fail_after_effect=false;port.partial=true;
+  check(advance(*b)==TickResult::blocked&&request_rollback(*b)==TickResult::blocked&&port.calls==1&&
+        read_text(root/L"journal.v1")==journal,"partial result authorized retry");
+  b.reset();b=LeasedBackend::open(parent,effects);check(bool(b),"ambiguous reopen");
+  port.partial=false;drive(*b);
+  const auto final=b->read();
+  check(port.calls==1&&final.record&&final.record->phase==Phase::committed,"ambiguous action replayed after evidence recovered");
+}
+
 int wmain(int argc,wchar_t** argv){
   fs::path owned;
   try{
@@ -358,6 +485,12 @@ int wmain(int argc,wchar_t** argv){
     const auto candidate=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-session-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
     check(CreateDirectoryW(candidate.c_str(),nullptr)!=FALSE,"fixture ownership");owned=candidate;
     race_first_creation(owned/L"race");
+    for(auto op:{Operation::fresh,Operation::upgrade,Operation::remove})
+      for(bool reverse:{false,true})
+        physical_transaction(owned/(L"physical-"+std::to_wstring(static_cast<unsigned>(op))+
+          (reverse?L"-reverse":L"-commit")),op,reverse);
+    physical_ambiguous_registration(owned/L"physical-ambiguous");
+    std::cout<<"actual physical generation coordinator six cycles and ambiguous registration recovery PASS (paired registration synthetic)\n";
     registration_evidence_blocks_coordinator(owned/L"registration-evidence");
     transaction(owned/L"fresh",Operation::fresh,false);
     transaction(owned/L"upgrade",Operation::upgrade,true);
