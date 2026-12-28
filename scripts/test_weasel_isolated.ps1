@@ -329,6 +329,10 @@ Copy-Item -LiteralPath $dll32 -Destination $renamed32
 # Production mutation is not yet enabled and the test-only helper is gated.
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
 if ((Run-RegistrationFixture $fixtureExe @('register')) -eq 0) { throw 'Fixture guard failed' }
+if ((Run-RegistrationFixture $fixtureExe @('observe-active')) -eq 0) { throw 'Active observer fixture guard failed' }
+foreach ($verb in @('observe-active','register-active','unregister-active')) {
+    if ((Run-RegistrationFixture $prodExe @($verb)) -ne 64) { throw "Production active fixture verb accepted: $verb" }
+}
 foreach ($verb in @('register','unregister')) {
     if ((Run-RegistrationFixture $prodExe @($verb)) -ne 65 -or
         !(Select-String -LiteralPath (Join-Path $installFixture 'fixture-stderr.txt') -SimpleMatch 'production registration mutation disabled' -Quiet)) {
@@ -336,9 +340,22 @@ foreach ($verb in @('register','unregister')) {
     }
 }
 Assert-CleanRegistration
+function Assert-ActiveObservation {
+    param([string]$Expected64,[string]$Expected86,[string]$ExpectedProfile,[int]$ExpectedCode)
+    $rc = Run-RegistrationFixture $fixtureExe @('observe-active')
+    if ($rc -ne $ExpectedCode) { throw "Active registration observer returned $rc instead of $ExpectedCode" }
+    $observed = Get-Content -LiteralPath (Join-Path $installFixture 'fixture-stdout.txt') -Raw | ConvertFrom-Json
+    if ($observed.x64 -ne $Expected64 -or $observed.x86 -ne $Expected86 -or $observed.profile -ne $ExpectedProfile) {
+        throw 'Unexpected active registry observation'
+    }
+    Write-Host "Active registry observation $Expected64/$Expected86/$ExpectedProfile PASS"
+}
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
 try {
     Require-Code (Run-RegistrationFixture $fixtureExe @('status')) 'Initial clean registration status'
+    $activeSlot = Join-Path $installFixture 'active'
+    if (Test-Path -LiteralPath $activeSlot) { throw 'Active slot unexpectedly present' }
+    Assert-ActiveObservation 'absent' 'absent' 'absent' 0
     $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '1'
     $rc = Run-RegistrationFixture $fixtureExe @('register') 120
     $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
@@ -350,6 +367,7 @@ try {
     Require-Code (Run-RegistrationFixture $fixtureExe @('register') 120) 'Paired registration transaction'
     Assert-RegisteredDll 'Registry64' $renamed64
     Assert-RegisteredDll 'Registry32' $renamed32
+    Assert-ActiveObservation 'foreign' 'foreign' 'owned' 66
     # A synthetic extra profile must not allow shared TIP deletion.
     $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
     $extraPath = "Software\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000409"
@@ -359,6 +377,7 @@ try {
         $extra = $machine.CreateSubKey($extraPath)
         $extra.Dispose()
         try {
+            Assert-ActiveObservation 'foreign' 'foreign' 'unknown' 66
             if ((Run-RegistrationFixture $fixtureExe @('unregister')) -ne 67) { throw 'Unexpected profile did not refuse unregistration' }
             $extra = $machine.OpenSubKey($extraPath)
             if ($null -eq $extra) { throw 'Unexpected profile was deleted' }
@@ -374,6 +393,22 @@ try {
     Require-Code (Run-RegistrationFixture $fixtureExe @('unregister')) 'Unregistration idempotence'
     Assert-CleanRegistration
     Require-Code (Run-Bounded $smoke @('--absent')) 'Product class absent after paired unregistration'
+    # Only after verified absence, place the already built fixture payload in
+    # the fixed active slot. No production path or real user data is touched.
+    New-Item -ItemType Directory -Path $activeSlot | Out-Null
+    Move-Item -LiteralPath $abi64 -Destination $activeSlot
+    Move-Item -LiteralPath $abi32 -Destination $activeSlot
+    $active64 = Join-Path $activeSlot 'x64\HagemiIMEx64.dll'
+    $active32 = Join-Path $activeSlot 'x86\HagemiIME.dll'
+    Assert-ActiveObservation 'absent' 'absent' 'absent' 0
+    Require-Code (Run-RegistrationFixture $fixtureExe @('register-active') 120) 'Active slot paired registration fixture'
+    Assert-RegisteredDll 'Registry64' $active64
+    Assert-RegisteredDll 'Registry32' $active32
+    Assert-ActiveObservation 'owned' 'owned' 'owned' 0
+    Require-Code (Run-RegistrationFixture $fixtureExe @('unregister-active') 120) 'Active slot paired unregistration fixture'
+    Assert-CleanRegistration
+    Assert-ActiveObservation 'absent' 'absent' 'absent' 0
+    Require-Code (Run-Bounded $smoke @('--absent')) 'Active slot final product class absent'
 } finally {
     # Read-only evidence limited to product-specific registry keys on this
     # disposable hosted runner; print key paths and value names, not data.
