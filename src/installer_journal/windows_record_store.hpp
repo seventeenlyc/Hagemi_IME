@@ -4,6 +4,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
+#include "../installer_root/windows_protected_root.hpp"
 #include <filesystem>
 #include <limits>
 #include <utility>
@@ -12,6 +14,7 @@
 namespace hagemi::install_journal {
 enum class ReadState { absent, valid_record, blocked };
 enum class WriteState { applied, refused, ambiguous };
+enum class StoreSecurity { caller_owned_fixture, protected_product };
 struct ReadResult {
   ReadState state;
   std::optional<Record> record;
@@ -21,12 +24,16 @@ inline bool same_record(const Record& a,const Record& b) {
 }
 // For an existing exclusively owned local directory only. This class is
 // not an elevated installer entry point. Production must additionally prove
-// root ACL/ownership and hold the product-wide transaction lock. It never
+// root ACL/ownership and hold the product-wide transaction lock. The
+// protected_product mode additionally validates the root and record security
+// and gives each temporary record an explicit protected ACL. It still MUST
+// be used with an independently authenticated root and exclusive lease. It never
 // creates, removes, repairs or follows an arbitrary path, and leaves a
 // stranded temporary record for explicit recovery instead of deleting it.
 class WindowsRecordStore {
  public:
-  explicit WindowsRecordStore(std::filesystem::path root) : root_(std::move(root)) {}
+  explicit WindowsRecordStore(std::filesystem::path root, StoreSecurity security=StoreSecurity::caller_owned_fixture)
+      :root_(std::move(root)),security_(security) {}
   ReadResult read() const noexcept {
     try {
       const auto root_id=inspect_root();
@@ -44,7 +51,15 @@ class WindowsRecordStore {
       const auto bytes=encode(next);
       if (!bytes||inspect_root()!=root_id) return WriteState::refused;
       const auto tmp=temp(),dest=record_path();
-      const auto raw=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
+      hagemi::installer_root::detail::SecurityMemory descriptor;
+      SECURITY_ATTRIBUTES security_attributes{};
+      if(security_==StoreSecurity::protected_product){
+        if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)",SDDL_REVISION_1,&descriptor.value,nullptr))return WriteState::refused;
+        security_attributes={static_cast<DWORD>(sizeof(security_attributes)),descriptor.value,FALSE};
+      }
+      const auto raw=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,
+                                  descriptor.value?&security_attributes:nullptr,CREATE_NEW,
                                   FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr);
       const auto create_error=raw==INVALID_HANDLE_VALUE?GetLastError():ERROR_SUCCESS;
       Handle h(raw);
@@ -71,6 +86,7 @@ class WindowsRecordStore {
  private:
   using Path=std::filesystem::path;
   Path root_;
+  StoreSecurity security_;
   struct Handle {
     HANDLE h;
     explicit Handle(HANDLE value):h(value){}
@@ -120,13 +136,15 @@ class WindowsRecordStore {
     std::optional<DirectoryId> result;
     for(const auto& part:root_.relative_path()) {
       current/=part;
-      Handle h(CreateFileW(current.c_str(),FILE_READ_ATTRIBUTES,
+      const bool secure_final=security_==StoreSecurity::protected_product&&current==root_;
+      Handle h(CreateFileW(current.c_str(),FILE_READ_ATTRIBUTES|(secure_final?READ_CONTROL:0u),
           FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
           FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
       BY_HANDLE_FILE_INFORMATION info{};
       if(!h.valid()||!GetFileInformationByHandle(h.get(),&info)||
          (info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)||
-         !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)) return std::nullopt;
+         !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)||
+         (secure_final&&!hagemi::installer_root::detail::protected_security(h.get(),true))) return std::nullopt;
       std::array<wchar_t,32768> final{};
       const auto n=GetFinalPathNameByHandleW(h.get(),final.data(),static_cast<DWORD>(final.size()),
                                             FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
@@ -156,6 +174,9 @@ class WindowsRecordStore {
     if(GetFileType(h.get())!=FILE_TYPE_DISK||!GetFileInformationByHandle(h.get(),&info)||
        (info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||
        info.nNumberOfLinks!=1||info.nFileSizeHigh!=0||!info.nFileSizeLow||info.nFileSizeLow>256) return blocked();
+    if(security_==StoreSecurity::protected_product&&
+       (!hagemi::installer_root::detail::canonical_handle(h.get(),path,false)||
+        !hagemi::installer_root::detail::protected_security(h.get(),true)))return blocked();
     std::array<char,257> bytes{};
     DWORD got=0;
     if(!ReadFile(h.get(),bytes.data(),static_cast<DWORD>(bytes.size()),&got,nullptr)||got!=info.nFileSizeLow) return blocked();
