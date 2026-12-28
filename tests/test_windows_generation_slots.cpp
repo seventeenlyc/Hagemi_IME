@@ -47,11 +47,15 @@ std::string sha(std::string_view bytes){
 }
 struct FixtureImage{
   std::string data,manifest,digest;
-  explicit FixtureImage(std::string bytes):data(std::move(bytes)),
-    manifest("HAGEMI-GENERATION-1\n"+sha(data)+"\t"+std::to_string(data.size())+"\tbin/sample.bin\n"),
-    digest(sha(manifest)){}
+  bool two_members;
+  explicit FixtureImage(std::string bytes,bool second=false):data(std::move(bytes)),
+    manifest("HAGEMI-GENERATION-1\n"+sha(data)+"\t"+std::to_string(data.size())+"\tbin/sample.bin\n"+
+        (second?sha("second")+"\t6\tbin/second.bin\n":"")),
+    digest(sha(manifest)),two_members(second){}
   void make(const fs::path& p)const{
-    dir(p);dir(p/L"bin");file(p/L"bin"/L"sample.bin",data);file(p/L"generation.manifest",manifest);
+    dir(p);dir(p/L"bin");file(p/L"bin"/L"sample.bin",data);
+    if(two_members)file(p/L"bin"/L"second.bin","second");
+    file(p/L"generation.manifest",manifest);
   }
 };
 std::optional<Image> registration_absent(){return Image::absent;}
@@ -312,6 +316,94 @@ void terminal_cleanup(const fs::path& base,Operation operation,bool committed){
   auto after=slot_detail::inspect_all(root,terminal);
   check(recover(terminal,after.snapshot(snapshot.registration))==Recovery::done,"terminal cleanup not recognized");
 }
+void terminal_cleanup_fault(const fs::path& base,unsigned mode){
+  const FixtureImage old("previous",true),next("incoming",true);
+  dir(base);const auto root=base/L"HagemiIME";dir(root);file(root/L"hagemi-install.lock","",true);
+  auto lease=InstallLease::try_acquire(root);check(lease.has_value(),"fault cleanup lease");
+  WindowsRecordStore store(root,StoreSecurity::protected_product);
+  auto r=initial(Operation::upgrade,old,next);write_record(store,std::nullopt,r);
+  while(r.completed<step_count(r.operation)){
+    const auto p=*intent(r,*expected(r.operation,r.completed));write_record(store,r,p);
+    const auto d=*complete(p,*expected(r.operation,r.completed+1));write_record(store,p,d);r=d;
+  }
+  const auto terminal=*finish(r,*expected(r.operation,r.completed));write_record(store,r,terminal);
+  const auto snapshot=*expected(terminal.operation,terminal.completed);
+  check(snapshot.active==Image::incoming&&snapshot.parked==Image::previous&&snapshot.staged==Image::absent,
+        "fault fixture layout");
+  old.make(root/L"parked");next.make(root/L"active");
+  const auto obsolete=root/L"parked";
+  const auto read_file=[&](const fs::path& path){
+    std::ifstream in(path,std::ios::binary);check(bool(in),"fault fixture file unreadable");
+    return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+  };
+  const auto bytes=read_file(root/L"journal.v1");
+  check(bytes==*encode(terminal),"fault fixture journal");
+  const auto good=[&]()->std::optional<Image>{return snapshot.registration;};
+  const auto preserved=[&](){
+    check(read_file(root/L"journal.v1")==bytes,"fault changed journal bytes");
+    auto state=store.read();
+    check(state.record&&same_record(*state.record,terminal),"fault changed durable record");
+    check(VerifiedGeneration::open(root/L"active",next.digest).has_value(),"fault changed active");
+    check(!fs::exists(root/L"staged"),"fault changed staged");
+  };
+  check(VerifiedGeneration::open(obsolete,old.digest).has_value(),"fault obsolete precondition");
+  if(mode==0){
+    unsigned dispositions=0;bool first_removed=false,second_reached=false;
+    // This injection fails the second dispatch, not the first actual
+    // Win32 disposition; the implementation must retain partial state.
+    const auto injected=[&](cleanup_detail::Item& item){
+      ++dispositions;
+      if(dispositions==2){
+        second_reached=item.path==obsolete/L"bin"/L"second.bin";return false;
+      }
+      const bool removed=cleanup_detail::dispose(item);
+      if(dispositions==1)first_removed=removed&&item.path==obsolete/L"bin"/L"sample.bin";
+      return removed;
+    };
+    const auto result=cleanup_detail::cleanup_terminal_generation_impl(*lease,terminal,
+        terminal.previous_digest,terminal.incoming_digest,good,injected);
+    check(result==CleanupOutcome::ambiguous&&dispositions==2&&first_removed&&second_reached,
+          "partial actual disposition not exercised");
+    check(!fs::exists(obsolete/L"bin"/L"sample.bin")&&
+          read_file(obsolete/L"bin"/L"second.bin")=="second"&&
+          read_file(obsolete/L"generation.manifest")==old.manifest,"partial inventory not retained");
+  }else{
+    unsigned calls=0;bool post_reached=false,complete_delete=false,active_intact=false;
+    const auto observer=[&]()->std::optional<Image>{
+      if(++calls<4)return snapshot.registration;
+      post_reached=true;
+      complete_delete=!fs::exists(obsolete);
+      active_intact=VerifiedGeneration::open(root/L"active",next.digest).has_value();
+      if(mode==1)return std::nullopt;
+      if(mode==2)return Image::foreign;
+      throw std::runtime_error("fixture post-cleanup observation failed");
+    };
+    const auto result=cleanup_terminal_generation(*lease,terminal,
+        terminal.previous_digest,terminal.incoming_digest,observer);
+    check(result==CleanupOutcome::ambiguous&&calls==4&&post_reached&&complete_delete&&active_intact,
+          "unconfirmed actual cleanup acknowledged or not exercised");
+    check(!fs::exists(obsolete),"fault post-cleanup obsolete remains");
+  }
+  preserved();
+  lease.reset();auto recovered=InstallLease::try_acquire(root);check(recovered.has_value(),"fault cleanup reacquire");
+  WindowsRecordStore reopened(root,StoreSecurity::protected_product);
+  const auto state=reopened.read();
+  check(state.record&&same_record(*state.record,terminal),"fault cleanup durable record missing after reacquire");
+  {
+    const auto after=slot_detail::inspect_all(root,terminal);
+    check(recover(terminal,after.snapshot(snapshot.registration))==(mode==0?Recovery::manual:Recovery::done),
+          "fault cleanup recovery state");
+  }
+  check(cleanup_terminal_generation(*recovered,terminal,terminal.previous_digest,terminal.incoming_digest,good)==CleanupOutcome::refused,
+        "fault cleanup blind replay");
+  if(mode==0){
+    check(!fs::exists(obsolete/L"bin"/L"sample.bin")&&
+          read_file(obsolete/L"bin"/L"second.bin")=="second"&&
+          read_file(obsolete/L"generation.manifest")==old.manifest,"partial replay modified survivors");
+  }else check(!fs::exists(obsolete),"post cleanup replay re-created obsolete");
+  preserved();
+  std::cout<<"terminal cleanup fault mode "<<mode<<" actual disposition/recovery PASS\n";
+}
 int main(){
   fs::path owned;
   try{
@@ -330,6 +422,8 @@ int main(){
     for(const auto op:{Operation::fresh,Operation::upgrade,Operation::remove})
       for(bool commit:{false,true})
         terminal_cleanup(owned/(L"cleanup-"+std::to_wstring(static_cast<unsigned>(op))+(commit?L"-commit":L"-revert")),op,commit);
+    for(unsigned mode=0;mode<4;++mode)
+      terminal_cleanup_fault(owned/(L"cleanup-fault-"+std::to_wstring(mode)),mode);
     fs::remove_all(owned);owned.clear();
     std::cout<<"actual lease-held generation move, reopen, reverse, durable intent, terminal cleanup and refusal PASS\n";return 0;
   }catch(const std::exception& e){std::error_code ec;if(!owned.empty())fs::remove_all(owned,ec);std::cerr<<e.what()<<'\n';return 1;}

@@ -3,6 +3,7 @@
 #include "windows_generation_slots.hpp"
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 
 namespace hagemi::installer_generation {
 namespace cleanup_detail {
@@ -84,11 +85,14 @@ enum class CleanupOutcome { refused, cleaned, ambiguous };
 // in a valid terminal journal. No recursive path deletion, no replacement,
 // no user-data access, no journal deletion/turnover. A partial deletion is
 // manual recovery, never permission to retry against a damaged inventory.
-template<class RegistrationObserver>
-CleanupOutcome cleanup_terminal_generation(const hagemi::installer_root::InstallLease& lease,
+namespace cleanup_detail {
+// Internal implementation: production always uses dispose; hosted tests can
+// fail a subsequent disposition after a real first disposition succeeded.
+template<class RegistrationObserver,class Disposition>
+CleanupOutcome cleanup_terminal_generation_impl(const hagemi::installer_root::InstallLease& lease,
     const hagemi::install_journal::Record& r,std::string_view trusted_previous,
-    std::string_view trusted_incoming,RegistrationObserver&& observe_registration) noexcept {
-  using namespace cleanup_detail;
+    std::string_view trusted_incoming,RegistrationObserver&& observe_registration,
+    Disposition&& disposition) noexcept {
   bool attempted=false;
   try{
     const auto* root=lease.held_root_path();
@@ -142,16 +146,25 @@ CleanupOutcome cleanup_terminal_generation(const hagemi::installer_root::Install
     files.push_back({manifest_path,std::move(*manifest_handle),0});
     std::sort(dirs.begin(),dirs.end(),[](const Item& a,const Item& b){return a.depth>b.depth;});
     attempted=true;
-    for(auto& item:files)if(!dispose(item))return CleanupOutcome::ambiguous;
-    for(auto& item:dirs)if(!dispose(item))return CleanupOutcome::ambiguous;
+    for(auto& item:files)if(!disposition(item))return CleanupOutcome::ambiguous;
+    for(auto& item:dirs)if(!disposition(item))return CleanupOutcome::ambiguous;
     Item obsolete_root{path,std::move(*target),0};
-    if(!dispose(obsolete_root))return CleanupOutcome::ambiguous;
+    if(!disposition(obsolete_root))return CleanupOutcome::ambiguous;
     auto after=inspect_all(*root,r);
     const auto after_registration=observe_registration();
     return after_registration&&*after_registration==*registration&&exact_journal(store,r)&&
            recover(r,after.snapshot(*after_registration))==Recovery::done
       ?CleanupOutcome::cleaned:CleanupOutcome::ambiguous;
   }catch(...){return attempted?CleanupOutcome::ambiguous:CleanupOutcome::refused;}
+}
+} // namespace cleanup_detail
+
+template<class RegistrationObserver>
+CleanupOutcome cleanup_terminal_generation(const hagemi::installer_root::InstallLease& lease,
+    const hagemi::install_journal::Record& r,std::string_view trusted_previous,
+    std::string_view trusted_incoming,RegistrationObserver&& observe_registration) noexcept {
+  return cleanup_detail::cleanup_terminal_generation_impl(lease,r,trusted_previous,trusted_incoming,
+      std::forward<RegistrationObserver>(observe_registration),cleanup_detail::dispose);
 }
 } // namespace hagemi::installer_generation
 #endif

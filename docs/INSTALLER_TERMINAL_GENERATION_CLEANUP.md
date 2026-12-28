@@ -32,5 +32,13 @@ post-state verification and the existing recovery model's done verdict.
 Hosted Windows tests exercise committed/reverted cases for all three
 operations, absent obsolete slot, invalid digest/record/registration,
 unexpected file, alternate stream, partial inventory and locked member refusal, exact retained active contents
-and terminal record, physical deletion and replay refusal. Registration
-observations are synthetic, no actual registration or user data access.
+and terminal record, physical deletion and replay refusal. Additional cases
+inject failure at the second disposition after the first real Win32 deletion
+of a two-file obsolete generation; assert the remaining file and manifest
+are preserved, journal and active unchanged, then reacquire the lease and
+require manual recovery and refuse replay. Three further cases inject
+unknown, foreign or throwing registration observations only after complete
+physical deletion; require ambiguous, intact active and journal, done after
+reliable observation and refused replay. The internal disposition seam is
+used by the test; the public cleanup entry always uses Win32 disposition.
+Registration observations are synthetic, no actual registration or user data access.
