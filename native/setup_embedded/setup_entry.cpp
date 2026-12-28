@@ -1,6 +1,7 @@
 // Hosted-only first actual installation entry. No user-machine or public
 // installer is enabled in this test slice; no service is launched elevated.
 #include "payload.hpp"
+#include "setup_transaction.hpp"
 #include "../HagemiNativeRegistrationPort.hpp"
 #include "../../src/installer_session/windows_installer_session.hpp"
 #include <iostream>
@@ -19,8 +20,6 @@ namespace reg=hagemi::installer;
 namespace txn=hagemi::installer_transaction;
 using namespace hagemi::install_journal;
 
-enum class Action { install,remove,verify };
-enum class Exit : int { ok=0,invalid=2,denied=3,blocked=4,reverted=5,cleanup_pending=6 };
 std::optional<Action> parse_action(int argc,wchar_t** argv){
   if(argc!=2)return std::nullopt;
   const std::wstring_view arg=argv[1];
@@ -117,6 +116,7 @@ Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manif
   if(result==Exit::ok||result==Exit::reverted){
     // Test-only deterministic sharing conflict against the real authenticated
     // source. No deletion starts until all DELETE handles are validated.
+#ifndef HAGEMI_TRIAL_HOSTED_TEST
     std::optional<se::Handle> block;
     if(native::getenv_w(L"HAGEMI_HOSTED_SETUP_HOLD_SOURCE")==L"1"){
       block.emplace(CreateFileW((source/se::win_detail::native_path(manifest.files.front().path)).c_str(),
@@ -125,6 +125,9 @@ Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manif
     }
     if(!se::cleanup_owned(source,manifest))return Exit::cleanup_pending;
     if(block)return Exit::blocked; // test fault must not silently pass
+#else
+    if(!se::cleanup_owned(source,manifest))return Exit::cleanup_pending;
+#endif
   }
   return result;
 }
@@ -162,22 +165,26 @@ Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& man
   if(backend->rollover(*old.record,remove)!=txn::TickResult::progressed)return Exit::blocked;
   return finish_new_transaction(*backend,remove);
 }
-int wmain(int argc,wchar_t** argv){
+int invoke_fixed_setup(Action action){
   try{
-    const auto action=parse_action(argc,argv);
-    if(!action)return static_cast<int>(Exit::invalid);
     if(!hosted_test()||!session::program_files_detail::native_amd64())return static_cast<int>(Exit::denied);
     const auto manifest=se::validate_embedded();
     if(!manifest)return static_cast<int>(Exit::blocked);
-    if(*action==Action::verify){std::cout<<"Embedded preview 85/85 resources authenticated; no installation\n";return 0;}
+    if(action==Action::verify){std::cout<<"Embedded preview 85/85 resources authenticated; no installation\n";return 0;}
     if(!session::program_files_detail::elevated_installer())return static_cast<int>(Exit::denied);
     const HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     if(FAILED(hr))return static_cast<int>(Exit::denied);
     struct Uninitialize{~Uninitialize(){CoUninitialize();}} uninitialize;
     auto parent=session::ProgramFilesParent::open();
     if(!parent)return static_cast<int>(Exit::blocked);
-    const auto result=*action==Action::install?install(*parent,*manifest):uninstall(*parent,*manifest);
+    const auto result=action==Action::install?install(*parent,*manifest):uninstall(*parent,*manifest);
     std::cout<<"Hagemi hosted setup exit="<<static_cast<int>(result)<<'\n';
     return static_cast<int>(result);
   }catch(...){return static_cast<int>(Exit::blocked);}
 }
+#ifndef HAGEMI_EMBEDDED_TRANSACTION_ONLY
+int wmain(int argc,wchar_t** argv){
+  const auto action=parse_action(argc,argv);
+  return action?invoke_fixed_setup(*action):static_cast<int>(Exit::invalid);
+}
+#endif

@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.25)
+project(HagemiTrialHostedCandidate LANGUAGES CXX RC)
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT HAGEMI_TRIAL_HOSTED_TEST)
+  message(FATAL_ERROR "Explicit hosted native x64 trial fixture only")
+endif()
+if(NOT DEFINED HAGEMI_EMBEDDED_RESOURCE_DIR)
+  message(FATAL_ERROR "Generated authenticated resources required")
+endif()
+file(TO_CMAKE_PATH "${HAGEMI_EMBEDDED_RESOURCE_DIR}" HAGEMI_EMBEDDED_RESOURCE_DIR)
+if(NOT EXISTS "${HAGEMI_EMBEDDED_RESOURCE_DIR}/payload_resources.hpp" OR
+   NOT EXISTS "${HAGEMI_EMBEDDED_RESOURCE_DIR}/payload.rc")
+  message(FATAL_ERROR "Generated payload resources missing")
+endif()
+add_executable(HagemiIME-HostedTrial-Candidate WIN32 trial_main.cpp ../setup_embedded/setup_entry.cpp "${HAGEMI_EMBEDDED_RESOURCE_DIR}/payload.rc")
+set_target_properties(HagemiIME-HostedTrial-Candidate PROPERTIES
+  CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+  MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_compile_definitions(HagemiIME-HostedTrial-Candidate PRIVATE HAGEMI_TRIAL_HOSTED_TEST=1 HAGEMI_HOSTED_SETUP_TEST=1 HAGEMI_EMBEDDED_TRANSACTION_ONLY=1 UNICODE _UNICODE)
+target_include_directories(HagemiIME-HostedTrial-Candidate PRIVATE "${HAGEMI_EMBEDDED_RESOURCE_DIR}" ../../src)
+target_compile_options(HagemiIME-HostedTrial-Candidate PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
+target_link_options(HagemiIME-HostedTrial-Candidate PRIVATE "/MANIFESTUAC:level='asInvoker' uiAccess='false'")
+target_link_libraries(HagemiIME-HostedTrial-Candidate PRIVATE advapi32 bcrypt ole32 uuid shell32 user32)

@@ -204,9 +204,10 @@ void diagnose_owned_server(HANDLE process){
 }
 int wmain(int argc,wchar_t** argv){
   const bool preflight=argc==2&&std::wstring_view(argv[1])==L"--preflight";
+  const bool trial=argc==2&&std::wstring_view(argv[1])==L"--trial";
   if(argc==2&&std::wstring_view(argv[1])==L"--prepare-user")
     return hosted()&&prepare_user_data()?0:2;
-  if((argc!=1&&!preflight)||!hosted()||!session::program_files_detail::elevated_installer())return 2;
+  if((argc!=1&&!preflight&&!trial)||!hosted()||!session::program_files_detail::elevated_installer())return 2;
   auto parent=session::ProgramFilesParent::open();if(!parent)return 3;
   const auto root=parent->path()/L"HagemiIME",active=root/L"active";
   wchar_t user[32768]{};DWORD user_size=32768;
@@ -252,6 +253,38 @@ int wmain(int argc,wchar_t** argv){
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   if(!job.valid()||!job.value||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return 11;
+  std::optional<Handle> child;
+  if(trial){
+    const auto candidate=work/L"HagemiIME-HostedTrial-Candidate.exe";
+    Handle candidate_file(CreateFileW(candidate.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(!candidate_file.valid()||!canonical_handle(candidate_file.value,candidate,false))return 12;
+    // The installed trial candidate must refuse privileged operation when
+    // started with the actual ordinary token. No UAC prompt is accepted by CI.
+    auto denied=start(limited->value,job.value,candidate,L"--install-elevated",work);
+    DWORD denied_code=0;
+    if(!denied||WaitForSingleObject(denied->value,15000)!=WAIT_OBJECT_0||
+       !GetExitCodeProcess(denied->value,&denied_code)||denied_code!=3)return 12;
+    auto launch=start(limited->value,job.value,candidate,L"--start",work);
+    if(!launch||!success(launch->value,180000))return 12;
+    // Authenticate the actual descendant through the session-scoped pipe,
+    // job membership, fixed installed image, and independently read token.
+    Handle client(CreateFileW(pipe.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+                      SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
+    ULONG pid=0;
+    if(!client.valid()||!GetNamedPipeServerProcessId(client.value,&pid)||!pid)return 13;
+    Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));
+    BOOL in_job=FALSE;DWORD session_id2=0;wchar_t image[32768]{};DWORD image_size=32768;
+    if(!proc.value||!proc.valid()||!IsProcessInJob(proc.value,job.value,&in_job)||!in_job||
+       !process_medium(proc.value)||!ProcessIdToSessionId(pid,&session_id2)||session_id2!=session_id||
+       !QueryFullProcessImageNameW(proc.value,0,image,&image_size)||
+       !hagemi::installer_root::detail::equal_name(std::wstring_view(image,image_size),server.wstring()))return 13;
+    child.emplace(std::move(proc));
+    client=Handle(INVALID_HANDLE_VALUE);
+    auto already=start(limited->value,job.value,candidate,L"--start",work);
+    if(!already||!success(already->value,15000)||pipe_identity(pipe,pid)!=PipeIdentity::owned)return 13;
+    std::cout<<"Actual ordinary trial launcher started fixed installed server in owned job PASS\n";
+  }else{
   auto prepare=start(limited->value,job.value,fs::path(std::wstring(module,len)),L"--prepare-user",work);
   if(!prepare||!success(prepare->value,15000)){std::cerr<<"Ordinary-token isolated user-data preparation failed\n";return 12;}
   // A second prepare must refuse the existing root and preserve its marker.
@@ -272,8 +305,9 @@ int wmain(int argc,wchar_t** argv){
     DWORD code=0;if(GetExitCodeProcess(deployer->value,&code))std::cerr<<"Actual deployer exit="<<code<<"\n";
     return 12;
   }
-  auto child=start(limited->value,job.value,server,L"",runtime);
+  child=start(limited->value,job.value,server,L"",runtime);
   if(!child)return 13;
+  }
   bool ready=false;
   for(unsigned i=0;i<360;++i){
     if(WaitForSingleObject(child->value,0)!=WAIT_TIMEOUT)return 14;
