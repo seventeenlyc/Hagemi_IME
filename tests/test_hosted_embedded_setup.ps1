@@ -1,0 +1,147 @@
+param(
+  [Parameter(Mandatory=$true)][string]$Setup,
+  [Parameter(Mandatory=$true)][string]$Manifest,
+  [Parameter(Mandatory=$true)][ValidateSet('Debug','Release')][string]$Config
+)
+$ErrorActionPreference='Stop'
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+   $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'seventeenlyc/Hagemi_IME') {
+  throw 'Only the disposable hosted Windows test runner is permitted'
+}
+$admin=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if(-not $admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Hosted test needs administrator token'}
+$program=[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+$root=Join-Path $program 'HagemiIME'
+$active=Join-Path $root 'active'
+$knownDigest='22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257'
+$clsid='{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
+$profile='{3B9B8B30-8275-5BD1-93E0-4137ED124492}'
+$comKey="Software\Classes\CLSID\$clsid"
+$tipKey="Software\Microsoft\CTF\TIP\$clsid"
+$weaselRoot=Join-Path $program 'Rime'
+$weaselMarker=Join-Path $weaselRoot 'weasel-0.18.0/fixture-keep.txt'
+$userRoot=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)) 'HagemiIME'
+$userMarker=Join-Path $userRoot 'Rime/fixture-keep.txt'
+function Invoke-Setup([string[]]$SetupArgs,[int]$Expected=0){
+  $start=[Diagnostics.ProcessStartInfo]::new()
+  $start.FileName=(Resolve-Path -LiteralPath $Setup).Path
+  $start.WorkingDirectory=Split-Path $start.FileName
+  $start.UseShellExecute=$false
+  foreach($arg in $SetupArgs){[void]$start.ArgumentList.Add($arg)}
+  $process=[Diagnostics.Process]::Start($start)
+  try{
+    if(-not $process.WaitForExit(180000)){
+      $process.Kill();$process.WaitForExit();throw "Owned hosted setup timed out: $SetupArgs"
+    }
+    if($process.ExitCode -ne $Expected){throw "Setup $SetupArgs exit $($process.ExitCode) expected $Expected"}
+  }finally{$process.Dispose()}
+}
+function Assert-Registration([bool]$Installed){
+  foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)){
+    $machine=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,$view)
+    $user=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,$view)
+    try {
+      $us=$user.OpenSubKey($comKey);$ut=$user.OpenSubKey($tipKey)
+      if($null -ne $us -or $null -ne $ut){throw 'Unexpected user shadow'}
+      $cs=$machine.OpenSubKey($comKey);$ts=$machine.OpenSubKey($tipKey)
+      try{
+        if($Installed){
+          if($null -eq $cs -or $null -eq $ts){throw "Missing product registration $view"}
+          $inproc=$cs.OpenSubKey('InprocServer32')
+          $language=$ts.OpenSubKey("LanguageProfile\0x00000804\$profile")
+          try{
+            $dll=if($view -eq [Microsoft.Win32.RegistryView]::Registry64){'x64/HagemiIMEx64.dll'}else{'x86/HagemiIME.dll'}
+            if($null -eq $inproc -or $null -eq $language -or
+               [string]$inproc.GetValue('') -ine (Join-Path $active $dll).Replace('/','\') -or
+               [string]$inproc.GetValue('ThreadingModel') -cne 'Apartment'){
+              throw "Wrong registered path/profile $view"
+            }
+          }finally{if($inproc){$inproc.Dispose()};if($language){$language.Dispose()}}
+        }elseif($null -ne $cs -or $null -ne $ts){throw "Product registration residue $view"}
+      }finally{if($cs){$cs.Dispose()};if($ts){$ts.Dispose()}}
+    }finally{if($us){$us.Dispose()};if($ut){$ut.Dispose()};$machine.Dispose();$user.Dispose()}
+  }
+}
+function Assert-Sentinels {
+  if((Get-Content -LiteralPath $weaselMarker -Raw) -cne 'original-weasel' -or
+     (Get-Content -LiteralPath $userMarker -Raw) -cne 'user-dictionary' -or
+     (Get-ItemPropertyValue -LiteralPath 'HKLM:\Software\Rime\Weasel' -Name 'FixtureMarker') -cne 'original-weasel'){
+    throw 'Unrelated product/user sentinel changed'
+  }
+}
+function Assert-Payload {
+  if((Get-FileHash -LiteralPath (Join-Path $active 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $knownDigest){
+    throw 'Installed manifest digest mismatch'
+  }
+  $lines=Get-Content -LiteralPath $Manifest
+  if($lines.Count -ne 86 -or $lines[0] -cne 'HAGEMI-GENERATION-1'){throw 'Reference manifest count/header'}
+  $expected=@('generation.manifest')
+  foreach($line in $lines[1..85]){
+    $parts=$line -split "`t"
+    if($parts.Count -ne 3){throw 'Malformed manifest row'}
+    $member=Join-Path $active $parts[2]
+    $file=Get-Item -LiteralPath $member
+    if($file.Length -ne [uint64]$parts[1] -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+       (Get-FileHash -LiteralPath $member -Algorithm SHA256).Hash.ToLowerInvariant() -cne $parts[0]){
+      throw "Installed member mismatch: $($parts[2])"
+    }
+    $expected+=$parts[2]
+  }
+  $actual=@(Get-ChildItem -LiteralPath $active -Recurse -File -Force | ForEach-Object {
+    $_.FullName.Substring($active.Length+1).Replace('\','/')
+  })
+  if($actual.Count -ne 86 -or @(Compare-Object $expected $actual -CaseSensitive).Count -ne 0){
+    throw 'Installed member inventory mismatch'
+  }
+}
+function Assert-Removed {
+  Assert-Registration $false
+  foreach($leaf in @('active','parked','staged','.incoming-copy')){
+    if(Test-Path -LiteralPath (Join-Path $root $leaf)){throw "Generation residue: $leaf"}
+  }
+  if(-not (Test-Path -LiteralPath (Join-Path $root 'journal.v1')) -or
+     -not (Test-Path -LiteralPath (Join-Path $root 'hagemi-install.lock'))){
+    throw 'Durable terminal/lease metadata missing'
+  }
+  if(@(Get-ChildItem -LiteralPath $program -Directory -Filter 'HagemiIME.Payload-*').Count -ne 0){
+    throw 'Temporary payload residue'
+  }
+  Assert-Sentinels
+}
+if((Get-FileHash -LiteralPath $Manifest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $knownDigest){throw 'Reference manifest digest mismatch'}
+if($Config -eq 'Debug'){
+  if((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $weaselRoot) -or
+     (Test-Path -LiteralPath $userRoot) -or (Test-Path -LiteralPath 'HKLM:\Software\Rime\Weasel')){
+    throw 'Expected clean hosted runner; refusing pre-existing directories/registry'
+  }
+  New-Item -ItemType Directory -Path (Split-Path $weaselMarker), (Split-Path $userMarker) | Out-Null
+  [IO.File]::WriteAllText($weaselMarker,'original-weasel')
+  [IO.File]::WriteAllText($userMarker,'user-dictionary')
+  New-Item -Path 'HKLM:\Software\Rime\Weasel' -Force | Out-Null
+  New-ItemProperty -LiteralPath 'HKLM:\Software\Rime\Weasel' -Name 'FixtureMarker' -Value 'original-weasel' -PropertyType String | Out-Null
+  Assert-Registration $false
+}else{Assert-Removed}
+Invoke-Setup @('--verify-payload')
+Invoke-Setup @('--install','--dir=C:\arbitrary') 2
+Invoke-Setup @('--unknown') 2
+Assert-Registration $false
+if(Test-Path -LiteralPath $active){throw 'Invalid action created active'}
+Invoke-Setup @('--install')
+Assert-Registration $true
+Assert-Payload
+Assert-Sentinels
+$initialJournal=(Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash
+Invoke-Setup @('--install')
+if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -ne $initialJournal){
+  throw 'Idempotent install mutated journal'
+}
+Invoke-Setup @('--uninstall')
+Assert-Removed
+Invoke-Setup @('--uninstall')
+Assert-Removed
+Invoke-Setup @('--install')
+Assert-Registration $true
+Assert-Payload
+Invoke-Setup @('--uninstall')
+Assert-Removed
+Write-Output "Hosted embedded setup $Config real 85/85 installed bytes, dual-view registration, idempotence, remove/reinstall, preserved journal and synthetic sentinels PASS; no service launch"
