@@ -92,14 +92,29 @@ std::optional<UserTree> user_data(){
   if(!hold_user_directory(tree,product,true)||!hold_user_directory(tree,rime,true))return std::nullopt;
   return std::optional<UserTree>(std::move(tree));
 }
-std::optional<Handle> start_fixed(const fs::path& app,std::wstring_view args,const fs::path& cwd){
+std::optional<Handle> start_fixed(const fs::path& app,std::wstring_view args,const fs::path& cwd,DWORD& error){
   if(!ordinary())return std::nullopt;
   auto command=L"\""+app.wstring()+L"\"";
   if(!args.empty())command+=L" "+std::wstring(args);
   STARTUPINFOW si{};si.cb=sizeof(si);
   wchar_t desktop[]=L"winsta0\\default";si.lpDesktop=desktop;
   PROCESS_INFORMATION pi{};
-  if(!CreateProcessW(app.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED,nullptr,cwd.c_str(),&si,&pi))return std::nullopt;
+  // Diagnostic hosted path mirrors CreateProcessAsUser from the working
+  // ordinary-token supervisor, but can only restrict this process's own
+  // already verified ordinary primary token. No privileged token fallback.
+  HANDLE raw_parent=nullptr,raw_restricted=nullptr;
+  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE|TOKEN_ASSIGN_PRIMARY,&raw_parent)){
+    error=GetLastError();return std::nullopt;
+  }
+  Handle parent(raw_parent);
+  if(!CreateRestrictedToken(parent.value,DISABLE_MAX_PRIVILEGE,0,nullptr,0,nullptr,0,nullptr,&raw_restricted)){
+    error=GetLastError();return std::nullopt;
+  }
+  Handle restricted(raw_restricted);
+  if(!token_standard(restricted.value)){error=ERROR_ACCESS_DENIED;return std::nullopt;}
+  if(!CreateProcessAsUserW(restricted.value,app.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED,nullptr,cwd.c_str(),&si,&pi)){
+    error=GetLastError();return std::nullopt;
+  }
   Handle child(pi.hProcess),thread(pi.hThread);
   HANDLE raw=nullptr;DWORD own_session=0,child_session=0;
   const bool opened=OpenProcessToken(child.value,TOKEN_QUERY|TOKEN_DUPLICATE,&raw)!=FALSE;
@@ -107,7 +122,7 @@ std::optional<Handle> start_fixed(const fs::path& app,std::wstring_view args,con
   if(!opened||!token_standard(token.value)||!ProcessIdToSessionId(GetCurrentProcessId(),&own_session)||
      !ProcessIdToSessionId(pi.dwProcessId,&child_session)||own_session!=child_session||
      ResumeThread(thread.value)==static_cast<DWORD>(-1)){
-    TerminateProcess(child.value,1);return std::nullopt;
+    error=GetLastError();TerminateProcess(child.value,1);return std::nullopt;
   }
   return std::optional<Handle>(std::move(child));
 }
@@ -163,9 +178,9 @@ int start_installed(){
   const auto attrs=GetFileAttributesW(compiled.c_str());
   if(attrs==INVALID_FILE_ATTRIBUTES){
     const auto e=GetLastError();if(e!=ERROR_FILE_NOT_FOUND&&e!=ERROR_PATH_NOT_FOUND)return 56;
-    auto deployer=start_fixed(runtime/L"WeaselDeployer.exe",L"/deploy",runtime);
+    DWORD creation_error=0;auto deployer=start_fixed(runtime/L"WeaselDeployer.exe",L"/deploy",runtime,creation_error);
     DWORD code=1;
-    if(!deployer)return 57;
+    if(!deployer)return creation_error?static_cast<int>(10000+creation_error):57;
     if(WaitForSingleObject(deployer->value,90000)!=WAIT_OBJECT_0)return 58;
     if(!GetExitCodeProcess(deployer->value,&code))return 63;
     // Preserve exact nonzero child exit, including NTSTATUS loader results.
@@ -176,7 +191,7 @@ int start_installed(){
        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
   if(!compiled_file.valid()||!canonical_handle(compiled_file.value,compiled,false))return 56;
   if(inspect_server(*name,server)!=Running::absent)return 54;
-  auto process=start_fixed(server,L"",runtime);if(!process)return 59;
+  DWORD creation_error=0;auto process=start_fixed(server,L"",runtime,creation_error);if(!process)return creation_error?static_cast<int>(10000+creation_error):59;
   for(unsigned i=0;i<360;++i){
     if(WaitForSingleObject(process->value,0)!=WAIT_TIMEOUT){
       DWORD code=0;if(GetExitCodeProcess(process->value,&code)&&code)return static_cast<int>(code);return 60;
