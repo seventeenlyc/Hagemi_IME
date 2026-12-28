@@ -185,7 +185,7 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
       const auto active=initial.operation==Operation::fresh?Image::absent:Image::previous;
       if(!observed||observed->active!=active||observed->registration!=active||
          observed->parked!=Image::absent||observed->staged!=Image::absent||
-         !unchanged()||effects_.observe(lease_,initial)!=observed)return false;
+         !unchanged()||effects_.observe(lease_,initial)!=observed||!unchanged())return false;
       if(!hagemi::installer_generation::import_incoming_generation(lease_,source,initial.incoming_digest))return false;
       const auto published=effects_.observe(lease_,initial);
       return unchanged()&&published&&recover(initial,*published)==Recovery::persist_intent;

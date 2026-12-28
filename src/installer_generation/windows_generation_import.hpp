@@ -6,6 +6,10 @@
 
 namespace hagemi::installer_generation {
 namespace import_detail {
+#ifdef HAGEMI_INCOMING_IMPORT_FIXTURE
+inline bool fixture_fail_after_first_copy=false;
+inline unsigned fixture_copy_failure_hits=0;
+#endif
 namespace fs=std::filesystem;
 using hagemi::installer_root::detail::Handle;
 using hagemi::installer_root::detail::SecurityMemory;
@@ -17,12 +21,12 @@ struct Descriptor {
     attributes={static_cast<DWORD>(sizeof(attributes)),memory.value,FALSE};return true;
   }
 };
-inline bool create_directory(const fs::path& path){
+inline bool create_protected_directory(const fs::path& path){
   Descriptor security;
   return security.initialize(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)")&&
          CreateDirectoryW(path.c_str(),&security.attributes)!=FALSE;
 }
-inline bool copy_file(const fs::path& source,const fs::path& dest,std::uint64_t expected){
+inline bool copy_verified_member(const fs::path& source,const fs::path& dest,std::uint64_t expected){
   using hagemi::installer_root::detail::canonical_handle;
   Handle in(CreateFileW(source.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                       FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
@@ -87,16 +91,19 @@ inline bool import_incoming_generation(const hagemi::installer_root::InstallLeas
        *digest!=trusted_digest||inside_or_equal(*from,*root)||inside_or_equal(*root,*from))return false;
     const auto scratch=*root/L".incoming-copy";
     const auto target=*root/L"staged";
-    if(!absent_path(scratch)||!absent_path(target)||!create_directory(scratch))return false;
+    if(!absent_path(scratch)||!absent_path(target)||!create_protected_directory(scratch))return false;
     for(const auto& [_,member]:source.manifest().members)
-      if(member.directory&&!create_directory(scratch/win_detail::native_path(member.path)))return false;
+      if(member.directory&&!create_protected_directory(scratch/win_detail::native_path(member.path)))return false;
     for(const auto& entry:source.manifest().files){
       const auto relative=win_detail::native_path(entry.path);
-      if(!copy_file(*from/relative,scratch/relative,entry.bytes))return false;
+      if(!copy_verified_member(*from/relative,scratch/relative,entry.bytes))return false;
+#ifdef HAGEMI_INCOMING_IMPORT_FIXTURE
+      if(fixture_fail_after_first_copy){++fixture_copy_failure_hits;return false;}
+#endif
     }
     const auto manifest=win_detail::native_path(kManifestName);
     const auto size=manifest_size(*from/manifest);
-    if(!size||!copy_file(*from/manifest,scratch/manifest,*size))return false;
+    if(!size||!copy_verified_member(*from/manifest,scratch/manifest,*size))return false;
     {
       // Authenticate the complete destination inventory before publishing.
       auto verified=VerifiedGeneration::open(scratch,trusted_digest);

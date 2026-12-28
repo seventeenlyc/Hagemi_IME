@@ -508,6 +508,73 @@ void drive_terminal(txn::Backend& backend){
   }
   require(false,"real lifecycle did not converge");
 }
+struct StageFaultEffects final:session::Effects{
+  enum class Fault { none,journal_drift,post_publish_observation };
+  session::GenerationEffects& delegate;
+  Fault fault;unsigned observes=0;
+  StageFaultEffects(session::GenerationEffects& a,Fault f):delegate(a),fault(f){}
+  std::optional<hagemi::install_journal::Snapshot> observe(const InstallLease& lease,const Record& r)override {
+    auto value=delegate.observe(lease,r);
+    ++observes;
+    if(fault==Fault::journal_drift&&observes==2){
+      require(value.has_value()&&lease.held_root_path(),"fixture drift requires actual observation and lease");
+      WindowsRecordStore store(*lease.held_root_path(),StoreSecurity::protected_product);
+      require(store.write(std::nullopt,r)==WriteState::applied,"fixture journal drift write");
+    }
+    if(fault==Fault::post_publish_observation&&observes==3){
+      require(value.has_value()&&recover(r,*value)==Recovery::persist_intent,"fixture actual published observation");
+      return std::nullopt;
+    }
+    return value;
+  }
+  void apply(const InstallLease& lease,const Record& r,Step step)override {delegate.apply(lease,r,step);}
+  void cleanup(const InstallLease& lease,const Record& r)override {delegate.cleanup(lease,r);}
+};
+void run_import_fault(const fs::path& parent,const fs::path& stage,StageFaultEffects::Fault fault){
+  protected_dir(parent);
+  const auto root=parent/L"HagemiIME",source=parent/L"immutable-source";
+  require(mirror_verified_stage(stage,source,true)==kRenamedDigest,"fault fixture authentic source");
+  auto proof=VerifiedGeneration::open(source,kRenamedDigest);
+  require(proof.has_value(),"fault source proof");
+  native::NativeRegistrationPort port("-",std::string(kRenamedDigest));
+  session::GenerationEffects real("-",std::string(kRenamedDigest),port);
+  StageFaultEffects effects(real,fault);
+  auto backend=session::LeasedBackend::open(parent,effects);
+  native::WindowsRegistrationObserver observer(root/L"active");
+  require(port.ready()&&backend&&observer.inspect().absent(),"fault fixture initial absence");
+  const Record initial{Operation::fresh,Direction::forward,Phase::ready,0,
+      std::string(32,'2'),"-",std::string(kRenamedDigest)};
+  namespace imp=hagemi::installer_generation::import_detail;
+  const auto hits=imp::fixture_copy_failure_hits;
+  if(fault==StageFaultEffects::Fault::none)imp::fixture_fail_after_first_copy=true;
+  const bool staged=backend->stage_incoming(initial,*proof);
+  imp::fixture_fail_after_first_copy=false;
+  require(!staged&&observer.inspect().absent(),"fault falsely acknowledged or registry changed");
+  const auto scratch=root/L".incoming-copy",published=root/L"staged";
+  if(fault==StageFaultEffects::Fault::journal_drift){
+    require(effects.observes==2&&txn::matches(backend->read(),initial)&&
+            imp::fixture_copy_failure_hits==hits,"journal drift fixture did not reach second observation");
+    absent_path(scratch);absent_path(published);
+  }else if(fault==StageFaultEffects::Fault::post_publish_observation){
+    require(effects.observes==3&&backend->read().status==txn::ReadStatus::absent&&
+            VerifiedGeneration::open(published,kRenamedDigest).has_value(),"published evidence lost");
+    absent_path(scratch);
+    require(!backend->stage_incoming(initial,*proof)&&backend->read().status==txn::ReadStatus::absent&&
+            VerifiedGeneration::open(published,kRenamedDigest).has_value(),"published evidence overwritten after failure");
+  }else{
+    require(imp::fixture_copy_failure_hits==hits+1&&backend->read().status==txn::ReadStatus::absent,
+            "mid-copy failure did not occur after the first write");
+    absent_path(published);
+    auto scratch_guard=hagemi::installer_root::ProtectedRoot::open(scratch);
+    const auto& first=proof->manifest().files.front();
+    require(scratch_guard&&hagemi::installer_payload::verify_payload(*scratch_guard,
+        win_detail::native_path(first.path),first.bytes,first.sha256),"first copied file did not survive failure");
+    require(!backend->stage_incoming(initial,*proof)&&backend->read().status==txn::ReadStatus::absent&&
+            observer.inspect().absent(),"partial copy replay or mutation");
+    require(!VerifiedGeneration::open(scratch,kRenamedDigest),"partial copy unexpectedly complete");
+  }
+  std::cout<<"Real incoming import fault retained evidence and blocked replay: "<<static_cast<int>(fault)<<" PASS\n";
+}
 void run_import_lifecycle(const fs::path& parent,const fs::path& stage){
   protected_dir(parent);
   const auto root=parent/L"HagemiIME";
@@ -579,6 +646,13 @@ void run_import_lifecycle(const fs::path& parent,const fs::path& stage){
         std::string(32,'8'),"-",std::string(kRenamedDigest)};
     require(backend->stage_incoming(fresh,*proof)&&backend->rollover(terminal,fresh)==txn::TickResult::progressed,
             "real removed to fresh imported rollover");
+    for(unsigned tick=0;tick<30;++tick){
+      const auto state=backend->read();
+      require(state.record.has_value(),"real reinstall journal absent");
+      if(state.record->phase==Phase::ready&&state.record->completed==step_count(Operation::fresh))break;
+      require(txn::advance(*backend)==txn::TickResult::progressed&&tick!=29,"real reinstall forward step");
+    }
+    require(observer.inspect().registered(),"real reinstall never registered");
     require(txn::request_rollback(*backend)==txn::TickResult::progressed,"real reinstall explicitly revert");
     drive_terminal(*backend);
     const auto result=backend->read();
@@ -613,6 +687,9 @@ int main(){
     require(SUCCEEDED(hr),"COM initialize");
     struct Uninitialize{~Uninitialize(){CoUninitialize();}} uninit;
 #ifdef HAGEMI_INCOMING_IMPORT_FIXTURE
+    run_import_fault(owned/L"import-copy-fault",runner/L"hagemi-047-staging",StageFaultEffects::Fault::none);
+    run_import_fault(owned/L"import-journal-drift",runner/L"hagemi-047-staging",StageFaultEffects::Fault::journal_drift);
+    run_import_fault(owned/L"import-observation-fault",runner/L"hagemi-047-staging",StageFaultEffects::Fault::post_publish_observation);
     run_import_lifecycle(owned/L"import-lifecycle",runner/L"hagemi-047-staging");
 #elif defined(HAGEMI_NATIVE_PORT_FIXTURE)
     run_native_port_boundaries(owned/L"port-boundaries",runner/L"hagemi-047-staging");
