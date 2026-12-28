@@ -512,6 +512,7 @@ struct StageFaultEffects final:session::Effects{
   enum class Fault { none,journal_drift,post_publish_observation };
   session::GenerationEffects& delegate;
   Fault fault;unsigned observes=0;
+  bool drift_written=false,post_valid=false,post_injected=false;
   StageFaultEffects(session::GenerationEffects& a,Fault f):delegate(a),fault(f){}
   std::optional<hagemi::install_journal::Snapshot> observe(const InstallLease& lease,const Record& r)override {
     auto value=delegate.observe(lease,r);
@@ -519,11 +520,12 @@ struct StageFaultEffects final:session::Effects{
     if(fault==Fault::journal_drift&&observes==2){
       require(value.has_value()&&lease.held_root_path(),"fixture drift requires actual observation and lease");
       WindowsRecordStore store(*lease.held_root_path(),StoreSecurity::protected_product);
-      require(store.write(std::nullopt,r)==WriteState::applied,"fixture journal drift write");
+      drift_written=store.write(std::nullopt,r)==WriteState::applied;
+      require(drift_written,"fixture journal drift write");
     }
     if(fault==Fault::post_publish_observation&&observes==3){
-      require(value.has_value()&&recover(r,*value)==Recovery::persist_intent,"fixture actual published observation");
-      return std::nullopt;
+      post_valid=value.has_value()&&recover(r,*value)==Recovery::persist_intent;
+      if(post_valid){post_injected=true;return std::nullopt;}
     }
     return value;
   }
@@ -552,11 +554,11 @@ void run_import_fault(const fs::path& parent,const fs::path& stage,StageFaultEff
   require(!staged&&observer.inspect().absent(),"fault falsely acknowledged or registry changed");
   const auto scratch=root/L".incoming-copy",published=root/L"staged";
   if(fault==StageFaultEffects::Fault::journal_drift){
-    require(effects.observes==2&&txn::matches(backend->read(),initial)&&
+    require(effects.observes==2&&effects.drift_written&&txn::matches(backend->read(),initial)&&
             imp::fixture_copy_failure_hits==hits,"journal drift fixture did not reach second observation");
     absent_path(scratch);absent_path(published);
   }else if(fault==StageFaultEffects::Fault::post_publish_observation){
-    require(effects.observes==3&&backend->read().status==txn::ReadStatus::absent&&
+    require(effects.observes==3&&effects.post_valid&&effects.post_injected&&backend->read().status==txn::ReadStatus::absent&&
             VerifiedGeneration::open(published,kRenamedDigest).has_value(),"published evidence lost");
     absent_path(scratch);
     require(!backend->stage_incoming(initial,*proof)&&backend->read().status==txn::ReadStatus::absent&&
