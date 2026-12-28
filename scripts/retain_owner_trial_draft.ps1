@@ -1,6 +1,8 @@
 # This runs only after the actual same-binary acceptance in the same runner.
 # Never put the usable EXE in public Actions artifacts or publish a release.
 $ErrorActionPreference='Stop'
+. ./scripts/owner_trial_gate.ps1
+if(-not (Test-OwnerTrialDispatch $env:GITHUB_REPOSITORY $env:GITHUB_REF $env:GITHUB_EVENT_NAME $env:GITHUB_ACTOR $env:GITHUB_ACTOR_ID $env:GITHUB_TRIGGERING_ACTOR $env:OWNER_PRIVATE_DRAFT)){throw 'Owner identity or triggering identity not authorized'}
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'seventeenlyc/Hagemi_IME' -or
    $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_REF -ne 'refs/heads/main' -or
@@ -38,9 +40,11 @@ if(Test-Path -LiteralPath $dir){throw 'Existing draft staging directory refused'
 $binary="HagemiIME-Setup-$short-owner-trial.exe"
 $setup=Join-Path $env:RUNNER_TEMP 'hagemi-060-bootstrap/Release/HagemiIME-HostedBootstrap.exe'
 $setupCopy=Join-Path $env:RUNNER_TEMP 'hagemi-060-runtime/Release/HagemiIME-HostedBootstrap.exe'
-if((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $setupCopy -Algorithm SHA256).Hash){throw 'Tested setup copies diverged'}
+$digestFile=Join-Path $env:RUNNER_TEMP 'hagemi-060-accepted-binary.sha256'
+$testedDigest=[IO.File]::ReadAllText($digestFile,[Text.Encoding]::ASCII)
+Assert-OwnerTrialBinaryBinding $setup $setupCopy $testedDigest
 Copy-Item -LiteralPath $setup -Destination (Join-Path $dir $binary)
-if((Get-FileHash -LiteralPath (Join-Path $dir $binary) -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash){throw 'Draft setup differs from actual tested bytes'}
+Assert-OwnerTrialBinaryBinding (Join-Path $dir $binary) $setup $testedDigest
 $source="HagemiIME-bootstrap-source-$short.zip"
 $runtimeSource="HagemiIME-preview-source-$($env:BASE_SHA.Substring(0,12)).zip"
 git archive --format=zip "--output=$(Join-Path $dir $source)" $commit

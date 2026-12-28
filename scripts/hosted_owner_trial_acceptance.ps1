@@ -4,6 +4,8 @@ if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted
   throw 'Owner trial test requires the disposable hosted project runner'
 }
 $ErrorActionPreference = 'Stop'
+. ./scripts/owner_trial_gate.ps1
+& ./scripts/test_owner_trial_gate.ps1
 $stage = Join-Path $env:RUNNER_TEMP 'hagemi-047-staging'
 $prepared = Join-Path $env:RUNNER_TEMP 'hagemi-060-prepared'
 $resources = Join-Path $env:RUNNER_TEMP 'hagemi-060-resources'
@@ -33,9 +35,16 @@ $ordinaryCandidate = Join-Path $runtimeBuild 'Release/HagemiIME-HostedTrial-Cand
 $bootstrapCopy = Join-Path $runtimeBuild 'Release/HagemiIME-HostedBootstrap.exe'
 Copy-Item -LiteralPath $verifier -Destination $ordinaryCandidate
 Copy-Item -LiteralPath $setup -Destination $bootstrapCopy
-if((Get-FileHash -LiteralPath $verifier -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $ordinaryCandidate -Algorithm SHA256).Hash -or
-   (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $bootstrapCopy -Algorithm SHA256).Hash){throw 'Bootstrap/verifier copy SHA-256 mismatch'}
-Write-Output 'Exact bootstrap and verifier copies SHA-256 matched'
+if((Get-FileHash -LiteralPath $verifier -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $ordinaryCandidate -Algorithm SHA256).Hash){throw 'Verifier copy SHA-256 mismatch'}
+$testedDigest=(Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+Assert-OwnerTrialBinaryBinding $setup $bootstrapCopy $testedDigest
+$digestFile=Join-Path $env:RUNNER_TEMP 'hagemi-060-accepted-binary.sha256'
+$digestStream=[IO.File]::Open($digestFile,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+try{
+  $digestBytes=[Text.Encoding]::ASCII.GetBytes($testedDigest)
+  $digestStream.Write($digestBytes,0,$digestBytes.Length)
+}finally{$digestStream.Dispose()}
+Write-Output 'Exact bootstrap and verifier copies SHA-256 matched; pre-acceptance digest bound'
 $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
 $mt = @(Get-ChildItem -LiteralPath $sdk -Filter 'mt.exe' -File -Recurse | Where-Object {$_.Directory.Name -eq 'x64'} | Sort-Object FullName -Descending | Select-Object -First 1)
 if($mt.Count -ne 1){throw 'Windows SDK manifest tool unavailable'}
@@ -74,17 +83,20 @@ $journal = Join-Path $product 'journal.v1'
 $clsid = '{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
 $com = "Software\Classes\CLSID\$clsid"
 $tip = "Software\Microsoft\CTF\TIP\$clsid"
-foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)){
-  foreach($hive in @([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryHive]::CurrentUser)){
-    $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$view)
-    try {
-      foreach($path in @($com,$tip)){
-        $existing=$key.OpenSubKey($path)
-        if($existing){$existing.Dispose();throw 'Existing product registration refused'}
-      }
-    } finally {$key.Dispose()}
+function Assert-ProductRegistrationAbsent {
+  foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)){
+    foreach($hive in @([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryHive]::CurrentUser)){
+      $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$view)
+      try {
+        foreach($path in @($com,$tip)){
+          $existing=$key.OpenSubKey($path)
+          if($existing){$existing.Dispose();throw 'Existing product registration refused'}
+        }
+      } finally {$key.Dispose()}
+    }
   }
 }
+Assert-ProductRegistrationAbsent
 Invoke-Owned $runner @('--preflight') 30
 # Simulated original Weasel data, never touch a preexisting path.
 # Dedicated disposable hosted machine; marker is created once.
@@ -119,6 +131,8 @@ try {
   # GUI, under an already elevated hosted token (not UAC itself).
   & ./scripts/test_owner_trial_ui.ps1 -Setup $setup -Choice Cancel
   Invoke-Owned $runner @('--preflight') 30
+  Assert-ProductRegistrationAbsent
+  Write-Output 'GUI Cancel left both HKLM/HKCU registry views absent PASS'
   & ./scripts/test_owner_trial_ui.ps1 -Setup $setup -Choice Install
   $record=Get-Content -LiteralPath $journal
   if($record.Count -ne 8 -or $record[1] -cne 'i' -or $record[2] -cne 'f' -or $record[3] -cne 'c' -or
@@ -191,3 +205,7 @@ foreach($marker in $originalMarkers){
 Write-Output 'Original simulated Weasel program and user-data sentinel hashes unchanged PASS' 
 Write-Output 'Actual exclusive diagnostic read failure did not skip owned uninstall PASS'
 Write-Output 'Installed ordinary-user runtime actual offline TSF path succeeded and setup removed product'
+
+if([IO.File]::ReadAllText($digestFile,[Text.Encoding]::ASCII) -cne $testedDigest){throw 'Recorded digest changed during acceptance'}
+Assert-OwnerTrialBinaryBinding $setup $bootstrapCopy $testedDigest
+Write-Output 'Actual tested owner trial binary bound to independent pre-acceptance SHA-256 PASS'

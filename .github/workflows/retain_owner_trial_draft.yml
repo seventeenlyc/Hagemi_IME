@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   actual-hosted-preview:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'seventeenlyc/Hagemi_IME' && inputs.owner_private_draft == true
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'seventeenlyc/Hagemi_IME' && github.actor == 'seventeenlyc' && github.actor_id == '233707199' && github.triggering_actor == 'seventeenlyc' && inputs.owner_private_draft == true
     runs-on: windows-2022
     timeout-minutes: 40
     permissions:

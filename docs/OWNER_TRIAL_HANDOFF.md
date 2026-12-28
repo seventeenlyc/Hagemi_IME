@@ -51,30 +51,77 @@ $p = [Security.Principal.WindowsPrincipal]::new($me)
 if ($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw '请关闭管理员终端，用普通权限 PowerShell'
 }
+function Assert-PlainPath([string]$path,[bool]$directory) {
+    $full = [IO.Path]::GetFullPath($path)
+    $item = Get-Item -LiteralPath $full -ErrorAction Stop
+    if ($item.PSIsContainer -ne $directory -or
+        ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "路径异常：$full" }
+    $parent = [IO.Path]::GetDirectoryName($full)
+    while ($parent) {
+        $ancestor = Get-Item -LiteralPath $parent -ErrorAction Stop
+        if (-not $ancestor.PSIsContainer -or
+            ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "上级目录异常：$parent" }
+        $next = [IO.Path]::GetDirectoryName($parent)
+        if ($next -eq $parent) { break }
+        $parent = $next
+    }
+}
 $roaming = [Environment]::GetFolderPath('ApplicationData')
-$runtime = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'HagemiIME/active/x64'
+$active = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'HagemiIME/active'
+$runtime = Join-Path $active 'x64'
+Assert-PlainPath $active $true
+Assert-PlainPath $runtime $true
+$manifest = Join-Path $active 'generation.manifest'
+Assert-PlainPath $manifest $false
+# Exact independently pinned generation digest of this specific trial.
+# Do not replace it with a digest copied from an unverified local file.
+$expected = '22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257'
+if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+    throw '安装清单摘要不一致，停止'
+}
+$lines = @(Get-Content -LiteralPath $manifest)
+if ($lines.Count -ne 86 -or $lines[0] -cne 'HAGEMI-GENERATION-1') { throw '安装清单格式异常' }
+foreach ($line in $lines[1..85]) {
+    $fields = $line -split "`t",3
+    if ($fields.Count -ne 3 -or $fields[0] -cnotmatch '^[0-9a-f]{64}$' -or
+        $fields[1] -cnotmatch '^[1-9][0-9]*$' -or $fields[2] -cnotmatch '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$' -or
+        ($fields[2] -split '/' | Where-Object { $_ -eq '.' -or $_ -eq '..' })) { throw '安装清单条目异常' }
+    $file = Join-Path $active $fields[2]
+    Assert-PlainPath $file $false
+    if ((Get-Item -LiteralPath $file).Length -ne [long]$fields[1] -or
+        (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $fields[0]) {
+        throw "安装文件校验失败：$($fields[2])"
+    }
+}
+foreach ($proc in @(Get-Process -Name WeaselServer -ErrorAction SilentlyContinue)) {
+    if (-not $proc.Path) { throw '无法识别同名服务，先确认托盘进程后再开始' }
+    if ([string]::Equals($proc.Path,(Join-Path $runtime 'WeaselServer.exe'),[StringComparison]::OrdinalIgnoreCase)) {
+        throw '本产品服务已运行；不要重复部署或启动'
+    }
+}
 foreach ($dir in @($roaming,(Join-Path $roaming 'HagemiIME'),(Join-Path $roaming 'HagemiIME/Rime'))) {
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
     }
-    $item = Get-Item -LiteralPath $dir
-    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw '用户目录不是正常目录，停止'
-    }
+    Assert-PlainPath $dir $true
 }
 $deploy = Join-Path $runtime 'WeaselDeployer.exe'
 $server = Join-Path $runtime 'WeaselServer.exe'
-foreach ($file in @($deploy,$server)) {
-    $item = Get-Item -LiteralPath $file -ErrorAction Stop
-    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw '安装文件状态异常，停止'
-    }
+$build = Join-Path $roaming 'HagemiIME/Rime/build'
+$default = Join-Path $build 'default.yaml'
+if (Test-Path -LiteralPath $build) { Assert-PlainPath $build $true }
+if (Test-Path -LiteralPath $default) {
+    Assert-PlainPath $default $false
+    if ((Get-Item -LiteralPath $default).Length -le 0) { throw '原有部署文件异常，停止' }
 }
-$build = Join-Path $roaming 'HagemiIME/Rime/build/default.yaml'
-if (-not (Test-Path -LiteralPath $build -PathType Leaf)) {
-    $result = Start-Process -FilePath $deploy -ArgumentList '/deploy' -WorkingDirectory $runtime -Wait -PassThru
-    if ($result.ExitCode -ne 0) { throw "部署失败：$($result.ExitCode)" }
-}
+# Always require the actual deployment to succeed; mere file existence
+# is not evidence of a valid generated workspace. Back up any existing
+# HagemiIME user data before this if it matters to you.
+$result = Start-Process -FilePath $deploy -ArgumentList '/deploy' -WorkingDirectory $runtime -Wait -PassThru
+if ($result.ExitCode -ne 0) { throw "部署失败：$($result.ExitCode)" }
+Assert-PlainPath $build $true
+Assert-PlainPath $default $false
+if ((Get-Item -LiteralPath $default).Length -le 0) { throw '部署结果异常，停止' }
 Start-Process -FilePath $server -WorkingDirectory $runtime
 ```
 
