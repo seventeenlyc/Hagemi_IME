@@ -5,12 +5,14 @@ on:
     paths:
       - "scripts/preview_dependency_audit.py"
       - "tests/test_preview_dependency_audit.py"
+      - "scripts/verify_preview_system_dependencies.ps1"
       - ".github/workflows/preview-dependency-audit.yml"
   pull_request:
     branches: [main]
     paths:
       - "scripts/preview_dependency_audit.py"
       - "tests/test_preview_dependency_audit.py"
+      - "scripts/verify_preview_system_dependencies.ps1"
       - ".github/workflows/preview-dependency-audit.yml"
 permissions:
   contents: read
@@ -46,3 +48,31 @@ jobs:
         run: python -m unittest discover -s tests -p test_preview_dependency_audit.py -v
       - name: Optimized interpreter tests
         run: python -O -m unittest discover -s tests -p test_preview_dependency_audit.py -v
+
+  actual-windows-system:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Resolve and verify exact x64 and x86 Windows system imports
+        shell: pwsh
+        run: |
+          $script = (Resolve-Path scripts/verify_preview_system_dependencies.ps1).Path
+          & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -File $script -ExpectedArch x64
+          if ($LASTEXITCODE -ne 0) { throw 'x64 system dependency proof failed' }
+          & "$env:SystemRoot/SysWOW64/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -File $script -ExpectedArch x86
+          if ($LASTEXITCODE -ne 0) { throw 'x86 system dependency proof failed' }
