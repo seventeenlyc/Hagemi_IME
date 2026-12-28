@@ -163,7 +163,7 @@ jobs:
             if(Test-Path -LiteralPath $logDir){
               foreach($log in @(Get-ChildItem -LiteralPath $logDir -File | Where-Object {$_.Name -like 'hagemi.ime*' -and $_.Length -lt 4194304})){
                 Write-Output ("Hosted product log: "+$log.Name)
-                Get-Content -LiteralPath $log.FullName -Tail 120 | Select-String -Pattern 'IPC server|candidate UI|Rime handler|WeaselServerApp|message loop|failed|error|exception|schema|deploy' | Select-Object -Last 35 | ForEach-Object {$_.Line}
+                Get-Content -LiteralPath $log.FullName -Tail 45
               }
             }
             if($ownedJournal){
