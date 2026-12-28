@@ -19,7 +19,8 @@ production executable. Production mutation remains disabled.
 
 Hosted native testing checks registry absence without an active directory,
 flat-layout registrations classified foreign relative to the active slot,
-unexpected TIP profile rejection, actual paired registration of the
+unexpected TIP profile rejection, both explicit HKCU COM/TIP shadow views
+with product-only sentinels and refusal of fixture registration, actual paired registration of the
 already-built fixture payload under the active slot, exact readback and
 paired unregistration. The test uses a disposable hosted runner only;
 no installer or real user files are involved. The observer is not yet

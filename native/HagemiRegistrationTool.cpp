@@ -222,9 +222,9 @@ int wmain(int argc,wchar_t** argv) {
 #ifdef HAGEMI_REGISTRATION_FIXTURE
     // Only the hosted, disposable fixture can exercise the active slot.
     // No arbitrary path or production registration activation is accepted.
-    if(verb==L"observe-active"||verb==L"register-active"||verb==L"unregister-active"){
-      active_layout=true;verb.resize(verb.size()-7);
-    }
+    if(verb==L"observe-active"){active_layout=true;verb=L"status";}
+    else if(verb==L"register-active"){active_layout=true;verb=L"register";}
+    else if(verb==L"unregister-active"){active_layout=true;verb=L"unregister";}
 #endif
     if (verb!=L"register"&&verb!=L"unregister"&&verb!=L"status") return 64;
     if (sizeof(void*)!=8) return 65;
