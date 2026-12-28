@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -129,8 +130,7 @@ def _create_synthetic_repo(base_dir: Path) -> tuple[Path, dict[str, bytes]]:
     (repo / "installer/production_data.lock.json").write_text(json.dumps(production, indent=2), encoding="utf-8")
     (repo / "upstream.lock.json").write_text(json.dumps(upstream, indent=2), encoding="utf-8")
 
-    # Copy exact verified license texts from REPO_ROOT, creating nlohmann_json MIT ONLY if missing in snapshot
-    # (in real CI checkout, src/provider_wire/LICENSE-nlohmann-json.MIT exists with exact pinned SHA-256).
+    # Copy every actual locked license. Missing files fail instead of weakening the test.
     for name, src_rel, _tgt, size, exp_sha, exp_blob, *_rest in vilp.TEXTS:
         src = REPO_ROOT / src_rel
         dst = repo / src_rel
@@ -144,10 +144,9 @@ def _create_synthetic_repo(base_dir: Path) -> tuple[Path, dict[str, bytes]]:
         dst = repo / rel
         if not dst.exists():
             src = REPO_ROOT / rel
-            if src.is_file():
-                shutil.copyfile(src, dst)
-            else:
-                dst.write_text(f"# synthetic {rel}\n", encoding="utf-8")
+            if not src.is_file():
+                raise ValueError(f"required baseline source missing: {rel}")
+            shutil.copyfile(src, dst)
 
     return repo, data_bytes
 
@@ -225,7 +224,7 @@ def _write_preview_zip(
 class PrepareInstallerGenerationTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="test_hagemi_039_")
-        self.tmp = Path(self._tmp.name)
+        self.tmp = Path(self._tmp.name).resolve(strict=True)
         self.repo, self.data_bytes = _create_synthetic_repo(self.tmp)
 
     def tearDown(self) -> None:
@@ -576,6 +575,64 @@ class PrepareInstallerGenerationTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertEqual(hashlib.sha256(zip_path.read_bytes()).hexdigest(), digest)
         self._assert_no_staging_leftovers(staging)
+
+    def test_audit_records_must_match_authenticated_input(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        digest = _write_preview_zip(zip_path, self.repo, self.data_bytes)
+        staging = self.tmp / "mutated"
+        original = pig.ips.build_and_verify_manifest
+        def changed_before_audit(spec, root):
+            pe = root / "hagemi_worker.exe"
+            raw = bytearray(pe.read_bytes())
+            raw[-1] ^= 1
+            pe.write_bytes(raw)
+            return original(spec, root)
+        with mock.patch.object(pig.ips, "build_and_verify_manifest", side_effect=changed_before_audit):
+            with self.assertRaisesRegex(pig.StagingError, "audited records do not match"):
+                pig.prepare_staging(zip_path=zip_path, expected_zip_sha256=digest, commit=COMMIT_SHA,
+                                    repo_root=self.repo, staging_dir=staging)
+        self._assert_no_staging_leftovers(staging)
+
+    def test_extraction_cleanup_failure_prevents_publication(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        digest = _write_preview_zip(zip_path, self.repo, self.data_bytes)
+        staging = self.tmp / "cleanup_failure"
+        original_temp = tempfile.TemporaryDirectory
+        class FailedCleanup:
+            def __init__(self, *args, **kwargs):
+                self.inner = original_temp(*args, **kwargs)
+            def __enter__(self):
+                return self.inner.__enter__()
+            def __exit__(self, *args):
+                self.inner.__exit__(*args)
+                raise OSError("injected extraction cleanup failure")
+        with mock.patch.object(pig.tempfile, "TemporaryDirectory", FailedCleanup):
+            with self.assertRaisesRegex(OSError, "cleanup failure"):
+                pig.prepare_staging(zip_path=zip_path, expected_zip_sha256=digest, commit=COMMIT_SHA,
+                                    repo_root=self.repo, staging_dir=staging)
+        self._assert_no_staging_leftovers(staging)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows junction verification")
+    def test_windows_repo_junction_rejected(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        digest = _write_preview_zip(zip_path, self.repo, self.data_bytes)
+        junction = self.tmp / "repo_link"
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(self.repo)],
+                       check=True, capture_output=True, timeout=15)
+        staging = self.tmp / "junction_output"
+        try:
+            with self.assertRaises(ValueError):
+                pig.prepare_staging(zip_path=zip_path, expected_zip_sha256=digest, commit=COMMIT_SHA,
+                                    repo_root=junction, staging_dir=staging)
+            self._assert_no_staging_leftovers(staging)
+        finally:
+            junction.rmdir()
+        self.assertTrue(self.repo.is_dir())
+
+    def test_output_names_reject_ads_device_and_trailing_dots(self) -> None:
+        for name in ("existing.txt:audit", "NUL.txt", "COM1", "output.", "name ", "../escape"):
+            with self.subTest(name=name), self.assertRaises(pig.StagingError):
+                pig._validate_output_name(name)
 
     def test_cli_failure_writes_fail_report_and_no_staging(self) -> None:
         zip_path = self.tmp / "preview.zip"

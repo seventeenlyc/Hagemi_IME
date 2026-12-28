@@ -154,6 +154,14 @@ def _validate_zip_member_name(name: str) -> None:
         raise StagingError(f"non-production or disallowed file in preview zip: {name!r}")
 
 
+def _validate_output_name(name: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", name) or name in (".", "..") or name.endswith((".", " ")):
+        raise StagingError("invalid staging or report output basename")
+    stem = name.split(".", 1)[0].lower()
+    if stem in {"con", "prn", "aux", "nul"} or re.fullmatch(r"(?:com|lpt)[0-9]", stem):
+        raise StagingError("reserved Windows device output name")
+
+
 def _is_zip_link_or_non_regular(info: zipfile.ZipInfo) -> bool:
     mode = info.external_attr >> 16
     if mode != 0:
@@ -434,6 +442,7 @@ def prepare_staging(
     ips._safe_root(repo_root)
     repo_root = repo_root.resolve(strict=True)
     staging_dir = staging_dir.absolute()
+    _validate_output_name(staging_dir.name)
     ips._safe_root(staging_dir.parent)
     staging_dir = staging_dir.parent.resolve(strict=True) / staging_dir.name
     if staging_dir.is_relative_to(repo_root):
@@ -536,6 +545,7 @@ def prepare_staging(
             license_source_root.mkdir()
             staged_assets: list[dict[str, Any]] = []
             license_targets_present: set[str] = set()
+            authenticated_inputs = dict(extracted_meta)
 
             for lic_asset in license_report["assets"]:
                 src_in_repo = repo_root / Path(*lic_asset["source"].split("/"))
@@ -543,6 +553,7 @@ def prepare_staging(
                 _copy_verified_file(src_in_repo, dst_in_extract, lic_asset["size"], lic_asset["sha256"])
                 rel_src = f"_verified_licenses/{lic_asset['target']}"
                 license_targets_present.add(lic_asset["target"])
+                authenticated_inputs[rel_src] = {"size": lic_asset["size"], "sha256": lic_asset["sha256"]}
                 staged_assets.append(
                     {
                         "source_path": rel_src,
@@ -604,6 +615,22 @@ def prepare_staging(
                     + json.dumps(audit_report.get("findings", []), ensure_ascii=False)
                 )
 
+            # Bind the audit output back to the exact authenticated ZIP/locked
+            # license bytes: audit rereads must not silently authorize changed input.
+            expected_records = {
+                asset["target_path"]: (asset["source_path"],
+                    authenticated_inputs[asset["source_path"]]["size"],
+                    authenticated_inputs[asset["source_path"]]["sha256"])
+                for asset in staged_assets
+            }
+            actual_records = {
+                rec["target_path"]: (rec["source_path"], rec["size_bytes"], rec["sha256"])
+                for rec in audit_report["records"]
+            }
+            if (len(audit_report["records"]) != len(expected_records) or
+                    actual_records != expected_records):
+                raise StagingError("audited records do not match authenticated input bytes")
+
             # Export generation.manifest from THAT EXACT passed report.
             manifest_bytes = ggm.render(audit_report)
             manifest_sha256 = _sha256_bytes(manifest_bytes)
@@ -626,11 +653,13 @@ def prepare_staging(
             # Re-verify that the staged root contains EXACTLY manifest records + generation.manifest.
             _verify_staging_root_exact(temp_stage, audit_report["records"], manifest_bytes)
 
-            # Atomic rename into final staging_dir (never leaves partial staging_dir on failure).
-            if staging_dir.exists() or staging_dir.is_symlink():
-                raise StagingError(f"refusing to overwrite existing staging_dir: {staging_dir}")
-            _publish_no_replace(temp_stage, staging_dir)
-            temp_stage = None
+        # The authenticated extraction context must exit successfully before
+        # publication. A cleanup exception cannot turn a completed rename into
+        # a false "staging_created: false" report.
+        if staging_dir.exists() or staging_dir.is_symlink():
+            raise StagingError(f"refusing to overwrite existing staging_dir: {staging_dir}")
+        _publish_no_replace(temp_stage, staging_dir)
+        temp_stage = None
 
         return {
             "schema_version": SCHEMA_VERSION,
@@ -696,10 +725,14 @@ def main(argv: list[str] | None = None) -> int:
         report_path = args.report_out.absolute()
         stage_path = args.staging_dir.absolute()
         try:
+            _validate_output_name(report_path.name)
             ips._safe_root(report_path.parent)
+            ips._safe_root(stage_path.parent)
+            ips._safe_root(args.repo_root.absolute())
+            report_path = report_path.parent.resolve(strict=True) / report_path.name
+            stage_path = stage_path.parent.resolve(strict=True) / stage_path.name
             if (report_path.parent != stage_path.parent or report_path == stage_path or
-                    report_path == args.zip_path.absolute() or
-                    report_path.is_relative_to(args.repo_root.absolute())):
+                    report_path.is_relative_to(args.repo_root.resolve(strict=True))):
                 raise StagingError("report must be a new sibling file outside the repository")
             report_stream = report_path.open("xb")
         except (OSError, ValueError) as exc:
