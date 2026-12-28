@@ -147,6 +147,10 @@ jobs:
           }
           Invoke-Owned $runner @('--preflight') 30
           $ownedJournal = $null
+          $lockedLog = $null
+          $lockedPath = $null
+          $sawLockedFailure = $false
+          $removed = $false
           try {
             Invoke-Owned $setup @('--verify-payload') 60
             Invoke-Owned $setup @('--install') 180
@@ -158,19 +162,43 @@ jobs:
             }
             $ownedJournal=(Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
             Invoke-Owned $runner @() 340
+            # Owned test diagnostic is exclusively held to exercise a real
+            # read failure during finally without touching any existing log.
+            $lockedPath = Join-Path (Join-Path $env:TEMP 'hagemi.ime') ("hagemi.ime-fixture-"+[Guid]::NewGuid().ToString('N')+".log")
+            $lockedLog = [IO.File]::Open($lockedPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
           } finally {
-            $logDir = Join-Path $env:TEMP 'hagemi.ime'
-            if(Test-Path -LiteralPath $logDir){
-              foreach($log in @(Get-ChildItem -LiteralPath $logDir -File | Where-Object {$_.Name -like 'hagemi.ime*' -and $_.Length -lt 4194304})){
-                Write-Output ("Hosted product log: "+$log.Name)
-                Get-Content -LiteralPath $log.FullName -Tail 45
+            try {
+              try {
+                $logDir = Join-Path $env:TEMP 'hagemi.ime'
+                if(Test-Path -LiteralPath $logDir){
+                  foreach($log in @(Get-ChildItem -LiteralPath $logDir -File | Where-Object {$_.Name -like 'hagemi.ime*' -and $_.Length -lt 4194304})){
+                    try{
+                      Write-Output ("Hosted product log: "+$log.Name)
+                      Get-Content -LiteralPath $log.FullName -Tail 45 -ErrorAction Stop
+                    }catch{
+                      if($lockedPath -and $log.FullName -ieq $lockedPath){$sawLockedFailure=$true}
+                      Write-Warning 'Hosted diagnostic read unavailable; proceeding with owned teardown'
+                    }
+                  }
+                }
+              }catch{
+                Write-Warning 'Hosted diagnostic enumeration unavailable; proceeding with owned teardown'
+              }
+            }finally{
+              try{
+                if($ownedJournal){
+                  if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $ownedJournal){throw 'Owned fresh journal changed; refusing teardown'}
+                  Invoke-Owned $setup @('--uninstall') 180
+                  if(Test-Path -LiteralPath (Join-Path $product 'active')){throw 'Owned active generation still present'}
+                  $removed=$true
+                }
+              }finally{
+                if($lockedLog){$lockedLog.Dispose();Remove-Item -LiteralPath $lockedPath}
               }
             }
-            if($ownedJournal){
-              if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $ownedJournal){throw 'Owned fresh journal changed; refusing teardown'}
-              Invoke-Owned $setup @('--uninstall') 180
-            }
           }
+          if(-not $sawLockedFailure -or -not $removed){throw 'Locked diagnostic refusal did not prove teardown'}
+          Write-Output 'Actual exclusive diagnostic read failure did not skip owned uninstall PASS'
           Write-Output 'Installed ordinary-user runtime actual offline TSF path succeeded and setup removed product'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
