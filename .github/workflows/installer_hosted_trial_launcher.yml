@@ -1,4 +1,4 @@
-name: Hosted trial single executable launcher
+name: Hosted trial runtime verification and removal safety
 on:
   push:
     branches: ["ai/HAGEMI-IME-058-HOSTED-TRIAL-LAUNCHER"]
@@ -159,7 +159,7 @@ jobs:
           $removed = $false
           try {
             Invoke-Owned $setup @('--verify-payload') 60
-            Invoke-Owned $setup @('--start') 30 3
+            Invoke-Owned $setup @('--verify-running') 30 3
             Invoke-Owned $setup @('--install-elevated') 180
             $record=Get-Content -LiteralPath $journal
             if($record.Count -ne 8 -or $record[1] -cne 'i' -or $record[2] -cne 'f' -or $record[3] -cne 'c' -or

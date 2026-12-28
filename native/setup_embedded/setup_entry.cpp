@@ -152,9 +152,18 @@ bool product_runtime_absent(const fs::path& root){
     if(!QueryFullProcessImageNameW(process.value,0,image,&size))return false;
     const auto path=fs::path(std::wstring(image,size));
     if(!safe_absolute(path))return false;
+    Handle file(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(!file.valid())return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(GetFileType(file.value)!=FILE_TYPE_DISK||!GetFileInformationByHandle(file.value,&info)||
+       (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)))return false;
+    wchar_t canonical[32768]{};
+    const auto n=GetFinalPathNameByHandleW(file.value,canonical,32768,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+    if(!n||n>=32768)return false;
     for(const auto name:{L"WeaselServer.exe",L"WeaselDeployer.exe"}){
-      if(equal_name(path.wstring(),(root/L"active"/L"x64"/name).wstring())||
-         equal_name(path.wstring(),(root/L"active"/L"x86"/name).wstring()))return false;
+      if(equal_name(std::wstring_view(canonical,n),L"\\\\?\\"+(root/L"active"/L"x64"/name).wstring())||
+         equal_name(std::wstring_view(canonical,n),L"\\\\?\\"+(root/L"active"/L"x86"/name).wstring()))return false;
     }
   }while(Process32NextW(snapshot.value,&item));
   return GetLastError()==ERROR_NO_MORE_FILES;

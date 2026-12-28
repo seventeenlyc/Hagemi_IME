@@ -70,8 +70,7 @@ struct UserTree {
   fs::path rime;
   std::vector<Handle> held;
 };
-bool hold_user_directory(UserTree& tree,const fs::path& p,bool create){
-  if(create&&!CreateDirectoryW(p.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return false;
+bool hold_user_directory(UserTree& tree,const fs::path& p){
   Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,
       OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
   if(!h.valid()||!canonical_handle(h.value,p,true))return false;
@@ -87,32 +86,10 @@ std::optional<UserTree> user_data(){
   UserTree tree{rime,{}};
   auto current=parent.root_path();
   for(const auto& part:parent.relative_path()){
-    current/=part;if(!hold_user_directory(tree,current,false))return std::nullopt;
+    current/=part;if(!hold_user_directory(tree,current))return std::nullopt;
   }
-  if(!hold_user_directory(tree,product,true)||!hold_user_directory(tree,rime,true))return std::nullopt;
+  if(!hold_user_directory(tree,product)||!hold_user_directory(tree,rime))return std::nullopt;
   return std::optional<UserTree>(std::move(tree));
-}
-std::optional<Handle> start_fixed(const fs::path& app,std::wstring_view args,const fs::path& cwd,DWORD& error){
-  if(!ordinary())return std::nullopt;
-  auto command=L"\""+app.wstring()+L"\"";
-  if(!args.empty())command+=L" "+std::wstring(args);
-  STARTUPINFOW si{};si.cb=sizeof(si);
-  PROCESS_INFORMATION pi{};
-  // Inherit the already-connected, verified current interactive desktop.
-  // No token replacement, no arbitrary desktop selection or ACL changes.
-  if(!CreateProcessW(app.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED,nullptr,cwd.c_str(),&si,&pi)){
-    error=GetLastError();return std::nullopt;
-  }
-  Handle child(pi.hProcess),thread(pi.hThread);
-  HANDLE raw=nullptr;DWORD own_session=0,child_session=0;
-  const bool opened=OpenProcessToken(child.value,TOKEN_QUERY|TOKEN_DUPLICATE,&raw)!=FALSE;
-  Handle token(opened?raw:INVALID_HANDLE_VALUE);
-  if(!opened||!token_standard(token.value)||!ProcessIdToSessionId(GetCurrentProcessId(),&own_session)||
-     !ProcessIdToSessionId(pi.dwProcessId,&child_session)||own_session!=child_session||
-     ResumeThread(thread.value)==static_cast<DWORD>(-1)){
-    error=GetLastError();TerminateProcess(child.value,1);return std::nullopt;
-  }
-  return std::optional<Handle>(std::move(child));
 }
 std::optional<std::wstring> pipe_name(){
   wchar_t user[32768]{};DWORD size=32768,session=0;
@@ -141,69 +118,26 @@ Running inspect_server(const std::wstring& pipe,const fs::path& expected,DWORD r
   Handle token(raw);
   return token_standard(token.value)?Running::owned:Running::unknown;
 }
-bool connected_default_desktop(){
-  // Force this GUI parent to initialize USER32 before launching a child.
-  // Validate the actual inherited station/desktop; never switch it.
-  MSG msg{};PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE);
-  auto station=GetProcessWindowStation();
-  auto desktop=GetThreadDesktop(GetCurrentThreadId());
-  wchar_t name[128]{};DWORD needed=0;
-  if(!station||!GetUserObjectInformationW(station,UOI_NAME,name,sizeof(name),&needed)||
-     !hagemi::installer_root::detail::equal_name(name,L"WinSta0"))return false;
-  name[0]=L'\0';
-  return desktop&&GetUserObjectInformationW(desktop,UOI_NAME,name,sizeof(name),&needed)&&
-     hagemi::installer_root::detail::equal_name(name,L"Default");
-}
-int start_installed(){
+// Read-only runtime verifier. Nested child creation on the artificial
+// hosted restricted token repeatedly returned STATUS_DLL_INIT_FAILED;
+// do not ship or claim an automatic-start mechanism. The actual installed
+// deployer/server are started separately in an ordinary Windows session.
+int verify_running(){
   if(!ordinary()||!no_current_user_shadow())return 3;
-  if(!connected_default_desktop())return 64;
-  Handle launch_lock(CreateMutexW(nullptr,FALSE,L"Local\\HagemiIME.TrialLauncher.v1"));
-  if(!launch_lock.value||!launch_lock.valid())return 50;
-  const auto wait=WaitForSingleObject(launch_lock.value,0);
-  if(wait!=WAIT_OBJECT_0){if(wait==WAIT_ABANDONED)ReleaseMutex(launch_lock.value);return 50;}
-  struct Release{HANDLE h;~Release(){ReleaseMutex(h);}} lock{launch_lock.value};
   auto parent=session::ProgramFilesParent::open();if(!parent)return 51;
   const auto active=parent->path()/L"HagemiIME"/L"active";
   auto proof=generation::VerifiedGeneration::open(active,se::generated::manifest_digest);
   if(!proof)return 52;
-  const auto runtime=active/L"x64",server=runtime/L"WeaselServer.exe";
+  const auto server=active/L"x64"/L"WeaselServer.exe";
   auto name=pipe_name();if(!name)return 53;
-  const auto status=inspect_server(*name,server);
-  if(status==Running::owned)return 0;
-  if(status!=Running::absent)return 54;
+  if(inspect_server(*name,server)!=Running::owned)return 54;
   auto user=user_data();if(!user)return 55;
   const auto build=user->rime/L"build",compiled=build/L"default.yaml";
-  const auto buildAttrs=GetFileAttributesW(build.c_str());
-  if(buildAttrs!=INVALID_FILE_ATTRIBUTES){
-    if(!hold_user_directory(*user,build,false))return 56;
-  }else if(GetLastError()!=ERROR_FILE_NOT_FOUND&&GetLastError()!=ERROR_PATH_NOT_FOUND)return 56;
-  const auto attrs=GetFileAttributesW(compiled.c_str());
-  if(attrs==INVALID_FILE_ATTRIBUTES){
-    const auto e=GetLastError();if(e!=ERROR_FILE_NOT_FOUND&&e!=ERROR_PATH_NOT_FOUND)return 56;
-    DWORD creation_error=0;auto deployer=start_fixed(runtime/L"WeaselDeployer.exe",L"/deploy",runtime,creation_error);
-    DWORD code=1;
-    if(!deployer)return creation_error?static_cast<int>(10000+creation_error):57;
-    if(WaitForSingleObject(deployer->value,90000)!=WAIT_OBJECT_0)return 58;
-    if(!GetExitCodeProcess(deployer->value,&code))return 63;
-    // Preserve exact nonzero child exit, including NTSTATUS loader results.
-    if(code)return static_cast<int>(code);
-    if(!hold_user_directory(*user,build,false))return 56;
-  }else if(attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return 56;
-  Handle compiled_file(CreateFileW(compiled.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
-       nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+  if(!hold_user_directory(*user,build))return 56;
+  Handle compiled_file(CreateFileW(compiled.c_str(),FILE_READ_ATTRIBUTES,
+       FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
   if(!compiled_file.valid()||!canonical_handle(compiled_file.value,compiled,false))return 56;
-  if(inspect_server(*name,server)!=Running::absent)return 54;
-  DWORD creation_error=0;auto process=start_fixed(server,L"",runtime,creation_error);if(!process)return creation_error?static_cast<int>(10000+creation_error):59;
-  for(unsigned i=0;i<360;++i){
-    if(WaitForSingleObject(process->value,0)!=WAIT_TIMEOUT){
-      DWORD code=0;if(GetExitCodeProcess(process->value,&code)&&code)return static_cast<int>(code);return 60;
-    }
-    const auto state=inspect_server(*name,server,GetProcessId(process->value));
-    if(state==Running::owned)return 0;
-    if(state==Running::unknown)return 61;
-    Sleep(250);
-  }
-  return 62;
+  return 0;
 }
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
   if(!hosted_trial()||!session::program_files_detail::native_amd64())return 3;
@@ -215,7 +149,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
     if(verb==L"--install-elevated")return invoke_fixed_setup(Action::install);
     if(verb==L"--remove-elevated")return invoke_fixed_setup(Action::remove);
     if(verb==L"--verify-payload")return invoke_fixed_setup(Action::verify);
-    if(verb==L"--start")return start_installed();
+    if(verb==L"--verify-running")return verify_running();
     return 2;
   }
   if(argc!=1||!ordinary())return 3;
