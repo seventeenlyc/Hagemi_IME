@@ -296,6 +296,8 @@ void run_real_registration(const fs::path& root,const fs::path& stage){
   native::RegistrationLock registry_lock;require(registry_lock.acquired,"exclusive native registration lock");
   const auto active=root/L"active";
   const auto digest=mirror_verified_stage(stage,root/L"staged",true);
+  require(digest=="22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257",
+          "deterministic fixed renamed manifest digest");
   native::WindowsRegistrationObserver observer(active);
   require(observer.inspect().absent(),"product already registered; refuse fixture");
   Record record{Operation::fresh,Direction::forward,Phase::ready,0,std::string(32,'7'),"-",digest};
@@ -333,12 +335,13 @@ void run_real_registration(const fs::path& root,const fs::path& stage){
     require(SetEnvironmentVariableW(L"HAGEMI_REG_FIXTURE_FAIL_X86",L"1")!=FALSE,"controlled failure flag");
     const auto failed=reg::transact(backend,reg::Request::install);
     require(SetEnvironmentVariableW(L"HAGEMI_REG_FIXTURE_FAIL_X86",L"0")!=FALSE,"clear controlled flag");
-    require(failed==reg::Result::failed_restored&&observer.inspect().absent()&&journal_bytes(root)==original,
+    require(failed==reg::Result::failed_restored&&backend.fixture_failure_hits()==1&&
+            observer.inspect().absent()&&journal_bytes(root)==original,
             "native second architecture failure not restored");
     require_exact(store,record);
     require(reg::transact(backend,reg::Request::install)==reg::Result::applied,
             "native registration failed");
-    require(observer.inspect().registered()&&journal_bytes(root)==original,
+    require(observer.inspect().registered()&&backend.fixture_failure_hits()==1&&journal_bytes(root)==original,
             "native registered evidence or journal mismatch");
     require(!MoveFileExW(active.c_str(),(root/L"unexpected").c_str(),0),"active registration proof did not hold directory");
   }

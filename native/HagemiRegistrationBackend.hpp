@@ -123,12 +123,18 @@ class WindowsBackend final: public RegistrationBackend {
       return state;
     } catch (...) {return {Ownership::unknown,Ownership::unknown,Profile::unknown};}
   }
+  #ifdef HAGEMI_REGISTRATION_FIXTURE
+  unsigned fixture_failure_hits() const noexcept{return fixture_failure_hits_;}
+  #endif
   bool register_owned(Arch a) noexcept override { return invoke(a,false); }
   bool unregister_owned(Arch a) noexcept override { return invoke(a,true); }
  private:
   fs::path root_;
   WindowsRegistrationObserver observer_;
   bool poisoned_=false;
+#ifdef HAGEMI_REGISTRATION_FIXTURE
+  unsigned fixture_failure_hits_=0;
+#endif
   bool invoke(Arch a,bool unreg) noexcept {
     try {
       if (poisoned_||!safe_path(root_,false)||!safe_path(observer_.dll(a),true)||!correct_pe(observer_.dll(a),a)) return false;
@@ -141,6 +147,7 @@ class WindowsBackend final: public RegistrationBackend {
 #ifdef HAGEMI_REGISTRATION_FIXTURE
       if (!unreg && a==Arch::x86 && getenv_w(L"HAGEMI_REG_FIXTURE_FAIL_X86")==L"1") {
         if (other!=Ownership::owned) return false;
+        ++fixture_failure_hits_;
         std::cerr << "fixture controlled x86 failure after x64 owned readback\n";
         return false;
       }
