@@ -1,0 +1,102 @@
+name: Installer generation evidence CI
+on:
+  push:
+    branches: ["ai/**", main]
+    paths:
+      - "src/installer_generation/**"
+      - "src/installer_root/windows_protected_root.hpp"
+      - "src/installer_payload/windows_payload_digest.hpp"
+      - "tests/test_generation_manifest.cpp"
+      - "tests/test_windows_generation.cpp"
+      - "tests/test_generation_export.py"
+      - "scripts/generate_generation_manifest.py"
+      - "scripts/installer_package_slice.py"
+      - "scripts/preview_dependency_audit.py"
+      - "tests/test_installer_package_slice.py"
+      - "tests/generate_generation_integration_fixture.py"
+      - ".github/workflows/installer-generation-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/installer_generation/**"
+      - "src/installer_root/windows_protected_root.hpp"
+      - "src/installer_payload/windows_payload_digest.hpp"
+      - "tests/test_generation_manifest.cpp"
+      - "tests/test_windows_generation.cpp"
+      - "tests/test_generation_export.py"
+      - "scripts/generate_generation_manifest.py"
+      - "scripts/installer_package_slice.py"
+      - "scripts/preview_dependency_audit.py"
+      - "tests/test_installer_package_slice.py"
+      - "tests/generate_generation_integration_fixture.py"
+      - ".github/workflows/installer-generation-ci.yml"
+permissions:
+  contents: read
+jobs:
+  generation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Strict manifest export
+        shell: bash
+        run: |
+          python tests/test_generation_export.py
+          python -O tests/test_generation_export.py
+      - name: Actual Windows generation evidence
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw "not hosted Windows" }
+          $fixture = Join-Path $env:RUNNER_TEMP ("hagemi-gen-input-" + [guid]::NewGuid().ToString("N"))
+          $digest = python tests/generate_generation_integration_fixture.py $fixture
+          if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^[a-f0-9]{64}$') { throw "staged manifest generation failed" }
+          $env:HAGEMI_GENERATION_FIXTURE_ROOT = Join-Path $fixture "stage/payload"
+          $env:HAGEMI_GENERATION_FIXTURE_SHA = $digest
+          $target = Join-Path $fixture "outside"
+          $junction = Join-Path $fixture "junction"
+          New-Item -ItemType Directory -Path $target | Out-Null
+          [IO.File]::WriteAllText((Join-Path $fixture "sentinel.txt"),"junction-safe")
+          New-Item -ItemType Junction -Path $junction -Target $target | Out-Null
+          $env:HAGEMI_GENERATION_JUNCTION = $junction
+          $env:HAGEMI_GENERATION_JUNCTION_TARGET = $target
+          cmake -S src/installer_generation -B build-generation -A x64
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
+          foreach ($config in @('Debug', 'Release')) {
+            cmake --build build-generation --config $config
+            if ($LASTEXITCODE -ne 0) { throw "build failed" }
+            ctest --test-dir build-generation -C $config --output-on-failure --no-tests=error
+            if ($LASTEXITCODE -ne 0) { throw "test failed" }
+          }
+      - name: Linux manifest model
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)/input"
+          python tests/generate_generation_integration_fixture.py "$fixture"
+          for config in Debug Release; do
+            cmake -S src/installer_generation -B "build-generation-$config" -DCMAKE_BUILD_TYPE="$config"
+            cmake --build "build-generation-$config"
+            ctest --test-dir "build-generation-$config" --output-on-failure --no-tests=error
+            "build-generation-$config/test_generation_manifest" "$fixture/stage/payload/generation.manifest"
+          done
