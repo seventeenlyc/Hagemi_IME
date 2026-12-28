@@ -13,7 +13,7 @@ and ensure a bounded fresh nonce; the disk record is not release authority.
 Dedicated hosted fixture exercises real protected file inventories and durable
 journal replacement for committed fresh -> upgrade, reverted upgrade -> remove,
 committed remove -> fresh and reverted fresh -> fresh. It refuses stale record,
-same nonce, wrong digest, partial registration, extra parked slot, modified
-retained image, changed second observation and replay. Synthetic registration
+same nonce, wrong and independently mismatched digest with identical physical inventory, partial registration, extra parked slot, modified
+retained image, missing or nonempty but changed second observation and replay. Synthetic registration
 evidence is explicit. No production entry is introduced; native registry
 integration and actual installer execution remain separate work.

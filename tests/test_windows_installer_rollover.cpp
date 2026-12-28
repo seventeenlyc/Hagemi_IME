@@ -46,7 +46,7 @@ struct Generation{
 };
 std::string text_file(const fs::path& p){std::ifstream f(p,std::ios::binary);return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>{}};}
 struct RealSlotObserver final:Effects{
-  Record trusted;fs::path root;bool partial=false,second_unknown=false;unsigned observations=0;
+  Record trusted;fs::path root;bool partial=false,second_unknown=false,second_changed=false;unsigned observations=0;
   RealSlotObserver(Record r,fs::path path):trusted(std::move(r)),root(std::move(path)){}
   std::optional<Snapshot> observe(const InstallLease& lease,const Record& r)override{
     check(lease.held_root_path()&&*lease.held_root_path()==root&&!InstallLease::try_acquire(root),"same held root lease");
@@ -60,7 +60,9 @@ struct RealSlotObserver final:Effects{
       (trusted.previous_digest=="-"?E{O::absent,O::absent,P::absent}:E{O::owned,O::owned,P::owned});
     const auto reg=hagemi::installer_session::registration_image(raw,slots.active.image);
     if(!reg||slots.parked.image==Image::foreign||slots.staged.image==Image::foreign)return std::nullopt;
-    return slots.snapshot(*reg);
+    auto state=slots.snapshot(*reg);
+    if(second_changed&&observations==2)state.registration=state.registration==Image::absent?Image::previous:Image::absent;
+    return state;
   }
   void apply(const InstallLease&,const Record&,Step)override{throw std::runtime_error("rollover must never apply effects");}
   void cleanup(const InstallLease&,const Record&)override{throw std::runtime_error("rollover must never cleanup");}
@@ -109,6 +111,14 @@ void scenario(const fs::path& parent,Operation prior,bool commit,Operation next_
   if(bad.incoming_digest!="-")bad.incoming_digest=std::string(64,'a');
   else bad.previous_digest=std::string(64,'a');
   blocked(terminal,bad);
+  // Keep the durable terminal, actual inventory and candidate record intact;
+  // only the independently supplied trust pair changes.
+  effects.observations=0;
+  if(initial.incoming_digest!="-")effects.trusted.incoming_digest=std::string(64,'b');
+  else effects.trusted.previous_digest=std::string(64,'b');
+  blocked(terminal,initial);
+  check(effects.observations==1,"independent digest mismatch did not reach observer");
+  effects.trusted=initial;
   effects.partial=true;blocked(terminal,initial);effects.partial=false;
   old.make(root/L"parked");blocked(terminal,initial);
   check(fs::remove_all(root/L"parked")>0,"remove owned parked test image");
@@ -122,6 +132,9 @@ void scenario(const fs::path& parent,Operation prior,bool commit,Operation next_
   effects.observations=0;effects.second_unknown=true;
   blocked(terminal,initial);check(effects.observations==2,"rollover did not re-observe evidence");
   effects.second_unknown=false;
+  effects.observations=0;effects.second_changed=true;
+  blocked(terminal,initial);check(effects.observations==2,"rollover accepted distinct second snapshot");
+  effects.second_changed=false;
   check(backend->rollover(terminal,initial)==TickResult::progressed&&
         hagemi::installer_transaction::matches(backend->read(),initial),"actual rollover failed");
   const auto after=text_file(journal);
