@@ -96,7 +96,9 @@ std::optional<Handle> start_fixed(const fs::path& app,std::wstring_view args,con
   if(!ordinary())return std::nullopt;
   auto command=L"\""+app.wstring()+L"\"";
   if(!args.empty())command+=L" "+std::wstring(args);
-  STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+  STARTUPINFOW si{};si.cb=sizeof(si);
+  wchar_t desktop[]=L"winsta0\\default";si.lpDesktop=desktop;
+  PROCESS_INFORMATION pi{};
   if(!CreateProcessW(app.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED,nullptr,cwd.c_str(),&si,&pi))return std::nullopt;
   Handle child(pi.hProcess),thread(pi.hThread);
   HANDLE raw=nullptr;DWORD own_session=0,child_session=0;
@@ -164,8 +166,10 @@ int start_installed(){
     auto deployer=start_fixed(runtime/L"WeaselDeployer.exe",L"/deploy",runtime);
     DWORD code=1;
     if(!deployer)return 57;
-    if(WaitForSingleObject(deployer->value,90000)!=WAIT_OBJECT_0||
-       !GetExitCodeProcess(deployer->value,&code)||code)return 58;
+    if(WaitForSingleObject(deployer->value,90000)!=WAIT_OBJECT_0)return 58;
+    if(!GetExitCodeProcess(deployer->value,&code))return 63;
+    // Preserve exact nonzero child exit, including NTSTATUS loader results.
+    if(code)return static_cast<int>(code);
     if(!hold_user_directory(*user,build,false))return 56;
   }else if(attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return 56;
   Handle compiled_file(CreateFileW(compiled.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
@@ -174,7 +178,9 @@ int start_installed(){
   if(inspect_server(*name,server)!=Running::absent)return 54;
   auto process=start_fixed(server,L"",runtime);if(!process)return 59;
   for(unsigned i=0;i<360;++i){
-    if(WaitForSingleObject(process->value,0)!=WAIT_TIMEOUT)return 60;
+    if(WaitForSingleObject(process->value,0)!=WAIT_TIMEOUT){
+      DWORD code=0;if(GetExitCodeProcess(process->value,&code)&&code)return static_cast<int>(code);return 60;
+    }
     const auto state=inspect_server(*name,server,GetProcessId(process->value));
     if(state==Running::owned)return 0;
     if(state==Running::unknown)return 61;
