@@ -97,22 +97,10 @@ std::optional<Handle> start_fixed(const fs::path& app,std::wstring_view args,con
   auto command=L"\""+app.wstring()+L"\"";
   if(!args.empty())command+=L" "+std::wstring(args);
   STARTUPINFOW si{};si.cb=sizeof(si);
-  wchar_t desktop[]=L"winsta0\\default";si.lpDesktop=desktop;
   PROCESS_INFORMATION pi{};
-  // Diagnostic hosted path mirrors CreateProcessAsUser from the working
-  // ordinary-token supervisor, but can only restrict this process's own
-  // already verified ordinary primary token. No privileged token fallback.
-  HANDLE raw_parent=nullptr,raw_restricted=nullptr;
-  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE|TOKEN_ASSIGN_PRIMARY,&raw_parent)){
-    error=GetLastError();return std::nullopt;
-  }
-  Handle parent(raw_parent);
-  if(!CreateRestrictedToken(parent.value,DISABLE_MAX_PRIVILEGE,0,nullptr,0,nullptr,0,nullptr,&raw_restricted)){
-    error=GetLastError();return std::nullopt;
-  }
-  Handle restricted(raw_restricted);
-  if(!token_standard(restricted.value)){error=ERROR_ACCESS_DENIED;return std::nullopt;}
-  if(!CreateProcessAsUserW(restricted.value,app.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED,nullptr,cwd.c_str(),&si,&pi)){
+  // Inherit the already-connected, verified current interactive desktop.
+  // No token replacement, no arbitrary desktop selection or ACL changes.
+  if(!CreateProcessW(app.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED,nullptr,cwd.c_str(),&si,&pi)){
     error=GetLastError();return std::nullopt;
   }
   Handle child(pi.hProcess),thread(pi.hThread);
@@ -153,8 +141,22 @@ Running inspect_server(const std::wstring& pipe,const fs::path& expected,DWORD r
   Handle token(raw);
   return token_standard(token.value)?Running::owned:Running::unknown;
 }
+bool connected_default_desktop(){
+  // Force this GUI parent to initialize USER32 before launching a child.
+  // Validate the actual inherited station/desktop; never switch it.
+  MSG msg{};PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE);
+  auto station=GetProcessWindowStation();
+  auto desktop=GetThreadDesktop(GetCurrentThreadId());
+  wchar_t name[128]{};DWORD needed=0;
+  if(!station||!GetUserObjectInformationW(station,UOI_NAME,name,sizeof(name),&needed)||
+     !hagemi::installer_root::detail::equal_name(name,L"WinSta0"))return false;
+  name[0]=L'\0';
+  return desktop&&GetUserObjectInformationW(desktop,UOI_NAME,name,sizeof(name),&needed)&&
+     hagemi::installer_root::detail::equal_name(name,L"Default");
+}
 int start_installed(){
   if(!ordinary()||!no_current_user_shadow())return 3;
+  if(!connected_default_desktop())return 64;
   Handle launch_lock(CreateMutexW(nullptr,FALSE,L"Local\\HagemiIME.TrialLauncher.v1"));
   if(!launch_lock.value||!launch_lock.valid())return 50;
   const auto wait=WaitForSingleObject(launch_lock.value,0);
