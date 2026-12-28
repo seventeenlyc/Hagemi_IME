@@ -1,6 +1,7 @@
 #pragma once
 #ifdef _WIN32
 #include "../../src/installer_generation/windows_generation_import.hpp"
+#include "../../src/installer_generation/windows_generation_cleanup.hpp"
 #include "payload_resources.hpp"
 #include <windows.h>
 #include <bcrypt.h>
@@ -90,15 +91,42 @@ inline bool extract_owned(const fs::path& fresh_source,const Manifest& manifest)
 // Success cleanup only. Re-authenticate the exact inventory before deleting
 // the explicitly named owned files; never use recursive wildcard removal.
 inline bool cleanup_owned(const fs::path& source,const Manifest& manifest){
-  auto proof=VerifiedGeneration::open(source,generated::manifest_digest);
-  if(!proof)return false;
-  proof.reset();
-  for(const auto& f:manifest.files)
-    if(!DeleteFileW((source/win_detail::native_path(f.path)).c_str()))return false;
-  if(!DeleteFileW((source/win_detail::native_path(kManifestName)).c_str()))return false;
-  for(auto i=manifest.members.rbegin();i!=manifest.members.rend();++i)
-    if(i->second.directory&&!RemoveDirectoryW((source/win_detail::native_path(i->second.path)).c_str()))return false;
-  return RemoveDirectoryW(source.c_str())!=FALSE;
+  using namespace cleanup_detail;
+  try{
+    auto proof=VerifiedGeneration::open(source,generated::manifest_digest);
+    if(!proof)return false;
+    // Reauthenticate every file through the same DELETE-capable handle that
+    // will dispose of it. Never use a path-only DeleteFile/RemoveDirectory.
+    proof.reset();
+    auto target=open_for_delete(source,true,true);
+    if(!target)return false;
+    std::vector<Item> dirs,files;
+    for(const auto& member:manifest.members){
+      if(!member.second.directory)continue;
+      const auto path=source/win_detail::native_path(member.second.path);
+      auto h=open_for_delete(path,true);if(!h)return false;
+      const auto depth=1u+static_cast<unsigned>(std::count(member.second.path.begin(),member.second.path.end(),'/'));
+      dirs.push_back({path,std::move(*h),depth});
+    }
+    for(const auto& entry:manifest.files){
+      const auto path=source/win_detail::native_path(entry.path);
+      auto h=open_for_delete(path,false);
+      if(!h||!matches_digest(h->value,entry.bytes,entry.sha256))return false;
+      files.push_back({path,std::move(*h),0});
+    }
+    const auto mf=source/win_detail::native_path(kManifestName);
+    auto h=open_for_delete(mf,false);LARGE_INTEGER size{};
+    if(!h||!GetFileSizeEx(h->value,&size)||size.QuadPart<=0||
+       static_cast<std::uint64_t>(size.QuadPart)>kMaxManifestBytes||
+       !matches_digest(h->value,static_cast<std::uint64_t>(size.QuadPart),generated::manifest_digest)||
+       !exact_names(source,manifest))return false;
+    files.push_back({mf,std::move(*h),0});
+    std::sort(dirs.begin(),dirs.end(),[](const Item& a,const Item& b){return a.depth>b.depth;});
+    for(auto& item:files)if(!dispose(item))return false;
+    for(auto& item:dirs)if(!dispose(item))return false;
+    Item root{source,std::move(*target),0};
+    return dispose(root);
+  }catch(...){return false;}
 }
 } // namespace hagemi::setup_embedded
 #endif

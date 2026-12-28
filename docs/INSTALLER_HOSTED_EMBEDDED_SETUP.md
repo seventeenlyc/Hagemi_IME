@@ -16,11 +16,15 @@ session lease, staging import and persisted coordinator for actual fresh
 registration or removal. Terminal rollover is explicit. On a failed new
 transaction it requests rollback only when the exact current transaction
 can be reconciled; ambiguous observations retain state. Successful source
-cleanup enumerates only the exact independently authenticated inventory.
+cleanup preflights held DELETE handles for the exact inventory, rehashes
+via those handles and disposes only those objects. A sharing conflict or
+unknown member preserves evidence and returns cleanup-pending; a retry
+uses only the durable transaction nonce and never scans/deletes wildcard paths.
 
 The disposable Windows workflow compiles and executes Debug and Release,
 directly checks installed 85/85 bytes, actual COM/TIP machine views and
-absence of current-user shadows, idempotence, remove/reinstall, and
+absence of current-user shadows, all five language profiles, idempotence,
+actual source cleanup refusal/retry and unknown-member preservation, remove/reinstall, and
 preservation of synthetic original Weasel and user data sentinels. It
 retains the tiny stable lease/journal metadata across uninstall to permit
 a verified next transaction. The test does not start the runtime, install

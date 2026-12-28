@@ -103,7 +103,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Registration layout preparation failed' }
           python scripts/generate_embedded_setup.py --verified-payload (Join-Path $prepared 'payload') --output $resources
           if ($LASTEXITCODE -ne 0) { throw 'Setup resource generation failed' }
-          cmake -S native/setup_embedded -B $build -A x64 -DHAGEMI_HOSTED_SETUP_TEST=ON "-DHAGEMI_EMBEDDED_RESOURCE_DIR=$resources"
+          cmake -S native/setup_embedded -B $build -A x64 -DHAGEMI_HOSTED_SETUP_TEST=ON "-DHAGEMI_EMBEDDED_RESOURCE_DIR=$($resources.Replace('\','/'))"
           if ($LASTEXITCODE -ne 0) { throw 'Hosted setup configure failed' }
           foreach ($config in @('Debug','Release')) {
             cmake --build $build --config $config --parallel 2

@@ -16,6 +16,7 @@ $active=Join-Path $root 'active'
 $knownDigest='22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257'
 $clsid='{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
 $profile='{3B9B8B30-8275-5BD1-93E0-4137ED124492}'
+$languages=@('0x00000404','0x00000804','0x00000c04','0x00001004','0x00001404')
 $comKey="Software\Classes\CLSID\$clsid"
 $tipKey="Software\Microsoft\CTF\TIP\$clsid"
 $weaselRoot=Join-Path $program 'Rime'
@@ -48,15 +49,30 @@ function Assert-Registration([bool]$Installed){
         if($Installed){
           if($null -eq $cs -or $null -eq $ts){throw "Missing product registration $view"}
           $inproc=$cs.OpenSubKey('InprocServer32')
-          $language=$ts.OpenSubKey("LanguageProfile\0x00000804\$profile")
+          $languageRoot=$ts.OpenSubKey("LanguageProfile")
           try{
             $dll=if($view -eq [Microsoft.Win32.RegistryView]::Registry64){'x64/HagemiIMEx64.dll'}else{'x86/HagemiIME.dll'}
-            if($null -eq $inproc -or $null -eq $language -or
+            if($null -eq $inproc -or $null -eq $languageRoot -or
                [string]$inproc.GetValue('') -ine (Join-Path $active $dll).Replace('/','\') -or
                [string]$inproc.GetValue('ThreadingModel') -cne 'Apartment'){
               throw "Wrong registered path/profile $view"
             }
-          }finally{if($inproc){$inproc.Dispose()};if($language){$language.Dispose()}}
+            if(@(Compare-Object $languages @($languageRoot.GetSubKeyNames()) -CaseSensitive).Count -ne 0){
+              throw "Wrong language set $view"
+            }
+            foreach($lang in $languages){
+              $language=$languageRoot.OpenSubKey($lang)
+              try{
+                if($null -eq $language -or @(Compare-Object @($profile) @($language.GetSubKeyNames())).Count -ne 0){
+                  throw "Wrong profile set $view $lang"
+                }
+                $profileKey=$language.OpenSubKey($profile)
+                try{
+                  if($null -eq $profileKey -or $profileKey.SubKeyCount -ne 0){throw "Wrong profile subtree"}
+                }finally{if($profileKey){$profileKey.Dispose()}}
+              }finally{if($language){$language.Dispose()}}
+            }
+          }finally{if($inproc){$inproc.Dispose()};if($languageRoot){$languageRoot.Dispose()}}
         }elseif($null -ne $cs -or $null -ne $ts){throw "Product registration residue $view"}
       }finally{if($cs){$cs.Dispose()};if($ts){$ts.Dispose()}}
     }finally{if($us){$us.Dispose()};if($ut){$ut.Dispose()};$machine.Dispose();$user.Dispose()}
@@ -135,13 +151,52 @@ Invoke-Setup @('--install')
 if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -ne $initialJournal){
   throw 'Idempotent install mutated journal'
 }
-Invoke-Setup @('--uninstall')
-Assert-Removed
-Invoke-Setup @('--uninstall')
-Assert-Removed
-Invoke-Setup @('--install')
 Assert-Registration $true
 Assert-Payload
+Invoke-Setup @('--uninstall')
+Assert-Removed
+$removedJournal=(Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash
+Invoke-Setup @('--uninstall')
+Assert-Removed
+if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $removedJournal){throw 'Idempotent uninstall mutated journal'}
+# Real first cleanup refusal: a held file denies DELETE, leaving all 85 assets
+# and manifest intact. Repeated install must report pending until the exact
+# source is disposable, and must not rewrite the committed journal.
+$env:HAGEMI_HOSTED_SETUP_HOLD_SOURCE='1'
+try{Invoke-Setup @('--install') 6}finally{Remove-Item Env:HAGEMI_HOSTED_SETUP_HOLD_SOURCE}
+Assert-Registration $true
+Assert-Payload
+$sourceDirs=@(Get-ChildItem -LiteralPath $program -Directory -Filter 'HagemiIME.Payload-*')
+if($sourceDirs.Count -ne 1){throw 'Expected one held payload source'}
+$source=$sourceDirs[0].FullName
+$pendingJournal=(Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash
+$members=@(Get-ChildItem -LiteralPath $source -Recurse -File -Force)
+if($members.Count -ne 86){throw 'Cleanup refusal deleted a member'}
+$hold=[IO.File]::Open($members[0].FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+try{Invoke-Setup @('--install') 6}finally{$hold.Dispose()}
+if(@(Get-ChildItem -LiteralPath $source -Recurse -File -Force).Count -ne 86){throw 'Repeated cleanup refusal deleted a member'}
+$extra=Join-Path $source 'fixture-extra.txt'
+[IO.File]::WriteAllText($extra,'preserve-extra')
+Invoke-Setup @('--install') 6
+if((Get-Content -LiteralPath $extra -Raw) -cne 'preserve-extra'){throw 'Unknown member deleted'}
+Remove-Item -LiteralPath $extra
+Invoke-Setup @('--install')
+if((Test-Path -LiteralPath $source) -or (Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $pendingJournal){throw 'Exact cleanup retry failed or mutated journal'}
+Write-Output 'Actual held source and extra member rejected; exact cleanup retry succeeded with unchanged journal'
+
+Assert-Registration $true
+Assert-Payload
+$machine=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+$tip=$machine.OpenSubKey("$tipKey\LanguageProfile",$true)
+try{
+  $bad=$tip.CreateSubKey('0x00000409');$bad.Dispose()
+  $failed=$false
+  try{Assert-Registration $true}catch{$failed=$true}
+  if(-not $failed){throw 'External observer accepted extra language'}
+  Invoke-Setup @('--install') 4
+  $tip.DeleteSubKeyTree('0x00000409')
+}finally{$tip.Dispose();$machine.Dispose()}
+Assert-Registration $true
 Invoke-Setup @('--uninstall')
 Assert-Removed
 Write-Output "Hosted embedded setup $Config real 85/85 installed bytes, dual-view registration, idempotence, remove/reinstall, preserved journal and synthetic sentinels PASS; no service launch"
