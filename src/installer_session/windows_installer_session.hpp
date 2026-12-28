@@ -22,6 +22,18 @@ struct Descriptor {
     attributes={static_cast<DWORD>(sizeof(attributes)),memory.value,FALSE};return true;
   }
 };
+inline bool unnamed_stream_only(const fs::path& path,bool directory){
+  WIN32_FIND_STREAM_DATA data{};
+  const auto find=FindFirstStreamW(path.c_str(),FindStreamInfoStandard,&data,0);
+  if(find==INVALID_HANDLE_VALUE)return directory&&GetLastError()==ERROR_HANDLE_EOF;
+  bool seen=false,valid=true;
+  do{
+    if(seen||std::wstring_view(data.cStreamName)!=L"::$DATA"){valid=false;break;}
+    seen=true;
+  }while(FindNextStreamW(find,&data));
+  if(valid&&GetLastError()!=ERROR_HANDLE_EOF)valid=false;
+  FindClose(find);return valid&&seen;
+}
 inline bool empty_directory(const fs::path& root){
   WIN32_FIND_DATAW data{};
   const auto find=FindFirstFileW((root/L"*").c_str(),&data);
@@ -34,12 +46,12 @@ inline bool empty_directory(const fs::path& root){
   if(empty&&GetLastError()!=ERROR_NO_MORE_FILES)empty=false;
   FindClose(find);return empty;
 }
-inline bool private_empty_lock(ProtectedRoot& root){
+inline bool private_empty_lock(ProtectedRoot& root,const fs::path& lock_path){
   const auto handle=root.hold_payload(L"hagemi-install.lock");
   if(!handle)return false;
   LARGE_INTEGER size{};
   if(!GetFileSizeEx(*handle,&size)||size.QuadPart!=0||
-     !hagemi::installer_root::detail::protected_security(*handle,true))return false;
+     !hagemi::installer_root::detail::protected_security(*handle,true)||!unnamed_stream_only(lock_path,false))return false;
   // Specifically reject even read access for unrelated identities; an
   // unprivileged opener should not be able to impede the install lease.
   PSID owner=nullptr;PACL dacl=nullptr;SecurityMemory descriptor;
@@ -69,7 +81,7 @@ inline std::optional<InstallLease> provision_and_acquire(const fs::path& parent)
   if(!CreateDirectoryW(root.c_str(),&root_descriptor.attributes)&&GetLastError()!=ERROR_ALREADY_EXISTS)
     return std::nullopt;
   auto root_guard=ProtectedRoot::open(root);
-  if(!root_guard)return std::nullopt;
+  if(!root_guard||!unnamed_stream_only(root,true))return std::nullopt;
   const auto lock=root/L"hagemi-install.lock";
   const auto attrs=GetFileAttributesW(lock.c_str());
   if(attrs==INVALID_FILE_ATTRIBUTES){
@@ -85,7 +97,7 @@ inline std::optional<InstallLease> provision_and_acquire(const fs::path& parent)
       }else if(!FlushFileBuffers(h.value))return std::nullopt;
     }
   }
-  if(!private_empty_lock(*root_guard))return std::nullopt;
+  if(!private_empty_lock(*root_guard,lock))return std::nullopt;
   // The temporary guards hold the actual parent/root and lock identity until
   // the long-lived InstallLease has taken its own guarded reference.
   return InstallLease::try_acquire(root);
