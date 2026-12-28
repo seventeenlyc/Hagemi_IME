@@ -157,21 +157,24 @@ void unconfirmed_post_move(const fs::path& base,unsigned mode){
   auto r=initial(Operation::fresh,old,next);write_record(store,std::nullopt,r);
   const auto pending=*intent(r,*expected(r.operation,0));write_record(store,r,pending);
   unsigned calls=0;
+  bool post_inventory_ok=false,writer_denied=false,mode_reached=false;
   const auto observer=[&]()->std::optional<Image>{
     if(++calls<3)return Image::absent;
-    // Actual move happened before this observer. Simulate the real
-    // registration adapter returning an incomplete or changed readback.
-    check(!fs::exists(root/L"staged")&&VerifiedGeneration::open(root/L"active",next.digest),
-          "observer ran before actual move");
+    // Record independent observations rather than throwing assertions in
+    // a callback whose intended failure is translated to ambiguous.
+    post_inventory_ok=!fs::exists(root/L"staged")&&
+                      VerifiedGeneration::open(root/L"active",next.digest).has_value();
     Handle writer(CreateFileW((root/L"active"/L"bin"/L"sample.bin").c_str(),GENERIC_WRITE,
                              FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
-    check(!writer.valid(),"post-move proof released before registration observation");
+    writer_denied=!writer.valid();
+    mode_reached=true;
     if(mode==0)return std::nullopt;
     if(mode==1)return Image::foreign;
     throw std::runtime_error("fixture observation failed");
   };
-  check(apply_generation_move(*lease,pending,r.previous_digest,r.incoming_digest,observer)==MoveOutcome::ambiguous&&calls==3,
-        "unconfirmed real move acknowledged");
+  const auto outcome=apply_generation_move(*lease,pending,r.previous_digest,r.incoming_digest,observer);
+  check(outcome==MoveOutcome::ambiguous&&calls==3,"unconfirmed real move acknowledged");
+  check(post_inventory_ok&&writer_denied&&mode_reached,"post-move observation or retained proof missing");
   check(!fs::exists(root/L"staged")&&VerifiedGeneration::open(root/L"active",next.digest),
         "ambiguous real move was not applied");
   auto state=store.read();
