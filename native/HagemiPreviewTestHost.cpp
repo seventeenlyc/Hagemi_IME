@@ -307,7 +307,7 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         return own_foreground();
     };
     const auto press=[&](WORD vk,DWORD hold) {
-        if(!own_foreground() || (vk!='N' && vk!='I' && vk!=VK_SPACE)) return false;
+        if(!own_foreground() || (vk!='N' && vk!='I' && vk!=VK_SPACE)) {trace("pre-key focus or TSF identity unproven");return false;}
         // Abort rather than modify any modifier or toggle state. Release the
         // exact synthetic key even if focus is lost after its down event.
         if ((GetAsyncKeyState(VK_SHIFT)&0x8000) || (GetAsyncKeyState(VK_CONTROL)&0x8000) ||
@@ -331,7 +331,16 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     std::snprintf(log,sizeof(log),"IsThreadFocus HRESULT=0x%08lx focused=%d",static_cast<unsigned long>(focusHr),tsfFocus);
     trace(log);
     int result=0;
-    if (!press('N',70)) result=15;
+    if(offline_mode){
+        bool stable=false;
+        for(unsigned attempt=0;attempt<30;++attempt){
+            if(GetForegroundWindow()!=window||GetFocus()!=chat)break;
+            if(own_foreground()&&pump_keys(100)){stable=true;break;}
+            if(!pump(100,chat))break;
+        }
+        if(!stable){trace("offline pre-key readiness did not stabilize");result=15;}
+    }
+    if (!result && !press('N',70)) result=15;
     if (!result && !press('I',170)) result=16;
     if(offline_mode) {
         if(!result&&(!own_foreground()||!press(VK_SPACE,70)||!own_foreground()))result=26;

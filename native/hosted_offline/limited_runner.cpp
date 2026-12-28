@@ -289,15 +289,13 @@ int wmain(int argc,wchar_t** argv){
   const auto trace=work/L"hagemi_installed_offline.trace";
   if(GetFileAttributesW(trace.c_str())!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)return 16;
   auto smoke=start(limited->value,job.value,host,L"--installed-offline-smoke",work);
-  if(!smoke||!success(smoke->value,60000)){
-    DWORD exit=0;if(smoke&&GetExitCodeProcess(smoke->value,&exit))std::cerr<<"Offline host exit="<<exit<<"\n";
-    return 16;
-  }
+  const bool smoke_ok=smoke&&success(smoke->value,60000);
+  if(!smoke_ok){DWORD exit=0;if(smoke&&GetExitCodeProcess(smoke->value,&exit))std::cerr<<"Offline host exit="<<exit<<"\n";}
   std::ifstream transcript(trace,std::ios::binary);
   const std::string evidence{std::istreambuf_iterator<char>(transcript),std::istreambuf_iterator<char>()};
-  if(!transcript.is_open()||evidence.size()>32768||
+  if(transcript.is_open()&&evidence.size()<=32768)std::cout<<evidence;
+  if(!smoke_ok||!transcript.is_open()||evidence.size()>32768||
      evidence.find("Actual installed offline TSF two native text commits, medium non-elevated token, no fixture AI PASS")==std::string::npos)return 16;
-  std::cout<<evidence;
   // Never send /q to a name that could be replaced by a different server.
   // The disposable test stops only the processes in its owned job.
   if(pipe_identity(pipe,GetProcessId(child->value))!=PipeIdentity::owned||
