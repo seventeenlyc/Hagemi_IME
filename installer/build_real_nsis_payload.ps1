@@ -33,10 +33,11 @@ if ($Lock.tool -cne 'NSIS' -or $Lock.pinned_version -cne '3.13' -or
 $PackageTool = Join-Path $Repo 'scripts/build_real_nsis_payload.py'
 $prepared = & python $PackageTool prepare $SourceRoot $StageDir
 if ($LASTEXITCODE -ne 0) { throw 'Real payload packaging input refused' }
-$report = ($prepared -join "`n") | ConvertFrom-Json
-if ($report.asset_count -ne 85 -or $report.packaged_manifest_sha256 -cne '22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257' -or
-    $report.experimental -ne $true -or $report.build_only -ne $true -or $report.installer_executed -ne $false -or
-    $report.production_release_ready -ne $false -or $report.public_release_allowed -ne $false) { throw 'Real payload report mismatch' }
+$InputReport = Join-Path $StageDir 'input-report.json'
+($prepared -join "`n") | Set-Content -LiteralPath $InputReport -Encoding utf8
+$validatedReport = & python $PackageTool validate-report $InputReport
+if ($LASTEXITCODE -ne 0) { throw 'Real payload report contract mismatch' }
+$report = ($validatedReport -join "`n") | ConvertFrom-Json
 $NsiScript = Join-Path $StageDir 'HagemiIME-EXPERIMENTAL-real-payload.nsi'
 if (!(Test-Path $NsiScript -PathType Leaf)) { throw 'Missing generated NSIS script' }
 $Scratch = Join-Path $env:RUNNER_TEMP ('hagemi-nsis-' + [guid]::NewGuid().ToString('N'))
@@ -81,6 +82,11 @@ $Unpacked = Join-Path $Scratch 'readback'
 New-Item -ItemType Directory -Path $Unpacked | Out-Null
 $SevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
 if (!(Test-Path -LiteralPath $SevenZip -PathType Leaf)) { throw 'Hosted readback tool missing' }
+$ListFile = Join-Path $Scratch 'compiled-member-list.txt'
+& $SevenZip l -slt $Output | Set-Content -LiteralPath $ListFile -Encoding utf8
+if ($LASTEXITCODE -ne 0) { throw 'Compiled archive member listing failed' }
+& python $PackageTool verify-listing (Join-Path $StageDir 'payload') $ListFile
+if ($LASTEXITCODE -ne 0) { throw 'Duplicate or unexpected compiled payload member' }
 & $SevenZip x $Output "-o$Unpacked" -y
 if ($LASTEXITCODE -ne 0) { throw 'Compiled payload readback failed' }
 $Exact = $Unpacked

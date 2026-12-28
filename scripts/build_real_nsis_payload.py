@@ -132,6 +132,58 @@ def verify_packaged_tree(root: Path) -> dict:
     return {"packaged_manifest_sha256": REGISTERED_MANIFEST, "asset_count": 85,
             "exact_packaged_tree_verified": True, "installer_executed": False}
 
+
+EXPECTED_REPORT = {"status": "pass", "source_manifest_sha256": SOURCE_MANIFEST,
+                   "packaged_manifest_sha256": REGISTERED_MANIFEST, "asset_count": 85,
+                   "experimental": True, "build_only": True, "installer_executed": False,
+                   "system_registered": False, "installable_claimed": False,
+                   "complete_distribution_verified": False, "corresponding_source_verified": False,
+                   "production_release_ready": False, "public_release_allowed": False}
+
+def validate_report(raw: str) -> dict:
+    report = json.loads(raw, object_pairs_hook=ggm.unique,
+                        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid constant")))
+    if not isinstance(report, dict) or set(report) != set(EXPECTED_REPORT):
+        raise ValueError("unexpected build-only report fields")
+    if any(type(report[key]) is not type(value) or report[key] != value
+           for key, value in EXPECTED_REPORT.items()):
+        raise ValueError("incorrect build-only report field or type")
+    return report
+
+def validate_archive_listing(listing: str, expected: set[str]) -> None:
+    # 7-Zip technical listing has archive metadata followed by one separator
+    # line and entries. Check every file record BEFORE extracting, so duplicate
+    # names cannot be hidden by overwriting during extraction.
+    lines = listing.splitlines()
+    separator = [i for i, line in enumerate(lines) if line == "----------"]
+    if len(separator) != 1:
+        raise ValueError("missing or duplicate technical listing separator")
+    entries = []
+    path = None
+    for line in lines[separator[0]+1:] + [""]:
+        if not line.strip():
+            if path is not None:
+                entries.append(path)
+            path = None
+        elif line.startswith("Path = "):
+            if path is not None:
+                raise ValueError("duplicate path within archive member record")
+            path = line[7:].replace("\\", "/")
+        elif line == "Folder = +":
+            raise ValueError("unexpected directory archive entry")
+    if len(entries) != len(expected) or len({x.lower() for x in entries}) != len(entries):
+        raise ValueError("archive member count or name collision")
+    allowed = {f"$INSTDIR/{p}" for p in expected}
+    if set(entries) not in (expected, allowed):
+        raise ValueError("archive member inventory mismatch")
+
+def verify_listing(root: Path, listing: str) -> dict:
+    _, records = read_manifest(root.absolute(), REGISTERED_MANIFEST)
+    check_payload_counts(records)
+    expected = {r["target_path"] for r in records} | {ggm.MANIFEST}
+    validate_archive_listing(listing, expected)
+    return {"archive_listing_verified": True, "member_count": len(expected)}
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -140,11 +192,20 @@ def main() -> None:
     prep.add_argument("destination", type=Path)
     verify = sub.add_parser("verify-tree")
     verify.add_argument("root", type=Path)
+    report_parser = sub.add_parser("validate-report")
+    report_parser.add_argument("path", type=Path)
+    listing_parser = sub.add_parser("verify-listing")
+    listing_parser.add_argument("root", type=Path)
+    listing_parser.add_argument("path", type=Path)
     args = p.parse_args()
     if args.command == "prepare":
         report = prepare(args.source, args.destination)
-    else:
+    elif args.command == "verify-tree":
         report = verify_packaged_tree(args.root)
+    elif args.command == "validate-report":
+        report = validate_report(args.path.read_text(encoding="utf-8-sig"))
+    else:
+        report = verify_listing(args.root, args.path.read_text(encoding="utf-8-sig"))
     print(json.dumps(report, sort_keys=True))
 
 if __name__ == "__main__":

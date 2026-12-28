@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -86,6 +87,32 @@ class PayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.prepare(self.src, self.out, source_digest=h(self.raw), target_digest=h(self.target), real=True)
         self.assertFalse(self.out.exists())
+    def test_typed_report_contract(self):
+        self.assertEqual(p.validate_report(json.dumps(p.EXPECTED_REPORT)), p.EXPECTED_REPORT)
+        for key, value in [("system_registered", "false"), ("asset_count", "85"),
+                           ("complete_distribution_verified", True), ("source_manifest_sha256", "a"*64),
+                           ("build_only", 1), ("status", "success")]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                p.validate_report(json.dumps(dict(p.EXPECTED_REPORT, **{key: value})))
+        missing = dict(p.EXPECTED_REPORT)
+        del missing["public_release_allowed"]
+        with self.assertRaises(ValueError):
+            p.validate_report(json.dumps(missing))
+    def test_compiled_member_inventory(self):
+        expected = {"generation.manifest", "x64/HagemiIMEx64.dll"}
+        def listing(entries):
+            return "Path = artifact.exe\nType = Nsis\n----------\n" + "\n\n".join(
+                f"Path = {p}\nSize = 10" for p in entries)
+        p.validate_archive_listing(listing(sorted(expected)), expected)
+        p.validate_archive_listing(listing(["$INSTDIR/" + rel for rel in sorted(expected)]), expected)
+        for paths in (["generation.manifest", "generation.manifest"],
+                      ["generation.manifest", "Generation.Manifest"],
+                      [*expected, "generation.manifest"], ["generation.manifest", "x64/extra.dll"],
+                      ["generation.manifest", "../x64/HagemiIMEx64.dll"]):
+            with self.subTest(paths=paths), self.assertRaises(ValueError):
+                p.validate_archive_listing(listing(paths), expected)
+        with self.assertRaises(ValueError):
+            p.validate_archive_listing(listing(sorted(expected)).replace("Size = 10", "Folder = +"), expected)
     def test_path_validation(self):
         for path in ("../escape.exe", "x64/$OUTDIR.dll", "x64/a*.dll"):
             with self.assertRaises(ValueError):

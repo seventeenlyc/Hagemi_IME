@@ -16,8 +16,8 @@ destination inventories are verified before compilation. The NSIS script
 explicitly lists 85 assets plus the generated manifest and always aborts
 in .onInit with a nonzero error level; its stub is never executed by CI.
 Pinned portable NSIS archive, stub and actual compiler hashes must all
-match. Hosted 7-Zip reads back the compiled payload without running the
-stub; full inventory and file hashes must match the derived manifest.
+match. Hosted 7-Zip independently verifies the exact 86 unique archive member names before extracting, then reads back the compiled payload without running the
+stub; a typed report contract rejects missing or incorrectly typed safety declarations and full inventory and file hashes must match the derived manifest.
 The only artifact is a CI-only build experiment, not a downloadable
 production release or installable program. No production registration,
 no paid APIs, no user machine changes, and no claim of corresponding-source
