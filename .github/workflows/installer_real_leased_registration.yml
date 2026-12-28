@@ -105,43 +105,9 @@ jobs:
             foreach ($config in @('Debug','Release')) {
               cmake --build $build --config $config --parallel 2
               if ($LASTEXITCODE -ne 0) { throw "Native fixture build failed: $config" }
-              ctest --test-dir $build -C $config -R '^real_preview_generation_move
-            }
-          } finally {
-            if (Test-Path -LiteralPath $alias) { [IO.Directory]::Delete($alias) }
-            if ((Get-Content -LiteralPath (Join-Path $target 'sentinel.txt')) -cne 'junction-safe') {
-              throw 'Junction target sentinel changed'
-            }
-            Remove-Item -LiteralPath $probe -Recurse
-          }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: real-preview-registration-evidence-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/hagemi-047-staging.json
-            ${{ runner.temp }}/hagemi-047-staging/generation.manifest
-          if-no-files-found: error
-          retention-days: 7
- --verbose --no-tests=error
+              ctest --test-dir $build -C $config -R '^real_preview_generation_move$' --verbose --no-tests=error
               if ($LASTEXITCODE -ne 0) { throw "Actual preview native move failed: $config" }
-              ctest --test-dir $build -C $config -R '^real_preview_registration
-            }
-          } finally {
-            if (Test-Path -LiteralPath $alias) { [IO.Directory]::Delete($alias) }
-            if ((Get-Content -LiteralPath (Join-Path $target 'sentinel.txt')) -cne 'junction-safe') {
-              throw 'Junction target sentinel changed'
-            }
-            Remove-Item -LiteralPath $probe -Recurse
-          }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: real-preview-registration-evidence-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/hagemi-047-staging.json
-            ${{ runner.temp }}/hagemi-047-staging/generation.manifest
-          if-no-files-found: error
-          retention-days: 7
- --verbose --no-tests=error
+              ctest --test-dir $build -C $config -R '^real_preview_registration$' --verbose --no-tests=error
               if ($LASTEXITCODE -ne 0) { throw "Actual preview native registration failed: $config" }
             }
           } finally {
