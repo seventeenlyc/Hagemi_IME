@@ -176,7 +176,7 @@ jobs:
                       Write-Output ("Hosted product log: "+$log.Name)
                       Get-Content -LiteralPath $log.FullName -Tail 45 -ErrorAction Stop
                     }catch{
-                      if($lockedPath -and $log.FullName -ieq $lockedPath){$sawLockedFailure=$true}
+                      if($lockedPath -and $log.Name -ceq [IO.Path]::GetFileName($lockedPath)){$sawLockedFailure=$true;Write-Output 'Exact owned locked diagnostic read refused'}
                       Write-Warning 'Hosted diagnostic read unavailable; proceeding with owned teardown'
                     }
                   }
