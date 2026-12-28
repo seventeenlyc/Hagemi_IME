@@ -2,6 +2,7 @@
 #include <sddl.h>
 #include <array>
 #include <algorithm>
+#include <map>
 #include <iostream>
 #include <stdexcept>
 
@@ -56,41 +57,61 @@ void write_bytes(HANDLE h,const char* bytes,DWORD n){
 void require_eof(HANDLE h){
   char extra{};DWORD got=0;require(ReadFile(h,&extra,1,&got,nullptr)&&!got,"extra source bytes");
 }
-std::string read_manifest(const fs::path& p){
-  std::uint64_t n=0;auto h=source_handle(p,n);require(n<=kMaxManifestBytes,"manifest bound");
+std::string read_bounded(HANDLE h,std::uint64_t n){
+  require(n>0&&n<=kMaxManifestBytes,"read bound");
   std::string bytes(static_cast<size_t>(n),'\0');size_t offset=0;
   while(offset<bytes.size()){
     DWORD got=0;const auto want=static_cast<DWORD>(bytes.size()-offset);
-    require(ReadFile(h.value,bytes.data()+offset,want,&got,nullptr)&&got&&got<=want,"manifest read");
+    require(ReadFile(h,bytes.data()+offset,want,&got,nullptr)&&got&&got<=want,"bounded read");
     offset+=got;
   }
-  require_eof(h.value);return bytes;
+  require_eof(h);return bytes;
 }
-void copy_member(const fs::path& source,const fs::path& target,std::uint64_t expected){
-  std::uint64_t bytes=0;auto in=source_handle(source,bytes);require(bytes==expected,"source size mismatch");
+Handle held_source_dir(const fs::path& p){
+  Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                        FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
+  require(h.valid()&&hagemi::installer_root::detail::canonical_handle(h.value,p,true),"source directory identity");
+  return h;
+}
+void copy_member(HANDLE in,const fs::path& target,std::uint64_t expected){
+  LARGE_INTEGER len{},zero{};
+  require(GetFileSizeEx(in,&len)&&len.QuadPart>0&&static_cast<std::uint64_t>(len.QuadPart)==expected&&
+          SetFilePointerEx(in,zero,nullptr,FILE_BEGIN),"held source size mismatch");
+  auto bytes=expected;
   auto out=new_file(target);
   std::array<char,65536> buffer{};
   while(bytes){
     const auto want=static_cast<DWORD>((std::min)(bytes,static_cast<std::uint64_t>(buffer.size())));
-    DWORD got=0;require(ReadFile(in.value,buffer.data(),want,&got,nullptr)&&got&&got<=want,"source copy read");
+    DWORD got=0;require(ReadFile(in,buffer.data(),want,&got,nullptr)&&got&&got<=want,"source copy read");
     write_bytes(out.value,buffer.data(),got);bytes-=got;
   }
-  require_eof(in.value);require(FlushFileBuffers(out.value)!=FALSE,"protected copy flush");
+  require_eof(in);require(GetFileSizeEx(in,&len)&&len.QuadPart>0&&static_cast<std::uint64_t>(len.QuadPart)==expected,"held source size changed");require(FlushFileBuffers(out.value)!=FALSE,"protected copy flush");
 }
 void mirror_verified_stage(const fs::path& stage,const fs::path& destination){
   using namespace win_detail;
   const auto attrs=GetFileAttributesW(stage.c_str());
   require(attrs!=INVALID_FILE_ATTRIBUTES&&(attrs&FILE_ATTRIBUTE_DIRECTORY)&&!(attrs&FILE_ATTRIBUTE_REPARSE_POINT),
           "source staging directory");
-  auto root_handle=Handle(CreateFileW(stage.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
-                                   FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
-  require(root_handle.valid()&&hagemi::installer_root::detail::canonical_handle(root_handle.value,stage,true),
-          "source staging path identity");
-  const auto bytes=read_manifest(stage/native_path(kManifestName));
+  auto root_handle=held_source_dir(stage);
+  std::uint64_t manifest_size=0;
+  auto manifest_handle=source_handle(stage/native_path(kManifestName),manifest_size);
+  const auto bytes=read_bounded(manifest_handle.value,manifest_size);
   hagemi::installer_payload::Digest digest{};
   require(hagemi::installer_payload::detail::parse(kExpectedDigest,digest),"fixed expected digest");
   const auto manifest=authenticated_manifest(bytes,digest);
-  require(manifest&&manifest->files.size()==85&&enumerate(stage,*manifest),"source inventory and manifest");
+  require(manifest&&manifest->files.size()==85,"source manifest count");
+  // Hold every expected source directory and file before enumeration,
+  // through the final re-enumeration. Never reopen a source by path to copy.
+  std::vector<Handle> held_dirs;
+  std::map<std::string,Handle> held_files;
+  for(const auto& item:manifest->members)
+    if(item.second.directory)held_dirs.push_back(held_source_dir(stage/native_path(item.second.path)));
+  for(const auto& member:manifest->files){
+    std::uint64_t actual=0;auto h=source_handle(stage/native_path(member.path),actual);
+    require(actual==member.bytes,"held source member size");
+    require(held_files.emplace(member.path,std::move(h)).second,"duplicate held source");
+  }
+  require(enumerate(stage,*manifest),"source inventory");
   protected_dir(destination);
   for(const auto& item:manifest->members)
     if(item.second.directory)protected_dir(destination/native_path(item.second.path));
@@ -100,7 +121,8 @@ void mirror_verified_stage(const fs::path& stage,const fs::path& destination){
     require(FlushFileBuffers(h.value)!=FALSE,"manifest mirror flush");
   }
   for(const auto& member:manifest->files)
-    copy_member(stage/native_path(member.path),destination/native_path(member.path),member.bytes);
+    copy_member(held_files.at(member.path).value,destination/native_path(member.path),member.bytes);
+  require(enumerate(stage,*manifest),"source inventory changed during mirror");
 }
 void checked_image(const fs::path& p){
   auto proof=VerifiedGeneration::open(p,kExpectedDigest);
@@ -109,6 +131,58 @@ void checked_image(const fs::path& p){
 void absent_path(const fs::path& p){
   const auto attributes=GetFileAttributesW(p.c_str());
   require(attributes==INVALID_FILE_ATTRIBUTES&&GetLastError()==ERROR_FILE_NOT_FOUND,"expected absent slot");
+}
+void source_guard_probe(const fs::path& owned,const fs::path& junction){
+  const auto probe=owned/L"source-probe";protected_dir(probe);protected_dir(probe/L"child");
+  {auto h=new_file(probe/L"child"/L"sentinel.bin");write_bytes(h.value,"keep",4);}
+  std::uint64_t n=0;auto root=held_source_dir(probe);auto child=held_source_dir(probe/L"child");
+  auto sentinel=source_handle(probe/L"child"/L"sentinel.bin",n);
+  require(n==4,"source probe bytes");
+  require(!MoveFileExW((probe/L"child").c_str(),(probe/L"other").c_str(),0),"held source directory replaced");
+  require(read_bounded(sentinel.value,n)=="keep","source guard sentinel changed");
+  bool junction_refused=false;
+  try{auto unexpected=held_source_dir(junction);(void)unexpected;}
+  catch(const std::exception&){junction_refused=true;}
+  require(junction_refused,"source junction accepted");
+}
+void real_asset_negatives(const fs::path& staged){
+  std::string selected;
+  {
+    auto proof=VerifiedGeneration::open(staged,kExpectedDigest);
+    require(proof&&proof->manifest().files.size()==85,"negative probe baseline");
+    selected=proof->manifest().files.front().path;
+  }
+  const auto path=staged/win_detail::native_path(selected);
+  char saved=0;DWORD got=0;LARGE_INTEGER zero{};
+  {
+    Handle h(CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    require(h.valid()&&ReadFile(h.value,&saved,1,&got,nullptr)&&got==1&&
+            SetFilePointerEx(h.value,zero,nullptr,FILE_BEGIN),"tamper owned fixture read");
+    const char changed=static_cast<char>(static_cast<unsigned char>(saved)^1u);
+    write_bytes(h.value,&changed,1);require(FlushFileBuffers(h.value)!=FALSE,"tamper flush");
+  }
+  require(!VerifiedGeneration::open(staged,kExpectedDigest),"tampered real payload accepted");
+  {
+    Handle h(CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    require(h.valid(),"restore owned fixture");write_bytes(h.value,&saved,1);
+    require(FlushFileBuffers(h.value)!=FALSE,"restore flush");
+  }
+  checked_image(staged);
+  const auto unexpected=staged/L"unexpected-extra-file.bin";
+  {auto h=new_file(unexpected);write_bytes(h.value,"extra",5);}
+  require(!VerifiedGeneration::open(staged,kExpectedDigest),"unlisted extra file accepted");
+  require(DeleteFileW(unexpected.c_str())!=FALSE,"remove only created test extra file");
+  checked_image(staged);
+}
+std::string journal_bytes(const fs::path& root){
+  std::uint64_t n=0;auto h=source_handle(root/L"journal.v1",n);require(n<=256,"journal size bound");
+  return read_bounded(h.value,n);
+}
+void check_slots(const fs::path& root,bool active,bool staged){
+  if(active)checked_image(root/L"active");else absent_path(root/L"active");
+  if(staged)checked_image(root/L"staged");else absent_path(root/L"staged");
+  absent_path(root/L"parked");
 }
 std::optional<Image> fixture_absent_registration(){return Image::absent;}
 void persist(WindowsRecordStore& store,const std::optional<Record>& before,const Record& after){
@@ -122,6 +196,7 @@ void run(const fs::path& root,const fs::path& stage){
   mirror_verified_stage(stage,root/L"staged");
   checked_image(root/L"staged");
   require(!VerifiedGeneration::open(root/L"staged",std::string(64,'f')),"wrong independent digest accepted");
+  real_asset_negatives(root/L"staged");
   // The real payload is never executed; the observer is explicitly synthetic.
   WindowsRecordStore store(root,StoreSecurity::protected_product);
   Record initial{Operation::fresh,Direction::forward,Phase::ready,0,std::string(32,'9'),"-",std::string(kExpectedDigest)};
@@ -131,21 +206,28 @@ void run(const fs::path& root,const fs::path& stage){
   const auto attempt=[&](const Record& record){
     return apply_generation_move(*lease,record,"-",kExpectedDigest,fixture_absent_registration);
   };
+  const auto initial_intent_bytes=journal_bytes(root);
   require(apply_generation_move(*lease,*pending,"-",std::string(64,'f'),fixture_absent_registration)==MoveOutcome::refused,
           "wrong external digest authorized move");
-  absent_path(root/L"active");
+  require(journal_bytes(root)==initial_intent_bytes,"wrong digest mutated journal");
+  check_slots(root,false,true);
   require(attempt(*pending)==MoveOutcome::moved,"real preview publish");
   checked_image(root/L"active");absent_path(root/L"staged");
   require(attempt(*pending)==MoveOutcome::refused,"forward intent replay");
+  require(journal_bytes(root)==initial_intent_bytes,"forward replay mutated journal");
+  check_slots(root,true,false);
   auto forward_done=complete(*pending,*expected(initial.operation,1));require(forward_done.has_value(),"publish completion");
   persist(store,*pending,*forward_done);
   auto rollback=start_rollback(*forward_done,*expected(initial.operation,1));require(rollback.has_value(),"explicit rollback");
   persist(store,*forward_done,*rollback);
   auto reverse_intent=intent(*rollback,*expected(initial.operation,1));require(reverse_intent.has_value(),"rollback intent");
   persist(store,*rollback,*reverse_intent);
+  const auto reverse_intent_bytes=journal_bytes(root);
   require(attempt(*reverse_intent)==MoveOutcome::moved,"real preview reverse publish");
   checked_image(root/L"staged");absent_path(root/L"active");
   require(attempt(*reverse_intent)==MoveOutcome::refused,"reverse intent replay");
+  require(journal_bytes(root)==reverse_intent_bytes,"reverse replay mutated journal");
+  check_slots(root,false,true);
   auto reverse_done=complete(*reverse_intent,*expected(initial.operation,0));require(reverse_done.has_value(),"rollback completion");
   persist(store,*reverse_intent,*reverse_done);
   auto terminal=finish(*reverse_done,*expected(initial.operation,0));require(terminal.has_value(),"rollback terminal");
@@ -154,7 +236,7 @@ void run(const fs::path& root,const fs::path& stage){
   // production terminal cleanup implementation.
   checked_image(root/L"staged");
   std::cout<<"Actual preview 85/85 native verified; independent digest "<<kExpectedDigest
-           <<"; lease-held forward/reverse physical directory transition, durable readback and replay refusal PASS (synthetic registration)\n";
+           <<"; real payload tamper/extra refusal, lease-held forward/reverse physical directory transition, durable readback and replay refusal PASS (synthetic registration)\n";
 }
 int main(){
   fs::path owned;
@@ -167,6 +249,7 @@ int main(){
                                L"-"+std::to_wstring(GetTickCount64()));
     require(CreateDirectoryW(candidate.c_str(),nullptr)!=FALSE,"exclusive fixture ownership");
     owned=candidate;
+    source_guard_probe(owned,runner/L"hagemi-047-junction"/L"alias");
     run(owned/L"HagemiIME",runner/L"hagemi-047-staging");
     require(fs::remove_all(owned)>0,"owned fixture cleanup");owned.clear();
     return 0;

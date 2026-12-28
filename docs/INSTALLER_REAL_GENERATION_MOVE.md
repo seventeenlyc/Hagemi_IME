@@ -17,13 +17,17 @@ trusted as the expected digest.
 
 The native test constructs an isolated protected **mirror**, not the
 original Python directory. It rejects incorrect manifest size, links,
-streams, reparse points and unexpected inventory; copies only verified
+streams, reparse points and unexpected inventory; holds all expected source handles through both inventory checks, refuses a
+source junction and held-directory replacement, and copies only verified
 manifest members via CREATE_NEW and flushes; then independently verifies
 every mirrored member with the CNG SHA-256 verifier while holding the
 exclusive product lease. It uses the existing Windows journal store and
 directory move operation to publish the real 85-member generation into
 `active`, read it back, reject replay, explicitly roll back to `staged`,
-and verify the entire generation again. Wrong expected digest must refuse.
+and verify the entire generation again. Wrong expected digest must refuse;
+wrong digest and both replays leave exact journal bytes and all slots
+unchanged. A one-byte real payload mutation and an unlisted extra file must
+also refuse verification; restoring the owned mirror restores verification.
 Debug and Release both run the actual isolated test.
 
 Registration is deliberately a synthetic absent observer; no payload

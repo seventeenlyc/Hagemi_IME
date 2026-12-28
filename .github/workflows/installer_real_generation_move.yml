@@ -91,11 +91,26 @@ jobs:
           $build = Join-Path $env:RUNNER_TEMP 'hagemi-047-native-build'
           cmake -S tests/real_preview_generation -B $build -A x64
           if ($LASTEXITCODE -ne 0) { throw 'Native fixture configure failed' }
-          foreach ($config in @('Debug','Release')) {
-            cmake --build $build --config $config --parallel 2
-            if ($LASTEXITCODE -ne 0) { throw "Native fixture build failed: $config" }
-            ctest --test-dir $build -C $config --verbose --no-tests=error
-            if ($LASTEXITCODE -ne 0) { throw "Actual preview native move failed: $config" }
+          $probe = Join-Path $env:RUNNER_TEMP 'hagemi-047-junction'
+          $target = Join-Path $probe 'target'
+          $alias = Join-Path $probe 'alias'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          try {
+            New-Item -ItemType Directory -Path $target | Out-Null
+            Set-Content -LiteralPath (Join-Path $target 'sentinel.txt') -Value 'junction-safe' -Encoding ascii
+            New-Item -ItemType Junction -Path $alias -Target $target | Out-Null
+            foreach ($config in @('Debug','Release')) {
+              cmake --build $build --config $config --parallel 2
+              if ($LASTEXITCODE -ne 0) { throw "Native fixture build failed: $config" }
+              ctest --test-dir $build -C $config --verbose --no-tests=error
+              if ($LASTEXITCODE -ne 0) { throw "Actual preview native move failed: $config" }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $alias) { [IO.Directory]::Delete($alias) }
+            if ((Get-Content -LiteralPath (Join-Path $target 'sentinel.txt')) -cne 'junction-safe') {
+              throw 'Junction target sentinel changed'
+            }
+            Remove-Item -LiteralPath $probe -Recurse
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
