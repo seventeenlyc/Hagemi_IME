@@ -57,8 +57,19 @@ public static class HagemiOwnedDialog {
       StringBuilder cls=new StringBuilder(64), title=new StringBuilder(128);
       GetClassName(h,cls,cls.Capacity);GetWindowText(h,title,title.Capacity);
       if(cls.ToString()!="#32770"||title.ToString()!="Hagemi IME")return true;
-      IntPtr candidate=GetDlgItem(h,id);uint bpid=0;
-      if(candidate==IntPtr.Zero||GetWindowThreadProcessId(candidate,out bpid)==0||bpid!=pid)return true;
+      IntPtr candidate=IntPtr.Zero;
+      if(id==0){
+        // A final single acknowledgement can use IDOK or IDCANCEL on
+        // different Windows messagebox implementations. Never accept the
+        // initial Yes/No/Cancel dialog, or any multi-button prompt.
+        foreach(int other in new int[]{3,4,5,6,7,10,11})
+          if(GetDlgItem(h,other)!=IntPtr.Zero)return true;
+        IntPtr ok=GetDlgItem(h,1), close=GetDlgItem(h,2);
+        if((ok==IntPtr.Zero)==(close==IntPtr.Zero))return true;
+        candidate=ok!=IntPtr.Zero?ok:close;
+      }else candidate=GetDlgItem(h,id);
+      uint bpid=0;
+      if(candidate==IntPtr.Zero||GetWindowThreadProcessId(candidate,out bpid)==0||bpid!=pid||!IsWindowVisible(candidate))return true;
       ++matches;target=h;button=candidate;return true;
     },IntPtr.Zero);
     if(matches!=1)return false;
@@ -83,11 +94,22 @@ foreach($key in @('GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_OS','GITHUB_REPO
   [void]$start.Environment.Remove($key)
 }
 $process=[Diagnostics.Process]::Start($start)
+function Test-OwnedCommittedInstall {
+  $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'HagemiIME'
+  $journal=Join-Path $root 'journal.v1'
+  try{
+    $record=@(Get-Content -LiteralPath $journal -ErrorAction Stop)
+    return ($record.Count -eq 8 -and $record[1] -ceq 'i' -and $record[2] -ceq 'f' -and $record[3] -ceq 'c' -and
+      $record[5] -cmatch '^[0-9a-f]{32}$' -and $record[6] -ceq '-' -and
+      $record[7] -ceq '22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257')
+  }catch{return $false}
+}
 function Send-OwnedButton([int]$id,[int]$seconds) {
   $until=[DateTime]::UtcNow.AddSeconds($seconds)
   do{
     if($process.HasExited){throw "Owned dialog process exited before expected button: $($process.ExitCode)"}
-    if([HagemiOwnedDialog]::Dispatch([uint32]$process.Id,$id)){
+    if(($id -ne 0 -or (Test-OwnedCommittedInstall)) -and
+       [HagemiOwnedDialog]::Dispatch([uint32]$process.Id,$id)){
       Write-Output "Owned dialog standard button $id dispatched to PID $($process.Id)"
       return
     }
@@ -105,7 +127,12 @@ function Send-OwnedButton([int]$id,[int]$seconds) {
 }
 try{
   if($Choice -eq 'Cancel'){Send-OwnedButton 2 30}
-  else{Send-OwnedButton 6 30; Send-OwnedButton 1 180}
+  else{
+    Send-OwnedButton 6 30
+    # Wait for exact committed fresh journal and one final owned button.
+    # This is acknowledgement only; actual exit 0 remains mandatory.
+    Send-OwnedButton 0 180
+  }
   if(-not $process.WaitForExit(15000)){throw 'Owned dialog process did not terminate'}
   if($process.ExitCode -ne 0){throw "Owned dialog returned $($process.ExitCode)"}
   Write-Output "Actual owned bootstrap no-argument dialog $Choice command PASS (no UAC interaction)"
