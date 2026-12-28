@@ -95,16 +95,23 @@ RECIPE_SOURCES = (
 )
 
 
-def read_repo_lock(root, source):
+def read_repo_lock_snapshot(root, source):
     raw = read_stable(root, source, 256 * 1024)
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    return (json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object),
+            hashlib.sha256(raw).hexdigest())
 
 
-def verify_license_payload(root):
+def read_repo_lock(root, source):
+    return read_repo_lock_snapshot(root, source)[0]
+
+
+def verify_license_payload_with_locks(root):
+    """Return the verified report, the exact parsed lock snapshots and their byte digests."""
     root = plain_directory(Path(root))
-    native = read_repo_lock(root, "native-dependencies.lock.json")
-    production = read_repo_lock(root, "installer/production_data.lock.json")
-    upstream = read_repo_lock(root, "upstream.lock.json")
+    sources = ("native-dependencies.lock.json", "installer/production_data.lock.json",
+               "upstream.lock.json")
+    snapshots = [read_repo_lock_snapshot(root, source) for source in sources]
+    native, production, upstream = (snapshot[0] for snapshot in snapshots)
     for name, digest in ARCHIVES.items():
         entries = [x for x in native["archives"] if x["name"] == name]
         if len(entries) != 1 or entries[0]["algorithm"] != "sha256" or entries[0]["digest"] != digest:
@@ -123,11 +130,16 @@ def verify_license_payload(root):
                         "data_targets": ["x64/data/" + f["path"] for f in recipe["files"]]})
     if len(recipes) != 7 or sum(len(r["data_targets"]) for r in recipes) != 29:
         raise ValueError("recipe coverage mismatch")
-    return {"scope": "partial_exact_upstream_license_texts", "complete_distribution_verified": False,
+    report = {"scope": "partial_exact_upstream_license_texts", "complete_distribution_verified": False,
             "corresponding_source_verified": False, "assets": [exact_text(root, spec) for spec in TEXTS],
             "recipes": recipes,
             "remaining": ["OpenCC exact bundled version", "statically linked and transitive dependencies",
                           "other runtime dependencies", "corresponding source and full notices"]}
+    return report, (native, production, upstream), dict(zip(sources, (s[1] for s in snapshots), strict=True))
+
+
+def verify_license_payload(root):
+    return verify_license_payload_with_locks(root)[0]
 
 
 if __name__ == "__main__":
