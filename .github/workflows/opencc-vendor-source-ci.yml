@@ -1,0 +1,70 @@
+name: OpenCC vendor source evidence CI
+on:
+  push:
+    branches: ["ai/**", main]
+    paths:
+      - "scripts/verify_opencc_vendor_sources.py"
+      - "tests/test_verify_opencc_vendor_sources.py"
+      - "installer/licenses/RAPIDJSON_BCR_LICENSE.txt"
+      - "installer/licenses/TCLAP_1_2_5_COPYING.txt"
+      - ".github/workflows/opencc-vendor-source-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/verify_opencc_vendor_sources.py"
+      - "tests/test_verify_opencc_vendor_sources.py"
+      - "installer/licenses/RAPIDJSON_BCR_LICENSE.txt"
+      - "installer/licenses/TCLAP_1_2_5_COPYING.txt"
+      - ".github/workflows/opencc-vendor-source-ci.yml"
+permissions:
+  contents: read
+jobs:
+  evidence:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Offline ordinary and optimized tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/test_verify_opencc_vendor_sources.py
+          python -O tests/test_verify_opencc_vendor_sources.py
+      - name: Verify three actual pinned source archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)"
+          download() {
+            curl --fail --location --silent --show-error --retry 3 --retry-all-errors --connect-timeout 20 --max-time 120 --max-filesize 13000000 --proto '=https' --proto-redir '=https' "$1" --output "$root/$2"
+          }
+          download https://codeload.github.com/BYVoid/OpenCC/tar.gz/025f371dc76b598d77384fbdab90c937471844d8 opencc.tar.gz
+          download https://codeload.github.com/Tencent/rapidjson/tar.gz/24b5e7a8b27f42fa16b96fc70aade9106cf7102f rapidjson.tar.gz
+          download https://codeload.github.com/DAarno/tclap/tar.gz/58c5c8ef24111072fc21fb723f8ab45d23395809 tclap.tar.gz
+          python scripts/verify_opencc_vendor_sources.py --archive-dir "$root" --report opencc-vendor-evidence.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opencc-vendor-evidence-${{ matrix.os }}
+          path: opencc-vendor-evidence.json
+          if-no-files-found: error
