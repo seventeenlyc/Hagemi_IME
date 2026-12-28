@@ -4,6 +4,7 @@
 #include "windows_program_files_parent.hpp"
 #include "../installer_journal/windows_record_store.hpp"
 #include "../installer_transaction/coordinator.hpp"
+#include "../installer_generation/windows_generation_import.hpp"
 #include <sddl.h>
 #include <memory>
 #include <stdexcept>
@@ -154,6 +155,41 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
       return store_.write_rollover(terminal,initial,evidence)==WriteState::applied&&matches(read(),initial)
           ?TickResult::progressed:TickResult::blocked;
     }catch(...){return TickResult::blocked;}
+  }
+  // Stage authenticated incoming bytes using this exact session's existing
+  // lease, before the first durable record/terminal rollover. No caller may
+  // supply a destination or borrow the lease. A failed/ambiguous staging
+  // action is never treated as permission to begin/replay a transaction.
+  bool stage_incoming(const hagemi::install_journal::Record& initial,
+                      const hagemi::installer_generation::VerifiedGeneration& source)noexcept {
+    using namespace hagemi::install_journal;
+    using namespace hagemi::installer_transaction;
+    try {
+      if(!lease_.held_root_path()||!legal_successor(std::nullopt,initial)||
+         initial.operation==Operation::remove||!source.held_manifest_digest()||
+         *source.held_manifest_digest()!=initial.incoming_digest)return false;
+      const auto current=read();
+      if(current.status==ReadStatus::absent){
+        if(current.record||initial.operation!=Operation::fresh)return false;
+      }else if(current.status==ReadStatus::present&&current.record){
+        const auto retained=terminal_active_digest(*current.record);
+        if(!retained||*retained!=initial.previous_digest||current.record->nonce==initial.nonce)return false;
+      }else return false;
+      const auto unchanged=[&](){
+        const auto actual=read();
+        return current.status==ReadStatus::absent?
+          actual.status==ReadStatus::absent&&!actual.record:
+          current.record&&matches(actual,*current.record);
+      };
+      const auto observed=effects_.observe(lease_,initial);
+      const auto active=initial.operation==Operation::fresh?Image::absent:Image::previous;
+      if(!observed||observed->active!=active||observed->registration!=active||
+         observed->parked!=Image::absent||observed->staged!=Image::absent||
+         !unchanged()||effects_.observe(lease_,initial)!=observed)return false;
+      if(!hagemi::installer_generation::import_incoming_generation(lease_,source,initial.incoming_digest))return false;
+      const auto published=effects_.observe(lease_,initial);
+      return unchanged()&&published&&recover(initial,*published)==Recovery::persist_intent;
+    }catch(...){return false;}
   }
   hagemi::installer_transaction::Readback read() override {
     using namespace hagemi::install_journal;
