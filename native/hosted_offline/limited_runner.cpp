@@ -204,7 +204,8 @@ void diagnose_owned_server(HANDLE process){
 }
 int wmain(int argc,wchar_t** argv){
   const bool preflight=argc==2&&std::wstring_view(argv[1])==L"--preflight";
-  const bool trial=argc==2&&std::wstring_view(argv[1])==L"--trial";
+  const bool bootstrap=argc==2&&std::wstring_view(argv[1])==L"--bootstrap";
+  const bool trial=bootstrap||(argc==2&&std::wstring_view(argv[1])==L"--trial");
   if(argc==2&&std::wstring_view(argv[1])==L"--prepare-user")
     return hosted()&&prepare_user_data()?0:2;
   if((argc!=1&&!preflight&&!trial)||!hosted()||!session::program_files_detail::elevated_installer())return 2;
@@ -259,6 +260,35 @@ int wmain(int argc,wchar_t** argv){
     Handle candidate_file(CreateFileW(candidate.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                                   FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
     if(!candidate_file.valid()||!canonical_handle(candidate_file.value,candidate,false)){std::cerr<<"Trial candidate canonical file denied\n";return 12;}
+    const auto setup=bootstrap?work/L"HagemiIME-HostedBootstrap.exe":candidate;
+    Handle bootstrap_file(CreateFileW(setup.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                                      FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(!bootstrap_file.valid()||!canonical_handle(bootstrap_file.value,setup,false))return 12;
+    if(bootstrap){
+      // A real requireAdministrator image must refuse ordinary credentials:
+      // either Windows refuses creation (740) or the actual medium child
+      // rejects its fixed install verb. Never resume an elevated child.
+      auto cmd=L"\""+setup.wstring()+L"\" --install";
+      STARTUPINFOW startup{};startup.cb=sizeof(startup);
+      wchar_t desktop[]=L"winsta0\\default";startup.lpDesktop=desktop;
+      PROCESS_INFORMATION pi{};
+      if(!CreateProcessAsUserW(limited->value,setup.c_str(),cmd.data(),nullptr,nullptr,FALSE,
+             CREATE_SUSPENDED,nullptr,work.c_str(),&startup,&pi)){
+        if(GetLastError()!=ERROR_ELEVATION_REQUIRED)return 12;
+      }else{
+        Handle proc(pi.hProcess),thread(pi.hThread);
+        DWORD child_session=0,code=0;
+        if(!AssignProcessToJobObject(job.value,proc.value)||!process_medium(proc.value)||
+           !ProcessIdToSessionId(pi.dwProcessId,&child_session)||child_session!=session_id||
+           ResumeThread(thread.value)==static_cast<DWORD>(-1)){
+          TerminateProcess(proc.value,1);return 12;
+        }
+        if(WaitForSingleObject(proc.value,15000)!=WAIT_OBJECT_0||
+           !GetExitCodeProcess(proc.value,&code)||code!=3)return 12;
+      }
+      std::cout<<"RequireAdministrator bootstrap ordinary-token install refused PASS\n";
+    }
+
     // The installed trial candidate must refuse privileged operation when
     // started with the actual ordinary token. No UAC prompt is accepted by CI.
     auto denied=start(limited->value,job.value,candidate,L"--install-elevated",work);
@@ -315,9 +345,9 @@ int wmain(int argc,wchar_t** argv){
     // but let the real removal transaction acquire its own InstallLease.
     // Otherwise the test would merely observe our own lock contention.
     lease.reset();
-    auto command=L"\""+candidate.wstring()+L"\" --remove-elevated";
+    auto command=L"\""+setup.wstring()+L"\" "+(bootstrap?L"--uninstall":L"--remove-elevated");
     STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
-    if(!CreateProcessW(candidate.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,work.c_str(),&si,&pi))return 13;
+    if(!CreateProcessW(setup.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,work.c_str(),&si,&pi))return 13;
     Handle removal(pi.hProcess),removal_thread(pi.hThread);
     DWORD remove_code=0;
     if(WaitForSingleObject(removal.value,15000)!=WAIT_OBJECT_0||
