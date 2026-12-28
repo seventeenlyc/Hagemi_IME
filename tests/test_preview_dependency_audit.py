@@ -63,9 +63,11 @@ class PreviewDependencyAuditTests(unittest.TestCase):
                 app = {"path": arch + "/app.dll", "arch": arch,
                        "imports": names[:5], "delay_imports": names[5:]}
                 self.assertEqual(audit.audit_manifest({"assets": [app]})["status"], "pass")
-                shadows = [{"path": arch + "/" + name, "arch": arch} for name in names]
+                shadows = [{"path": arch + "/" + name, "arch": arch} for name in names + ["shcore.dll"]]
                 result = audit.audit_manifest({"assets": [app] + shadows})
-                self.assertEqual(sum(f["code"] == "SYSTEM_NAME_COLLISION" for f in result["findings"]), 9)
+                self.assertEqual(sum(f["code"] == "SYSTEM_NAME_COLLISION" for f in result["findings"]), 10)
+                host_only = dict(app, imports=["shcore.dll"], delay_imports=[])
+                self.assertEqual(audit.audit_manifest({"assets": [host_only]})["status"], "fail")
                 invalid = dict(app, imports=["api-ms-win-shcore-scaling-l1-1-9.dll", "d2d2.dll"])
                 result = audit.audit_manifest({"assets": [invalid]})
                 self.assertEqual(sum(f["code"] == "MISSING_DEPENDENCY" for f in result["findings"]), 2)

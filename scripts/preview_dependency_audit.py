@@ -87,6 +87,10 @@ SYSTEM_DLL_ALLOWLIST: frozenset[str] = frozenset(
     }
 )
 
+# API-set implementation host verified by OS loader; forbidden as payload,
+# not an additional unconditional import exemption.
+SYSTEM_HOST_NAMES_FORBIDDEN_IN_PAYLOAD: frozenset[str] = frozenset({"shcore.dll"})
+
 VALID_ARCHES: frozenset[str] = frozenset({"x86", "x64"})
 INVALID_PATH_CHARS: frozenset[str] = frozenset('<>:"|?*')
 MAX_INPUT_BYTES = 4 * 1024 * 1024
@@ -346,7 +350,7 @@ def audit_manifest(manifest: Any) -> dict[str, Any]:
             parent = parent.rpartition("/")[0]
 
         basename_lower = canon_path.rsplit("/", 1)[-1]
-        if basename_lower in SYSTEM_DLL_ALLOWLIST:
+        if basename_lower in SYSTEM_DLL_ALLOWLIST or basename_lower in SYSTEM_HOST_NAMES_FORBIDDEN_IN_PAYLOAD:
             findings.append(_make_finding("SYSTEM_NAME_COLLISION", raw_path, raw_arch,
                                           "bundled asset shadows a system allowlist name"))
         key = (raw_arch, basename_lower)
