@@ -17,7 +17,7 @@ integration and executable installer acceptance remain separate work. The
 hosted fixture uses real Win32 protected generations, file hashing, durable
 journal writes, physical forward/reverse directory moves and actual terminal
 deletion, but synthetic paired registration. Debug/Release cover all three
-operations forward/reverse, wrong trusted digest and partial registration
+operations forward/reverse, wrong trusted digest independent of matching on-disk records and partial registration
 refusal, lease/proof held during pair, and an injected unconfirmed registration
-result with durable recovery/no replay. It never installs anything into
+result and an applied result with partial post-readback, both with durable recovery/no replay. It never installs anything into
 Program Files, runs a payload or modifies the host registration. 

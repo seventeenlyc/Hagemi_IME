@@ -376,7 +376,7 @@ struct RegistrationFixture final:RegistrationPort{
   using Request=hagemi::installer::Request;
   using Result=hagemi::installer::Result;
   fs::path root;
-  bool registered=false,partial=false,fail_after_effect=false;
+  bool registered=false,partial=false,fail_after_effect=false,partial_after_effect=false;
   unsigned calls=0;
   RegistrationFixture(const fs::path& expected,bool is_registered):root(expected),registered(is_registered){}
   Evidence inspect(const Lease& lease)override{
@@ -395,6 +395,7 @@ struct RegistrationFixture final:RegistrationPort{
     check(!MoveFileExW((root/L"active").c_str(),(root/L"unexpected").c_str(),0),"active proof did not prevent rename");
     check(!partial&&registered==(request==Request::uninstall),"unexpected paired action");
     ++calls;registered=request==Request::install;
+    if(partial_after_effect)partial=true;
     return fail_after_effect?Result::failed_not_restored:Result::applied;
   }
 };
@@ -413,6 +414,14 @@ void physical_transaction(const fs::path& parent,Operation op,bool reverse){
   if(op==Operation::remove)bad.previous_digest=std::string(64,'a');
   else bad.incoming_digest=std::string(64,'a');
   check(begin(*b,bad)==TickResult::blocked&&b->read().status==ReadStatus::absent,"wrong trusted digest created record");
+  // Disk, manifest and initial record are exactly matched. An independently
+  // wrong trusted digest alone must block this transaction.
+  b.reset();
+  GenerationEffects wrong_trust(bad.previous_digest,bad.incoming_digest,port);
+  b=LeasedBackend::open(parent,wrong_trust);check(bool(b),"wrong trust lease");
+  check(begin(*b,initial)==TickResult::blocked&&b->read().status==ReadStatus::absent&&
+        port.calls==0,"untrusted digest binding accepted matched physical generation");
+  b.reset();b=LeasedBackend::open(parent,effects);check(bool(b),"correct trust lease");
   port.partial=true;
   check(begin(*b,initial)==TickResult::blocked&&b->read().status==ReadStatus::absent,"partial registration created record");
   port.partial=false;
@@ -447,7 +456,7 @@ void physical_transaction(const fs::path& parent,Operation op,bool reverse){
   check(advance(*b)==TickResult::done&&port.calls==calls&&read_text(root/L"journal.v1")==journal,"physical terminal replay");
   check(calls==(op==Operation::upgrade?2u:1u)*(reverse?2u:1u),"paired reverse actions skipped");
 }
-void physical_ambiguous_registration(const fs::path& parent){
+void physical_ambiguous_registration(const fs::path& parent,bool success_with_partial_readback){
   const PhysicalImage next("incoming");directory(parent);const auto root=parent/L"HagemiIME";
   RegistrationFixture port(root,false);
   auto initial=first(Operation::fresh);initial.incoming_digest=next.digest;
@@ -459,11 +468,13 @@ void physical_ambiguous_registration(const fs::path& parent){
   const auto pending=b->read();
   check(pending.record&&pending_step(*pending.record)==Step::register_incoming,"expected registration intent");
   const auto journal=read_text(root/L"journal.v1");
-  port.fail_after_effect=true;
+  port.fail_after_effect=!success_with_partial_readback;
+  port.partial_after_effect=success_with_partial_readback;
   check(advance(*b)==TickResult::blocked&&port.registered&&port.calls==1&&
         read_text(root/L"journal.v1")==journal,"ambiguous paired result acknowledged");
   check(bool(VerifiedGeneration::open(root/L"active",next.digest)),"active proof lost");
-  port.fail_after_effect=false;port.partial=true;
+  check(port.partial==success_with_partial_readback,"injected post-success observation not reached");
+  port.fail_after_effect=false;port.partial_after_effect=false;port.partial=true;
   check(advance(*b)==TickResult::blocked&&request_rollback(*b)==TickResult::blocked&&port.calls==1&&
         read_text(root/L"journal.v1")==journal,"partial result authorized retry");
   b.reset();b=LeasedBackend::open(parent,effects);check(bool(b),"ambiguous reopen");
@@ -489,7 +500,8 @@ int wmain(int argc,wchar_t** argv){
       for(bool reverse:{false,true})
         physical_transaction(owned/(L"physical-"+std::to_wstring(static_cast<unsigned>(op))+
           (reverse?L"-reverse":L"-commit")),op,reverse);
-    physical_ambiguous_registration(owned/L"physical-ambiguous");
+    physical_ambiguous_registration(owned/L"physical-ambiguous",false);
+    physical_ambiguous_registration(owned/L"physical-success-partial",true);
     std::cout<<"actual physical generation coordinator six cycles and ambiguous registration recovery PASS (paired registration synthetic)\n";
     registration_evidence_blocks_coordinator(owned/L"registration-evidence");
     transaction(owned/L"fresh",Operation::fresh,false);
