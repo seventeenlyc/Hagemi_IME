@@ -16,6 +16,10 @@ set_target_properties(HagemiIME-HostedBootstrap PROPERTIES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
   MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_compile_definitions(HagemiIME-HostedBootstrap PRIVATE HAGEMI_TRIAL_HOSTED_TEST=1 HAGEMI_HOSTED_SETUP_TEST=1 HAGEMI_EMBEDDED_TRANSACTION_ONLY=1 UNICODE _UNICODE)
+option(HAGEMI_OWNER_TRIAL_BUILD "Explicit internal owner trial binary; never auto-publish" OFF)
+if(HAGEMI_OWNER_TRIAL_BUILD)
+  target_compile_definitions(HagemiIME-HostedBootstrap PRIVATE HAGEMI_OWNER_TRIAL_BUILD=1)
+endif()
 target_include_directories(HagemiIME-HostedBootstrap PRIVATE "${HAGEMI_EMBEDDED_RESOURCE_DIR}" ../../src)
 target_compile_options(HagemiIME-HostedBootstrap PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 target_link_options(HagemiIME-HostedBootstrap PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
