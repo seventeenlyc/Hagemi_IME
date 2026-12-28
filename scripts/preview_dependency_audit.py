@@ -42,6 +42,17 @@ SYSTEM_DLL_ALLOWLIST: frozenset[str] = frozenset(
         "version.dll",
         "winhttp.dll",
         "ws2_32.dll",
+        # Actual x86/x64 hosted preview imports; verify the explicit names
+        # on hosted Windows with verify_preview_system_dependencies.ps1.
+        "api-ms-win-shcore-scaling-l1-1-1.dll",
+        "d2d1.dll",
+        "d3d11.dll",
+        "dbghelp.dll",
+        "dcomp.dll",
+        "dwrite.dll",
+        "dxgi.dll",
+        "msimg32.dll",
+        "wininet.dll",
         # Explicit core API-Set contracts used by MSVC / MinGW C++ runtimes.
         "api-ms-win-core-console-l1-1-0.dll",
         "api-ms-win-core-errorhandling-l1-1-0.dll",
@@ -75,6 +86,10 @@ SYSTEM_DLL_ALLOWLIST: frozenset[str] = frozenset(
         "api-ms-win-crt-utility-l1-1-0.dll",
     }
 )
+
+# API-set implementation host verified by OS loader; forbidden as payload,
+# not an additional unconditional import exemption.
+SYSTEM_HOST_NAMES_FORBIDDEN_IN_PAYLOAD: frozenset[str] = frozenset({"shcore.dll"})
 
 VALID_ARCHES: frozenset[str] = frozenset({"x86", "x64"})
 INVALID_PATH_CHARS: frozenset[str] = frozenset('<>:"|?*')
@@ -335,7 +350,7 @@ def audit_manifest(manifest: Any) -> dict[str, Any]:
             parent = parent.rpartition("/")[0]
 
         basename_lower = canon_path.rsplit("/", 1)[-1]
-        if basename_lower in SYSTEM_DLL_ALLOWLIST:
+        if basename_lower in SYSTEM_DLL_ALLOWLIST or basename_lower in SYSTEM_HOST_NAMES_FORBIDDEN_IN_PAYLOAD:
             findings.append(_make_finding("SYSTEM_NAME_COLLISION", raw_path, raw_arch,
                                           "bundled asset shadows a system allowlist name"))
         key = (raw_arch, basename_lower)
