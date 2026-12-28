@@ -1,0 +1,5 @@
+# OpenCC semantic evidence for experimental fixed-source builds
+
+OpenCC 1.4.2 source builds produced 38 data files on each architecture. Two OCD2 binaries differed reproducibly between the two observed architecture runs, so raw byte evidence alone is insufficient. Use each build's own executable to decode all 22 explicitly expected binary dictionaries to UTF-8 tab-separated text. Compare against that exact build's raw or generated source dictionary, fingerprint sorted keys without changing value order, and compare the two architecture reports for the same checked-out Git revision. Config JSON files must retain identical bytes. A difference in binary encoding is retained explicitly even if the semantics match.
+
+This test does not demonstrate that either architecture can load the other architecture's binary dictionaries; it also does not prove bit-for-bit reproducibility, complete corresponding source, or a formal release. Reports only are uploaded. No production payload changes or user-PC builds.
