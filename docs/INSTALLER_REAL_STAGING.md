@@ -2,11 +2,11 @@
 
 将 GitHub-hosted Windows 编译产生的预览 ZIP（精确绑定 exact commit 与独立 SHA-256）接入安装阶段的显式文件白名单与 `generation.manifest`，**仅用于实物审计与隔离 CI 验收，不代表正式发布或完整许可/对应源完备**。
 
-## 复用范围（未修改任何既有受保护文件）
+## 复用范围（仅补充既有许可校验器的单次快照接口）
 - `scripts/package_release_preview.py`：`ROOT_FILES`、`WIN32_FILES`、`PE_MACHINES`、`REPO_FILES`、`pe_machine_bytes`、`reject_duplicate_keys`
 - `scripts/verify_preview_release.py`：`bundle_names`
-- `scripts/verify_installer_data.py`：`load_lock`、`expected_inventory`、`verify_data`（68 项锁定静态数据校验）
-- `scripts/verify_installer_license_payload.py`：`TEXTS`、`verify_license_payload`
+- `scripts/verify_installer_data.py`：`expected_inventory`、`verify_data`（68 项锁定静态数据校验）
+- `scripts/verify_installer_license_payload.py`：`TEXTS`、`verify_license_payload_with_locks`（既有 `verify_license_payload` 接口不变）
 - `scripts/installer_package_slice.py`：`build_and_verify_manifest`、`_safe_root`
 - `scripts/generate_generation_manifest.py`：`MANIFEST`、`render`
 
@@ -25,7 +25,7 @@ python3 -O tests/test_prepare_installer_generation.py
 ```
 
 ### 2. 对真实 hosted preview ZIP 执行 staging 与清单导出（隔离 CI）
-先在可信渠道获取真实 ZIP 的独立 SHA-256（切勿只信 ZIP 内 `BUILD_INFO.json`）及准确的源提交（隔离、只读 checkout），再运行。压缩包限定 128 MiB，成员/展开上限只能缩小，解析使用同一份已验证的字节快照。Linux/Windows 原子不覆盖发布，输出目录必须是隔离仓库外的新目录；报告必须是同级新文件，不覆盖已有文件。
+先在可信渠道获取真实 ZIP 的独立 SHA-256（切勿只信 ZIP 内 `BUILD_INFO.json`）及准确的源提交（隔离、只读 checkout），再运行。压缩包限定 128 MiB，成员/展开上限只能缩小，解析使用同一份已验证的字节快照。`BUILD_INFO.json` 在解压前限定 1 MiB；许可证、数据及 `Source/upstream.lock.json` 共用单次有界稳定读取的锁快照，其余 Source 文件验证独立源树、长度、摘要及文件身份。Linux/Windows 原子不覆盖发布，输出目录必须是隔离仓库外的新目录；报告必须是同级新文件，不覆盖已有文件（拒绝与 staging 名称仅大小写不同）。
 
 ```bash
 python3 scripts/prepare_installer_generation.py \
@@ -60,7 +60,7 @@ python scripts/prepare_installer_generation.py `
 | `mode` | `preview-only`；`strict` 直接拒绝，直至对应源和许可完整性闭合 |
 | `scope` | 固定为 `preview_physical_staging_audit_only` |
 | `commit` | 核验通过的精确 40/64 位 commit SHA |
-| `input_zip_sha256` | 独立传入并核验一致的 ZIP SHA-256 |
+| `input_zip_sha256` | 独立传入并核验一致的 ZIP SHA-256；格式非法时失败报告中为 null |
 | `staging_created` | `true` 表示原子发布完成；`false` 表示失败且未残留可用 staging 目录 |
 | `manifest_file` | 固定为 `generation.manifest` |
 | `manifest_sha256` | `generation.manifest` 原始字节的独立 SHA-256 摘要 |

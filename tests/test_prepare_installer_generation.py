@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -28,7 +29,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 import generate_generation_manifest as ggm
 import package_release_preview as prp
 import prepare_installer_generation as pig
-import verify_installer_data as vid
 import verify_installer_license_payload as vilp
 
 COMMIT_SHA = "e8b582996d39167b86c328e8f36d7f7d804a8f3d4591213961ea2c219cfe8985"
@@ -415,7 +415,7 @@ class PrepareInstallerGenerationTests(unittest.TestCase):
         zip_sha = _write_preview_zip(zip_path, self.repo, self.data_bytes)
         (self.repo / "installer/licenses/WINSPARKLE_COPYING.txt").unlink()
         staging = self.tmp / "staging_missing_lic"
-        with self.assertRaises(Exception):
+        with self.assertRaises(FileNotFoundError):
             pig.prepare_staging(
                 zip_path=zip_path,
                 expected_zip_sha256=zip_sha,
@@ -547,12 +547,101 @@ class PrepareInstallerGenerationTests(unittest.TestCase):
     def test_source_bytes_must_match_independent_base(self) -> None:
         zip_path = self.tmp / "preview.zip"
         digest = _write_preview_zip(zip_path, self.repo, self.data_bytes)
-        (self.repo / "README.md").write_text("changed", encoding="utf-8")
+        readme = self.repo / "README.md"
+        raw = readme.read_bytes()
+        readme.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
         staging = self.tmp / "source_mismatch"
         with self.assertRaisesRegex(pig.StagingError, "preview source byte mismatch"):
             pig.prepare_staging(zip_path=zip_path, expected_zip_sha256=digest, commit=COMMIT_SHA,
                                 repo_root=self.repo, staging_dir=staging)
         self._assert_no_staging_leftovers(staging)
+
+    def test_build_info_limit_rejected_before_decompression(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        digest = _write_preview_zip(zip_path, self.repo, self.data_bytes,
+            omit_members={"BUILD_INFO.json"},
+            extra_entries=[("BUILD_INFO.json", b"x" * (pig.MAX_BUILD_INFO_BYTES + 1), None)])
+        staging = self.tmp / "oversized_build_info"
+        original = zipfile.ZipFile.open
+        def reject_open(archive, name, *args, **kwargs):
+            if getattr(name, "filename", name) == "BUILD_INFO.json":
+                self.fail("oversized BUILD_INFO was opened")
+            return original(archive, name, *args, **kwargs)
+        with mock.patch.object(zipfile.ZipFile, "open", reject_open):
+            with self.assertRaisesRegex(pig.StagingError, "BUILD_INFO.json exceeds"):
+                pig.prepare_staging(zip_path=zip_path, expected_zip_sha256=digest,
+                    commit=COMMIT_SHA, repo_root=self.repo, staging_dir=staging)
+        self._assert_no_staging_leftovers(staging)
+
+    def test_stable_lock_snapshots_read_once(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        digest = _write_preview_zip(zip_path, self.repo, self.data_bytes)
+        sources = ["native-dependencies.lock.json", "installer/production_data.lock.json", "upstream.lock.json"]
+        with mock.patch.object(vilp, "read_stable", wraps=vilp.read_stable) as read:
+            with mock.patch.object(pig.vid, "load_lock", side_effect=AssertionError("unbounded lock read")):
+                report = pig.prepare_staging(zip_path=zip_path, expected_zip_sha256=digest,
+                    commit=COMMIT_SHA, repo_root=self.repo, staging_dir=self.tmp / "single_locks")
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual([call.args[1] for call in read.call_args_list
+                          if call.args[0] == self.repo and call.args[1] in sources], sources)
+
+    def test_source_hardlink_rejected(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        digest = _write_preview_zip(zip_path, self.repo, self.data_bytes)
+        source = self.repo / "README.md"
+        os.link(source, self.tmp / "hardlink")
+        staging = self.tmp / "linked_source"
+        with self.assertRaisesRegex(ValueError, "linked data member"):
+            pig.prepare_staging(zip_path=zip_path, expected_zip_sha256=digest,
+                commit=COMMIT_SHA, repo_root=self.repo, staging_dir=staging)
+        self._assert_no_staging_leftovers(staging)
+
+    def test_source_handle_change_rejected(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        digest = _write_preview_zip(zip_path, self.repo, self.data_bytes)
+        target = (self.repo / "README.md").stat()
+        original = vilp.handle_version
+        calls = 0
+        def differing_version(info):
+            nonlocal calls
+            version = original(info)
+            if vilp.identity(info) == vilp.identity(target):
+                calls += 1
+                return (*version, calls)
+            return version
+        staging = self.tmp / "changed_handle"
+        with mock.patch.object(vilp, "handle_version", differing_version):
+            with self.assertRaisesRegex(ValueError, "identity changed"):
+                pig.prepare_staging(zip_path=zip_path, expected_zip_sha256=digest,
+                    commit=COMMIT_SHA, repo_root=self.repo, staging_dir=staging)
+        self._assert_no_staging_leftovers(staging)
+
+    def test_casefold_report_collision_rejected(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        digest = _write_preview_zip(zip_path, self.repo, self.data_bytes)
+        stage = self.tmp / "Stage"
+        report = self.tmp / "stage"
+        rc = pig.main(["--zip", str(zip_path), "--expected-zip-sha256", digest,
+                       "--commit", COMMIT_SHA, "--repo-root", str(self.repo),
+                       "--staging-dir", str(stage), "--report-out", str(report)])
+        self.assertEqual(rc, 2)
+        self.assertFalse(report.exists())
+        self._assert_no_staging_leftovers(stage)
+
+    def test_invalid_digest_not_echoed_in_report(self) -> None:
+        zip_path = self.tmp / "preview.zip"
+        _write_preview_zip(zip_path, self.repo, self.data_bytes)
+        stage = self.tmp / "invalid_digest"
+        report = self.tmp / "invalid_digest.json"
+        invalid = "not-a-digest" * 500
+        rc = pig.main(["--zip", str(zip_path), "--expected-zip-sha256", invalid,
+                       "--commit", COMMIT_SHA, "--repo-root", str(self.repo),
+                       "--staging-dir", str(stage), "--report-out", str(report)])
+        self.assertEqual(rc, 2)
+        result = json.loads(report.read_text(encoding="utf-8"))
+        self.assertIsNone(result["input_zip_sha256"])
+        self.assertNotIn(invalid, report.read_text(encoding="utf-8"))
+        self._assert_no_staging_leftovers(stage)
 
     def test_publish_does_not_replace_existing_directory(self) -> None:
         source = self.tmp / "source_stage"

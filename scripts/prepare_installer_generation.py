@@ -5,8 +5,8 @@ Reuses the existing repository auditors and manifest generator without weakening
 any gate or claiming production/distribution readiness:
 - scripts/package_release_preview.py (ROOT_FILES, WIN32_FILES, PE_MACHINES, REPO_FILES)
 - scripts/verify_preview_release.py (bundle_names)
-- scripts/verify_installer_data.py (load_lock, verify_data)
-- scripts/verify_installer_license_payload.py (TEXTS, verify_license_payload)
+- scripts/verify_installer_data.py (expected_inventory, verify_data)
+- scripts/verify_installer_license_payload.py (TEXTS, verify_license_payload_with_locks)
 - scripts/installer_package_slice.py (build_and_verify_manifest, _safe_root, _path_check)
 - scripts/generate_generation_manifest.py (MANIFEST, render)
 
@@ -79,15 +79,6 @@ PE_TARGET_MAP: dict[str, tuple[str, str, str, str]] = {
     "Win32/WeaselDeployer.exe": ("x86/WeaselDeployer.exe", "x86", "GPL-3.0 (Weasel)", "licenses/WEASEL_GPL-3.0.txt"),
 }
 
-LICENSE_ID_BY_NAME: dict[str, str] = {
-    "weasel": "GPL-3.0 (Weasel)",
-    "rime_recipe": "LGPL-3.0 (Rime recipes)",
-    "librime": "BSD-3-Clause (librime)",
-    "winsparkle": "MIT (WinSparkle)",
-    "boost": "BSL-1.0 (Boost)",
-    "nlohmann_json": "MIT (nlohmann/json)",
-}
-
 KNOWN_HONESTY_GAPS: tuple[str, ...] = (
     "Prebuilt Lua corresponding-source provenance is not yet completely proven.",
     "OpenCC exact bundled version and full license notices remain incomplete.",
@@ -112,16 +103,8 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
-        while True:
-            chunk = stream.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
+def _sha256_file(root: Path, relative: str, size: int) -> str:
+    return _sha256_bytes(vilp.read_stable(root, relative, size, size))
 
 
 def _validate_sha256_hex(value: str, label: str) -> str:
@@ -168,9 +151,6 @@ def _is_zip_link_or_non_regular(info: zipfile.ZipInfo) -> bool:
         file_type = stat.S_IFMT(mode)
         if file_type not in (0, stat.S_IFREG):
             return True
-    # Detect explicit symlinks recorded by Unix zip tools
-    if stat.S_ISLNK(mode):
-        return True
     return False
 
 
@@ -271,11 +251,17 @@ def _verify_and_extract_zip(
                 if previous_prefix != prefix:
                     raise StagingError(f"case-conflicting directory prefix: {prefix!r} vs {previous_prefix!r}")
 
-            # Read bounded actual uncompressed bytes (never trust declared info.file_size alone)
+            # BUILD_INFO has a stricter bound; enforce it before any decompression.
+            entry_limit = min(max_entry_bytes, MAX_BUILD_INFO_BYTES) if info.filename == "BUILD_INFO.json" else max_entry_bytes
+            if info.filename == "BUILD_INFO.json" and info.file_size > entry_limit:
+                raise StagingError("BUILD_INFO.json exceeds maximum bound")
+            # Read bounded actual uncompressed bytes (never trust declared info.file_size alone).
             with zf.open(info, "r") as stream:
                 remaining_budget = max_total_bytes - total_bytes
-                read_limit = min(max_entry_bytes, remaining_budget)
+                read_limit = min(entry_limit, remaining_budget)
                 raw = stream.read(read_limit + 1)
+            if info.filename == "BUILD_INFO.json" and len(raw) > MAX_BUILD_INFO_BYTES:
+                raise StagingError("BUILD_INFO.json exceeds maximum bound")
             if len(raw) == 0:
                 raise StagingError(f"empty uncompressed zip entry: {info.filename!r}")
             if len(raw) > max_entry_bytes:
@@ -302,12 +288,12 @@ def _verify_and_extract_zip(
                 "sha256": _sha256_bytes(raw),
             }
 
-    build_info_path = extract_dir / "BUILD_INFO.json"
-    if not build_info_path.is_file():
+    bi_meta = extracted_meta.get("BUILD_INFO.json")
+    if bi_meta is None:
         raise StagingError("preview zip missing BUILD_INFO.json")
-    raw_bi = build_info_path.read_bytes()
-    if len(raw_bi) > MAX_BUILD_INFO_BYTES:
-        raise StagingError("BUILD_INFO.json exceeds maximum bound")
+    raw_bi = vilp.read_stable(extract_dir, "BUILD_INFO.json", MAX_BUILD_INFO_BYTES, bi_meta["size"])
+    if _sha256_bytes(raw_bi) != bi_meta["sha256"]:
+        raise StagingError("BUILD_INFO.json changed after extraction")
     try:
         build_info = json.loads(raw_bi.decode("utf-8"), object_pairs_hook=prp.reject_duplicate_keys)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
@@ -374,18 +360,13 @@ def _verify_staging_root_exact(
         st = vid.plain_file_stat(p)
         if st.st_size != exp_size:
             raise StagingError(f"staged file size mismatch for {rel}: {st.st_size} != {exp_size}")
-        actual_sha = _sha256_file(p)
+        actual_sha = _sha256_file(staging_dir, rel, exp_size)
         if actual_sha != exp_sha:
             raise StagingError(f"staged file digest mismatch for {rel}: {actual_sha} != {exp_sha}")
 
 
 def _copy_verified_file(src: Path, dst: Path, expected_size: int, expected_sha256: str) -> None:
-    st = vid.plain_file_stat(src)
-    if st.st_size != expected_size:
-        raise StagingError(f"source size changed before staging: {src}")
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(src, flags), "rb") as stream:
-        raw = stream.read(expected_size + 1)
+    raw = vilp.read_stable(src.parent, src.name, expected_size, expected_size)
     if len(raw) != expected_size or _sha256_bytes(raw) != expected_sha256:
         raise StagingError(f"source bytes changed before staging: {src}")
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -450,15 +431,12 @@ def prepare_staging(
     if staging_dir.exists() or staging_dir.is_symlink():
         raise StagingError(f"refusing to overwrite existing staging_dir: {staging_dir}")
 
-    # Load repo lock files and compute exact 68-item static data inventory.
-    native_lock = vid.load_lock(repo_root / "native-dependencies.lock.json")
-    production_lock = vid.load_lock(repo_root / "installer/production_data.lock.json")
-    upstream_lock = vid.load_lock(repo_root / "upstream.lock.json")
+    # Read the locks once through the bounded stable reader. License provenance,
+    # data verification and Source lock digests all use these same snapshots.
+    license_report, locks, lock_digests = vilp.verify_license_payload_with_locks(repo_root)
+    native_lock, production_lock, upstream_lock = locks
     expected_data = vid.expected_inventory(native_lock, production_lock, upstream_lock)
     expected_data_paths = {item["path"] for item in expected_data}
-
-    # Verify partial exact upstream license texts from the verified repo checkout.
-    license_report = vilp.verify_license_payload(repo_root)
     recipe_data_paths: set[str] = set()
     for recipe in license_report["recipes"]:
         for dt in recipe["data_targets"]:
@@ -510,8 +488,14 @@ def prepare_staging(
 
             # Verify source bytes against the independently checked-out immutable base.
             for rel in prp.REPO_FILES:
-                expected_source = prp.checked_file(repo_root, rel)
-                if extracted_meta["Source/" + rel]["sha256"] != _sha256_file(expected_source):
+                source_meta = extracted_meta["Source/" + rel]
+                if rel in lock_digests:
+                    expected_hash = lock_digests[rel]
+                else:
+                    # Fixed allowlist paths; reject hard links, reparse points,
+                    # changed handles and bytes beyond the authenticated size.
+                    expected_hash = _sha256_file(repo_root, rel, source_meta["size"])
+                if source_meta["sha256"] != expected_hash:
                     raise StagingError(f"preview source byte mismatch for {rel}")
 
             if (build_info.get("build") != "Windows developer preview" or
@@ -563,7 +547,7 @@ def prepare_staging(
                     }
                 )
 
-            # Strict mode gate: verify all required license targets are present.
+            # Preview-only gate: all required reviewed license targets must be present.
             required_licenses = {t[2] for t in vilp.TEXTS}
             missing_licenses = sorted(required_licenses - license_targets_present)
             if missing_licenses:
@@ -731,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
             ips._safe_root(args.repo_root.absolute())
             report_path = report_path.parent.resolve(strict=True) / report_path.name
             stage_path = stage_path.parent.resolve(strict=True) / stage_path.name
-            if (report_path.parent != stage_path.parent or report_path == stage_path or
+            if (report_path.parent != stage_path.parent or str(report_path).casefold() == str(stage_path).casefold() or
                     report_path.is_relative_to(args.repo_root.resolve(strict=True))):
                 raise StagingError("report must be a new sibling file outside the repository")
             report_stream = report_path.open("xb")
@@ -757,8 +741,8 @@ def main(argv: list[str] | None = None) -> int:
             "status": "fail",
             "mode": args.mode,
             "scope": "preview_physical_staging_audit_only",
-            "commit": args.commit,
-            "input_zip_sha256": args.expected_zip_sha256,
+            "commit": args.commit if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.commit) else None,
+            "input_zip_sha256": args.expected_zip_sha256 if re.fullmatch(r"[0-9a-f]{64}", args.expected_zip_sha256) else None,
             "staging_created": False,
             "complete_distribution_verified": False,
             "corresponding_source_verified": False,
