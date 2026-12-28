@@ -1,4 +1,4 @@
-#include "install_journal.hpp"
+#include "terminal_rollover.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace hagemi::install_journal;
@@ -88,6 +88,60 @@ void independent_business_tables() {
   verify(Operation::upgrade,upgrade,std::array{S::unregister_previous,S::retire_previous,S::publish_incoming,S::register_incoming});
   verify(Operation::remove,remove,std::array{S::unregister_previous,S::retire_previous});
 }
+void terminal_turnover() {
+  const std::string next_nonce(32,'7'), next_digest(64,'c'), foreign(64,'d');
+  // Evidence and terminal digests survive the observer's local storage.
+  const auto observed=[](){
+    const std::string local(64,'a'),appended(64,'c');
+    return DigestSnapshot{local,"-",appended,local};
+  }();
+  const auto retained=[](){
+    auto t=initial(Operation::upgrade);t.phase=Phase::reverted;t.direction=Direction::rollback;
+    return terminal_active_digest(t);
+  }();
+  auto old=initial(Operation::upgrade);old.phase=Phase::reverted;old.direction=Direction::rollback;
+  auto newer=initial(Operation::upgrade);newer.nonce=next_nonce;newer.incoming_digest=next_digest;
+  check(retained&&*retained==std::string(64,'a')&&legal_terminal_rollover(old,newer,observed));
+  for(auto old_op:{Operation::fresh,Operation::upgrade,Operation::remove}){
+    for(bool committed:{false,true}){
+      auto terminal=initial(old_op);
+      terminal.phase=committed?Phase::committed:Phase::reverted;
+      terminal.direction=committed?Direction::forward:Direction::rollback;
+      terminal.completed=committed?step_count(old_op):0;
+      const std::string installed=committed?terminal.incoming_digest:terminal.previous_digest;
+      check(terminal_active_digest(terminal)==installed);
+      for(auto next_op:{Operation::fresh,Operation::upgrade,Operation::remove}){
+        auto next=initial(next_op);next.nonce=next_nonce;
+        if(next_op!=Operation::fresh)next.previous_digest=installed=="-"?foreign:installed;
+        if(next_op!=Operation::remove)next.incoming_digest=next_digest;
+        const bool compatible=(installed=="-")==(next_op==Operation::fresh);
+        for(const auto active:{std::string_view("-"),std::string_view(installed),std::string_view(foreign)}){
+          for(const auto registered:{std::string_view("-"),std::string_view(installed),std::string_view(foreign)}){
+            for(const auto parked:{std::string_view("-"),std::string_view(foreign)}){
+              for(const auto staged:{std::string_view("-"),std::string_view(next_digest),std::string_view(foreign)}){
+                const DigestSnapshot evidence{std::string(active),std::string(parked),std::string(staged),std::string(registered)};
+                const bool want=compatible&&active==installed&&registered==installed&&parked=="-"&&staged==next.incoming_digest;
+                check(legal_terminal_rollover(terminal,next,evidence)==want);
+              }
+            }
+          }
+        }
+        const DigestSnapshot evidence{installed,"-",next.incoming_digest,installed};
+        check(!legal_terminal_rollover(terminal,next,std::nullopt));
+        check(!legal_successor(terminal,next));
+        auto bad=next;bad.nonce=terminal.nonce;check(!legal_terminal_rollover(terminal,bad,evidence));
+        bad=next;bad.phase=Phase::intent;check(!legal_terminal_rollover(terminal,bad,evidence));
+        bad=next;bad.completed=1;check(!legal_terminal_rollover(terminal,bad,evidence));
+        auto not_terminal=terminal;not_terminal.phase=Phase::ready;
+        check(!legal_terminal_rollover(not_terminal,next,evidence));
+        if(compatible&&next_op!=Operation::fresh){
+          bad=next;bad.previous_digest=foreign;
+          check(!legal_terminal_rollover(terminal,bad,evidence));
+        }
+      }
+    }
+  }
+}
 void each_operation(Operation op) {
   auto r=initial(op);const auto n=step_count(op);
   verify_manual_variants(r,snapshot(r),snapshot(r),false);
@@ -118,6 +172,7 @@ void each_operation(Operation op) {
 int main() {
   try {
     independent_business_tables();
+    terminal_turnover();
     for(auto op:{Operation::fresh,Operation::upgrade,Operation::remove}) each_operation(op);
     auto r=initial(Operation::upgrade);
     check(legal_successor(std::nullopt,r));
