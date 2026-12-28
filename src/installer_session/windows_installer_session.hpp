@@ -73,14 +73,19 @@ inline bool private_empty_lock(ProtectedRoot& root,const fs::path& lock_path){
 
 // A narrow adapter from the proven coordinator to the durable Windows
 // record store. All reads/writes occur while the stable root lock is held.
-// The effects implementation MUST authenticate generations and registration
-// identities independently; this adapter itself enables no real effects.
+// Effects receive a synchronous, non-owning reference to this session's
+// actual lease, never a second acquired lock or a caller-supplied root.
+// Implementations must not retain the reference or use it asynchronously.
+// The effects object must outlive the session. It must authenticate
+// generations and registration identities independently; no actual
+// privileged effects are enabled by this adapter.
 class Effects {
  public:
   virtual ~Effects()=default;
-  virtual std::optional<hagemi::install_journal::Snapshot> observe(const hagemi::install_journal::Record&)=0;
-  virtual void apply(const hagemi::install_journal::Record&,hagemi::install_journal::Step)=0;
-  virtual void cleanup(const hagemi::install_journal::Record&)=0;
+  virtual std::optional<hagemi::install_journal::Snapshot> observe(
+      const detail::InstallLease&,const hagemi::install_journal::Record&)=0;
+  virtual void apply(const detail::InstallLease&,const hagemi::install_journal::Record&,hagemi::install_journal::Step)=0;
+  virtual void cleanup(const detail::InstallLease&,const hagemi::install_journal::Record&)=0;
 };
 class LeasedBackend final : public hagemi::installer_transaction::Backend {
  public:
@@ -132,22 +137,31 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
     return PersistStatus::ambiguous;
   }
   std::optional<hagemi::install_journal::Snapshot> observe(const hagemi::install_journal::Record& r) override {
-    return effects_.observe(r);
+    using namespace hagemi::install_journal;
+    using hagemi::installer_transaction::ReadStatus;
+    if(!lease_.held_root_path()||!valid(r))return std::nullopt;
+    const auto actual=read();
+    // begin() may observe a valid initial record before the first write;
+    // all later observations are bound to the exact persisted record.
+    if(!hagemi::installer_transaction::matches(actual,r)&&
+       !(actual.status==ReadStatus::absent&&!actual.record&&legal_successor(std::nullopt,r)))
+      return std::nullopt;
+    return effects_.observe(lease_,r);
   }
   void apply(const hagemi::install_journal::Record& r,hagemi::install_journal::Step s) override{
     using namespace hagemi::install_journal;
-    const auto observed=effects_.observe(r);
+    const auto observed=observe(r);
     if(!hagemi::installer_transaction::matches(read(),r)||!observed||pending_step(r)!=s||
        (recover(r,*observed)!=Recovery::execute_forward&&recover(r,*observed)!=Recovery::execute_reverse))
       throw std::runtime_error("effect does not match durable record and observed state");
-    effects_.apply(r,s);
+    effects_.apply(lease_,r,s);
   }
   void cleanup(const hagemi::install_journal::Record& r) override {
-    const auto observed=effects_.observe(r);
+    const auto observed=observe(r);
     if(!hagemi::installer_transaction::matches(read(),r)||!observed||
        hagemi::install_journal::recover(r,*observed)!=hagemi::install_journal::Recovery::cleanup_ready)
       throw std::runtime_error("cleanup does not match durable terminal record and observed state");
-    effects_.cleanup(r);
+    effects_.cleanup(lease_,r);
   }
  private:
   static std::optional<detail::InstallLease> provision_under_held_parent(const std::filesystem::path& parent){

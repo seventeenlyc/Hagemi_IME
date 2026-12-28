@@ -1,4 +1,6 @@
 #include "../src/installer_session/windows_installer_session.hpp"
+#include "../src/installer_session/registration_evidence.hpp"
+#include <type_traits>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -31,18 +33,28 @@ void protected_file(const fs::path& path,std::string_view bytes,bool public_read
 }
 struct FixtureEffects final : Effects {
   Snapshot state;
-  unsigned count=0,apply_calls=0,cleanup_calls=0;
+  unsigned count=0,apply_calls=0,cleanup_calls=0,observe_calls=0,borrow_checks=0;
+  fs::path expected_root;
   explicit FixtureEffects(Operation op):state(*expected(op,0)){}
-  std::optional<Snapshot> observe(const Record&) override{return state;}
-  void apply(const Record& r,Step s) override{
-    ++apply_calls;
+  using Lease=hagemi::installer_root::InstallLease;
+  void check_borrow(const Lease& lease){
+    const auto* root=lease.held_root_path();
+    check(root&&root->filename()==L"HagemiIME"&&*root==expected_root,"borrowed wrong product root");
+    check(!Lease::try_acquire(*root),"borrowed lease did not hold exclusive operation lock");
+    ++borrow_checks;
+  }
+  std::optional<Snapshot> observe(const Lease& lease,const Record&) override {
+    check_borrow(lease);++observe_calls;return state;
+  }
+  void apply(const Lease& lease,const Record& r,Step s) override{
+    check_borrow(lease);++apply_calls;
     check(pending_step(r)==s&&r.phase==Phase::intent,"effect not journaled");
     const auto action=recover(r,state);
     check(action==Recovery::execute_forward||action==Recovery::execute_reverse,"unexpected effect");
     state=*expected(r.operation,r.direction==Direction::forward?r.completed+1:r.completed-1);++count;
   }
-  void cleanup(const Record& r) override{
-    ++cleanup_calls;
+  void cleanup(const Lease& lease,const Record& r) override{
+    check_borrow(lease);++cleanup_calls;
     check(r.phase==Phase::committed||r.phase==Phase::reverted,"cleanup before terminal");
     state.parked=state.staged=Image::absent;
   }
@@ -148,6 +160,7 @@ void transaction(const fs::path& parent,Operation op,bool reverse){
   directory(parent);FixtureEffects effects(op);
   auto backend=LeasedBackend::open(parent,effects);check(bool(backend),"provision and acquire");
   const auto root=parent/L"HagemiIME";
+  effects.expected_root=root;
   check(fs::file_size(root/L"hagemi-install.lock")==0,"lock bytes");
   check(!LeasedBackend::open(parent,effects),"second lease acquired");
   check(begin(*backend,first(op))==TickResult::progressed,"begin durable");
@@ -160,6 +173,8 @@ void transaction(const fs::path& parent,Operation op,bool reverse){
   check(advance(*backend)==TickResult::progressed,"intent durable");
   const auto saved=backend->read();check(saved.record.has_value(),"accepted intent record");
   auto foreign=*saved.record;foreign.nonce=std::string(32,'9');
+  const auto before_foreign=effects.observe_calls;
+  check(!backend->observe(foreign)&&effects.observe_calls==before_foreign,"foreign nonce reached observer");
   direct_refused=false;
   try{backend->apply(foreign,*pending_step(foreign));}catch(const std::runtime_error&){direct_refused=true;}
   check(direct_refused&&effects.apply_calls==0,"foreign nonce reached effect");
@@ -187,6 +202,11 @@ void transaction(const fs::path& parent,Operation op,bool reverse){
   try{backend->cleanup(*read.record);}catch(const std::runtime_error&){direct_refused=true;}
   check(direct_refused&&effects.cleanup_calls==cleanup_calls,"already clean terminal reached cleanup");
   check(advance(*backend)==TickResult::done&&effects.count==n,"terminal replay");
+  check(effects.observe_calls>0&&effects.apply_calls>0&&
+        effects.borrow_checks==effects.observe_calls+effects.apply_calls+effects.cleanup_calls,
+        "callbacks did not use the session's held lease");
+  const bool needs_cleanup=reverse?op!=Operation::remove:op!=Operation::fresh;
+  check((effects.cleanup_calls>0)==needs_cleanup,"cleanup callback coverage");
   backend.reset();
   // Only an externally loosened fixture journal is changed for this negative.
   Descriptor loose,strict;
@@ -200,6 +220,31 @@ void transaction(const fs::path& parent,Operation op,bool reverse){
   backend.reset();
   check(SetFileSecurityW(journal.c_str(),DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,strict.memory.value)!=FALSE,"restore journal");
   check(read_text(journal)==original,"blocked journal mutated");
+}
+void registration_evidence(){
+  using hagemi::installer::Ownership;
+  using hagemi::installer::Profile;
+  using hagemi::installer_session::registration_image;
+  using Evidence=hagemi::installer::Snapshot;
+  constexpr Ownership ownership[]={Ownership::absent,Ownership::owned,Ownership::foreign,Ownership::unknown};
+  constexpr Profile profiles[]={Profile::absent,Profile::owned,Profile::unknown};
+  constexpr Image images[]={Image::absent,Image::previous,Image::incoming,Image::foreign};
+  static_assert(!std::is_copy_constructible_v<hagemi::installer_root::InstallLease>);
+  static_assert(!std::is_move_constructible_v<LeasedBackend>);
+  unsigned tested=0;
+  for(auto a:ownership)for(auto b:ownership)for(auto p:profiles)for(auto active:images){
+    const auto observed=registration_image(Evidence{a,b,p},active);
+    if(active==Image::foreign)check(!observed,"foreign generation accepted");
+    else if(a==Ownership::absent&&b==Ownership::absent&&p==Profile::absent)
+      check(observed==Image::absent,"exact absence misclassified");
+    else if(a==Ownership::owned&&b==Ownership::owned&&p==Profile::owned&&
+            (active==Image::previous||active==Image::incoming))
+      check(observed==active,"verified owned generation misclassified");
+    else check(!observed,"partial or unknown registration accepted");
+    ++tested;
+  }
+  check(tested==192,"registration evidence matrix incomplete");
+  std::cout<<"registration evidence matrix 192/192 PASS\n";
 }
 void elevation_gate(){
   using hagemi::installer_session::program_files_detail::elevated_admin_token;
@@ -262,6 +307,7 @@ int wmain(int argc,wchar_t** argv){
           env(L"GITHUB_REPOSITORY")==L"seventeenlyc/Hagemi_IME","hosted only");
     if(argc==7&&std::wstring_view(argv[1])==L"--race")return race_child(argv[2],argv[3],argv[4],argv[5],argv[6]);
     check(argc==1,"unexpected fixture arguments");
+    registration_evidence();
     elevation_gate();
     known_folder_parent();
     const auto candidate=fs::path(env(L"RUNNER_TEMP"))/(L"hagemi-session-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
