@@ -350,6 +350,38 @@ function Assert-ActiveObservation {
     }
     Write-Host "Active registry observation $Expected64/$Expected86/$ExpectedProfile PASS"
 }
+# Create only a new leaf. RegCreateKeyEx reports if an existing registry
+# key was merely opened; such a key must never be written or cleaned up.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+public static class HagemiFixtureNewRegistryKey {
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int RegCreateKeyExW(SafeRegistryHandle parent, string path, uint reserved,
+        string className, uint options, uint access, IntPtr security, out IntPtr result, out uint disposition);
+    public static RegistryKey CreateNew(RegistryKey parent, string path, RegistryView view) {
+        IntPtr result;
+        uint disposition;
+        uint viewFlag = view == RegistryView.Registry64 ? 0x100u : 0x200u;
+        int status = RegCreateKeyExW(parent.Handle, path, 0, null, 0, 0x2001fu | viewFlag,
+            IntPtr.Zero, out result, out disposition);
+        if (status != 0) throw new System.ComponentModel.Win32Exception(status);
+        var handle = new SafeRegistryHandle(result, true);
+        if (disposition != 1) { handle.Dispose(); return null; }
+        try { return RegistryKey.FromHandle(handle, view); }
+        catch { handle.Dispose(); throw; }
+    }
+}
+'@
+function Test-OwnedObserverShadow {
+    param([Microsoft.Win32.RegistryKey]$Key,[string]$Marker,[string]$Token)
+    if ($null -eq $Key -or $Key.SubKeyCount -ne 0 -or $Key.ValueCount -ne 1) { return $false }
+    if ($Key.GetValueNames()[0] -cne $Marker) { return $false }
+    return ($Key.GetValueKind($Marker) -eq [Microsoft.Win32.RegistryValueKind]::String -and
+        $Key.GetValue($Marker,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -ceq $Token)
+}
 function Assert-ActiveUserShadowRefused {
     param([string]$View,[string]$Kind)
     Assert-CleanRegistration
@@ -361,9 +393,20 @@ function Assert-ActiveUserShadowRefused {
     try {
         $prior = $user.OpenSubKey($shadowPath)
         if ($null -ne $prior) { $prior.Dispose(); throw 'User shadow already existed' }
-        $key = $user.CreateSubKey($shadowPath)
-        try { $key.SetValue($marker,$token,[Microsoft.Win32.RegistryValueKind]::String); $created = $true }
-        finally { $key.Dispose() }
+        $key = [HagemiFixtureNewRegistryKey]::CreateNew($user,$shadowPath,[Microsoft.Win32.RegistryView]$View)
+        if ($null -eq $key) { throw 'User shadow creation raced with another key' }
+        try {
+            $key.SetValue($marker,$token,[Microsoft.Win32.RegistryValueKind]::String)
+            $created = $true
+            $collision = [HagemiFixtureNewRegistryKey]::CreateNew($user,$shadowPath,[Microsoft.Win32.RegistryView]$View)
+            if ($null -ne $collision) { $collision.Dispose(); throw 'Existing user shadow was accepted as new' }
+            if (!(Test-OwnedObserverShadow $key $marker $token)) { throw 'Existing marker changed after rejected creation' }
+            # Same textual contents with a different kind must not qualify for cleanup.
+            $key.SetValue($marker,$token,[Microsoft.Win32.RegistryValueKind]::ExpandString)
+            if (Test-OwnedObserverShadow $key $marker $token) { throw 'Wrong marker kind accepted for cleanup' }
+            $key.SetValue($marker,$token,[Microsoft.Win32.RegistryValueKind]::String)
+            if (!(Test-OwnedObserverShadow $key $marker $token)) { throw 'Expected marker not restored' }
+        } finally { $key.Dispose() }
         $code = Run-RegistrationFixture $fixtureExe @('observe-active')
         if ($code -ne 66) { throw 'Active observer accepted a user shadow' }
         $observed = Get-Content -LiteralPath (Join-Path $installFixture 'fixture-stdout.txt') -Raw | ConvertFrom-Json
@@ -379,7 +422,7 @@ function Assert-ActiveUserShadowRefused {
         }
         $key = $user.OpenSubKey($shadowPath)
         if ($null -eq $key) { throw 'User shadow was removed' }
-        try { if ($key.GetValue($marker) -ne $token -or $key.SubKeyCount -ne 0 -or $key.ValueCount -ne 1) { throw 'User shadow was changed' } }
+        try { if (!(Test-OwnedObserverShadow $key $marker $token)) { throw 'User shadow was changed' } }
         finally { $key.Dispose() }
         Write-Host "Active registry observer $Kind $View user shadow refusal PASS"
     } finally {
@@ -387,7 +430,7 @@ function Assert-ActiveUserShadowRefused {
             if ($created) {
                 $key = $user.OpenSubKey($shadowPath)
                 if ($null -ne $key) {
-                    try { $owned = $key.GetValue($marker) -eq $token -and $key.SubKeyCount -eq 0 -and $key.ValueCount -eq 1 }
+                    try { $owned = Test-OwnedObserverShadow $key $marker $token }
                     finally { $key.Dispose() }
                     if ($owned) { $user.DeleteSubKey($shadowPath,$false) }
                     else { throw 'Unexpected user shadow state; leave for runner disposal' }
