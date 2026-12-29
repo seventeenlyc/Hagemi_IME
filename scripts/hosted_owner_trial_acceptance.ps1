@@ -80,6 +80,7 @@ function Invoke-Owned([string]$exe,[string[]]$arguments,[int]$seconds,[int]$expe
 }
 $product = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'HagemiIME'
 $journal = Join-Path $product 'journal.v1'
+$runtimeReady=Join-Path $product 'runtime-ready.v1'
 $clsid = '{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
 $com = "Software\Classes\CLSID\$clsid"
 $tip = "Software\Microsoft\CTF\TIP\$clsid"
@@ -141,10 +142,26 @@ try {
     throw 'Fresh installed journal unproven'
   }
   $ownedJournal=(Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
+  $readyBytes="HAGEMI-RUNTIME-READY-1`n"+$record[7]+"`n"
+  if([IO.File]::ReadAllText($runtimeReady,[Text.Encoding]::ASCII) -cne $readyBytes){throw 'Committed marker does not bind installed generation'}
+  $readyHash=(Get-FileHash -LiteralPath $runtimeReady -Algorithm SHA256).Hash
+  # Actual direct privileged uninstall before runtime starts must fail while
+  # a read-only process holds the readiness file without delete sharing.
+  $reader=[IO.File]::Open($runtimeReady,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try{
+    Invoke-Owned $setup @('--uninstall') 180 4
+    if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $ownedJournal -or
+       (Get-FileHash -LiteralPath $runtimeReady -Algorithm SHA256).Hash -cne $readyHash){
+      throw 'Busy readiness invalidation changed journal or marker'
+    }
+  }finally{$reader.Dispose()}
+  Write-Output 'Actual installed readiness digest and held-reader refusal before journal rollover PASS'
+
   # Same-image fixed install is verification, not repair. Preserve
   # the fresh journal so finally can remove this owned state.
   Invoke-Owned $setup @('--install') 180
   if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $ownedJournal){throw 'Repeated install changed committed journal'}
+  if((Get-FileHash -LiteralPath $runtimeReady -Algorithm SHA256).Hash -cne $readyHash){throw 'Repeated install changed committed readiness bytes'}
   Write-Output 'GUI install then same-image CLI verification preserved journal PASS' 
   Invoke-Owned $runner @('--bootstrap') 340
   # Owned test diagnostic is exclusively held to exercise a real
@@ -174,6 +191,7 @@ try {
       if($ownedJournal){
         if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $ownedJournal){throw 'Owned fresh journal changed; refusing teardown'}
         Invoke-Owned $setup @('--uninstall') 180
+        if(Test-Path -LiteralPath $runtimeReady){throw 'Readiness marker survives removal'}
         foreach($leaf in @('active','parked','staged','.incoming-copy')){
           if(Test-Path -LiteralPath (Join-Path $product $leaf)){throw "Owned generation remains after removal: $leaf"}
         }

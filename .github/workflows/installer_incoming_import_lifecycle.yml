@@ -1,7 +1,7 @@
 name: Actual preview committed import lifecycle
 on:
   push:
-    branches: ["ai/HAGEMI-IME-055-INCOMING-IMPORT-LIFECYCLE"]
+    branches: ["ai/HAGEMI-IME-055-INCOMING-IMPORT-LIFECYCLE", "ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR"]
   pull_request:
     branches: [main]
     paths:
@@ -25,8 +25,8 @@ permissions:
 jobs:
   actual-hosted-preview:
     # One immutable, independently reviewed artifact, only for this task branch.
-    # Its 30-day retention is not a permanent regression dependency for other PRs.
-    if: github.ref == 'refs/heads/ai/HAGEMI-IME-055-INCOMING-IMPORT-LIFECYCLE' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-055-INCOMING-IMPORT-LIFECYCLE')
+    # Its 30-day retention is not a permanent regression dependency; explicitly include the readiness coordinator regression task.
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-055-INCOMING-IMPORT-LIFECYCLE' || github.ref == 'refs/heads/ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'ai/HAGEMI-IME-055-INCOMING-IMPORT-LIFECYCLE' || github.head_ref == 'ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR'))
     runs-on: windows-2022
     timeout-minutes: 25
     permissions:

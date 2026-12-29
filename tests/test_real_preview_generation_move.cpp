@@ -509,10 +509,10 @@ void drive_terminal(txn::Backend& backend){
   require(false,"real lifecycle did not converge");
 }
 struct StageFaultEffects final:session::Effects{
-  enum class Fault { none,journal_drift,post_publish_observation };
+  enum class Fault { none,journal_drift,pre_import_observation,post_publish_observation };
   session::GenerationEffects& delegate;
   Fault fault;unsigned observes=0;
-  bool drift_written=false,post_valid=false,post_injected=false;
+  bool drift_written=false,pre_valid=false,pre_injected=false,post_valid=false,post_injected=false;
   StageFaultEffects(session::GenerationEffects& a,Fault f):delegate(a),fault(f){}
   std::optional<hagemi::install_journal::Snapshot> observe(const InstallLease& lease,const Record& r)override {
     auto value=delegate.observe(lease,r);
@@ -523,7 +523,12 @@ struct StageFaultEffects final:session::Effects{
       drift_written=store.write(std::nullopt,r)==WriteState::applied;
       require(drift_written,"fixture journal drift write");
     }
-    if(fault==Fault::post_publish_observation&&observes==3){
+    if(fault==Fault::pre_import_observation&&observes==3){
+      pre_valid=value.has_value()&&value->active==Image::absent&&value->registration==Image::absent&&
+          value->parked==Image::absent&&value->staged==Image::absent;
+      if(pre_valid){pre_injected=true;return std::nullopt;}
+    }
+    if(fault==Fault::post_publish_observation&&observes==4){
       post_valid=value.has_value()&&recover(r,*value)==Recovery::persist_intent;
       if(post_valid){post_injected=true;return std::nullopt;}
     }
@@ -557,8 +562,13 @@ void run_import_fault(const fs::path& parent,const fs::path& stage,StageFaultEff
     require(effects.observes==2&&effects.drift_written&&txn::matches(backend->read(),initial)&&
             imp::fixture_copy_failure_hits==hits,"journal drift fixture did not reach second observation");
     absent_path(scratch);absent_path(published);
+  }else if(fault==StageFaultEffects::Fault::pre_import_observation){
+    require(effects.observes==3&&effects.pre_valid&&effects.pre_injected&&
+            backend->read().status==txn::ReadStatus::absent&&imp::fixture_copy_failure_hits==hits,
+            "post-invalidation observation failure did not block import");
+    absent_path(scratch);absent_path(published);
   }else if(fault==StageFaultEffects::Fault::post_publish_observation){
-    require(effects.observes==3&&effects.post_valid&&effects.post_injected&&backend->read().status==txn::ReadStatus::absent&&
+    require(effects.observes==4&&effects.post_valid&&effects.post_injected&&backend->read().status==txn::ReadStatus::absent&&
             VerifiedGeneration::open(published,kRenamedDigest).has_value(),"published evidence lost");
     absent_path(scratch);
     require(!backend->stage_incoming(initial,*proof)&&backend->read().status==txn::ReadStatus::absent&&
@@ -691,6 +701,7 @@ int main(){
 #ifdef HAGEMI_INCOMING_IMPORT_FIXTURE
     run_import_fault(owned/L"import-copy-fault",runner/L"hagemi-047-staging",StageFaultEffects::Fault::none);
     run_import_fault(owned/L"import-journal-drift",runner/L"hagemi-047-staging",StageFaultEffects::Fault::journal_drift);
+    run_import_fault(owned/L"import-pre-publication-observation-fault",runner/L"hagemi-047-staging",StageFaultEffects::Fault::pre_import_observation);
     run_import_fault(owned/L"import-observation-fault",runner/L"hagemi-047-staging",StageFaultEffects::Fault::post_publish_observation);
     run_import_lifecycle(owned/L"import-lifecycle",runner/L"hagemi-047-staging");
 #elif defined(HAGEMI_NATIVE_PORT_FIXTURE)

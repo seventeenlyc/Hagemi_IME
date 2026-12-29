@@ -2,6 +2,7 @@
 #ifdef _WIN32
 #include "../installer_root/windows_install_lease.hpp"
 #include "windows_program_files_parent.hpp"
+#include "windows_runtime_ready_store.hpp"
 #include "../installer_journal/windows_record_store.hpp"
 #include "../installer_transaction/coordinator.hpp"
 #include "../installer_generation/windows_generation_import.hpp"
@@ -152,6 +153,12 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
       if(!legal_terminal_rollover(terminal,initial,evidence)||
          effects_.observe(lease_,initial)!=observed||!matches(read(),terminal))
         return TickResult::blocked;
+      // A previously published marker must be invalidated before replacing
+      // the terminal journal or doing any effect. A held ordinary reader
+      // blocks this operation; the private journal remains untouched.
+      if(!runtime_ready_store::invalidate(lease_,retained)||
+         effects_.observe(lease_,initial)!=observed||!matches(read(),terminal))
+        return TickResult::blocked;
       return store_.write_rollover(terminal,initial,evidence)==WriteState::applied&&matches(read(),initial)
           ?TickResult::progressed:TickResult::blocked;
     }catch(...){return TickResult::blocked;}
@@ -186,6 +193,8 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
       if(!observed||observed->active!=active||observed->registration!=active||
          observed->parked!=Image::absent||observed->staged!=Image::absent||
          !unchanged()||effects_.observe(lease_,initial)!=observed||!unchanged())return false;
+      if(!runtime_ready_store::invalidate(lease_,initial.previous_digest)||
+         !unchanged()||effects_.observe(lease_,initial)!=observed||!unchanged())return false;
       if(!hagemi::installer_generation::import_incoming_generation(lease_,source,initial.incoming_digest))return false;
       const auto published=effects_.observe(lease_,initial);
       return unchanged()&&published&&recover(initial,*published)==Recovery::persist_intent;
@@ -203,6 +212,7 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
                                                        const hagemi::install_journal::Record& next) override{
     using hagemi::installer_transaction::PersistStatus;
     using hagemi::install_journal::WriteState;
+    if(!ready_absent())return PersistStatus::refused;
     switch(store_.write(current,next)){
       case WriteState::applied:return PersistStatus::applied;
       case WriteState::refused:return PersistStatus::refused;
@@ -228,6 +238,7 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
     if(!hagemi::installer_transaction::matches(read(),r)||!observed||pending_step(r)!=s||
        (recover(r,*observed)!=Recovery::execute_forward&&recover(r,*observed)!=Recovery::execute_reverse))
       throw std::runtime_error("effect does not match durable record and observed state");
+    if(!ready_absent())throw std::runtime_error("runtime readiness must be absent before effects");
     effects_.apply(lease_,r,s);
   }
   void cleanup(const hagemi::install_journal::Record& r) override {
@@ -235,9 +246,40 @@ class LeasedBackend final : public hagemi::installer_transaction::Backend {
     if(!hagemi::installer_transaction::matches(read(),r)||!observed||
        hagemi::install_journal::recover(r,*observed)!=hagemi::install_journal::Recovery::cleanup_ready)
       throw std::runtime_error("cleanup does not match durable terminal record and observed state");
+    if(!ready_absent())throw std::runtime_error("runtime readiness must be absent before cleanup");
     effects_.cleanup(lease_,r);
   }
+  // Publish only a durable, fully cleaned terminal state with exact fresh
+  // observer readback. This does not use the marker as evidence, expose
+  // the private journal or modify the installed generation.
+  bool publish_runtime_ready(const hagemi::install_journal::Record& terminal) noexcept {
+    using namespace hagemi::install_journal;
+    using hagemi::installer_transaction::matches;
+    try{
+      if(!lease_.held_root_path()||!matches(read(),terminal))return false;
+      const auto observed=effects_.observe(lease_,terminal);
+      if(!observed||recover(terminal,*observed)!=Recovery::done||
+         !terminal_active_digest(terminal))return false;
+      const auto convert=[&](Image i)->std::string{
+        if(i==Image::absent)return "-";
+        if(i==Image::previous)return terminal.previous_digest;
+        if(i==Image::incoming)return terminal.incoming_digest;
+        throw std::runtime_error("untrusted readiness image");
+      };
+      const DigestSnapshot evidence{convert(observed->active),convert(observed->parked),
+          convert(observed->staged),convert(observed->registration)};
+      if(effects_.observe(lease_,terminal)!=observed||!matches(read(),terminal))return false;
+      if(!runtime_ready_store::publish(lease_,terminal,evidence))return false;
+      return matches(read(),terminal)&&effects_.observe(lease_,terminal)==observed;
+    }catch(...){return false;}
+  }
  private:
+  bool ready_absent() noexcept{
+    try{
+      const auto ready=runtime_ready_store::read(lease_);
+      return ready.state==runtime_ready::ReadState::absent&&!ready.record;
+    }catch(...){return false;}
+  }
   static std::optional<detail::InstallLease> provision_under_held_parent(const std::filesystem::path& parent){
     using namespace detail;
     // Internal only: the caller holds either the protected isolated parent or
