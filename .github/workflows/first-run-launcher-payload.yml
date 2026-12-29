@@ -1,0 +1,125 @@
+name: Hosted 91-member first-run launcher candidate
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-083-LAUNCHER-PAYLOAD"]
+    paths:
+      - "scripts/prepare_first_run_launcher_payload.py"
+      - "tests/test_prepare_first_run_launcher_payload.py"
+      - ".github/workflows/first-run-launcher-payload.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/prepare_first_run_launcher_payload.py"
+      - "tests/test_prepare_first_run_launcher_payload.py"
+      - ".github/workflows/first-run-launcher-payload.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-083-LAUNCHER-PAYLOAD' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-083-LAUNCHER-PAYLOAD')
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      BASE_SHA: bd84e6dad9917ae1c77b663170bad4c96637c49d9e896ecfccb457d4f24e8472
+      PREVIEW_SHA256: 964eb40fa62dcf92272d37ab15a8c35580893b941fec9ad4b698b35eb4f096ca
+    steps:
+      - name: Checkout exact PR revision, pinned native runtime and canonical source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          runtime="$RUNNER_TEMP/hagemi-083-runtime-source"
+          git init --object-format=sha256 "$runtime"
+          git -C "$runtime" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$runtime" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          test "$(git -C "$runtime" rev-parse HEAD)" = "$BASE_SHA"
+          source="$RUNNER_TEMP/hagemi-083-canonical-source"
+          git init --object-format=sha256 "$source"
+          git -C "$source" config core.autocrlf false
+          git -C "$source" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$source" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$source" checkout --detach FETCH_HEAD
+          test "$(git -C "$source" rev-parse HEAD)" = "$BASE_SHA"
+          test -z "$(git -C "$source" status --porcelain --untracked-files=all)"
+      - name: Synthetic transform and PE regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/test_prepare_first_run_payload.py
+          python -O tests/test_prepare_first_run_payload.py
+          python tests/test_prepare_first_run_launcher_payload.py
+          python -O tests/test_prepare_first_run_launcher_payload.py
+      - name: Download exact immutable main runtime artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: preview-bd84e6dad9917ae1c77b663170bad4c96637c49d9e896ecfccb457d4f24e8472
+          run-id: 52571338805
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-083-runtime-archive
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Build same source native Release launcher, no fixture target or execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=Join-Path $env:RUNNER_TEMP 'hagemi-083-canonical-source'
+          $build=Join-Path $env:RUNNER_TEMP 'hagemi-083-launcher-build'
+          cmake -S (Join-Path $source 'native/first_run') -B $build -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON -DHAGEMI_FIRST_RUN_HOSTED_TESTS=OFF
+          if($LASTEXITCODE -ne 0){throw 'Launcher configure failed'}
+          cmake --build $build --config Release --target hagemi_first_run --parallel 2
+          if($LASTEXITCODE -ne 0){throw 'Launcher compile failed'}
+          if(Test-Path -LiteralPath (Join-Path $build 'Release/first_run_profile_tree_test.exe')){throw 'Fixture unexpectedly built'}
+          $exe=Join-Path $build 'Release/HagemiIME-FirstRun.exe'
+          $item=Get-Item -LiteralPath $exe -Force
+          if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0){throw 'Invalid launcher image'}
+          if((git -C $source rev-parse HEAD) -cne $env:BASE_SHA -or $LASTEXITCODE -ne 0){throw 'Source changed'}
+          $status=git -C $source status --porcelain --untracked-files=all
+          if($LASTEXITCODE -ne 0 -or $status){throw 'Canonical checkout changed'}
+          Write-Host "Actual same-source launcher Release SHA256=$((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()) bytes=$($item.Length)"
+      - name: Produce and independently read back 91-member candidate staging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Join-Path $env:RUNNER_TEMP 'hagemi-083-runtime-archive/HagemiIME-preview-bd84e6dad991-windows-x86-x64.zip'
+          $runtime=Join-Path $env:RUNNER_TEMP 'hagemi-083-runtime-source'
+          $source=Join-Path $env:RUNNER_TEMP 'hagemi-083-canonical-source'
+          $exe=Join-Path $env:RUNNER_TEMP 'hagemi-083-launcher-build/Release/HagemiIME-FirstRun.exe'
+          $sha=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-083-candidate-artifact'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $out=Join-Path $root 'payload'
+          $evidence=python scripts/prepare_first_run_launcher_payload.py --zip $zip --zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --runtime-repo $runtime --source-repo $source --launcher $exe --launcher-sha256 $sha --destination $out
+          if($LASTEXITCODE -ne 0){throw 'Candidate staging failed'}
+          $report=$evidence | ConvertFrom-Json
+          if($report.scope -cne 'first_run_launcher_candidate_staging_only' -or $report.commit -cne $env:BASE_SHA -or
+             $report.runtime_zip_sha256 -cne $env:PREVIEW_SHA256 -or $report.asset_count -ne 91 -or
+             $report.runtime_asset_count -ne 85 -or $report.first_run_modules.Count -ne 5 -or
+             $report.launcher.sha256 -cne $sha -or $report.launcher.pe.arch -cne 'x64' -or
+             $report.production_release_ready -isnot [bool] -or $report.production_release_ready -or
+             $report.public_release_allowed -isnot [bool] -or $report.public_release_allowed -or
+             $report.first_run_executed -isnot [bool] -or $report.first_run_executed -or
+             $report.installer_executed -isnot [bool] -or $report.installer_executed -or
+             (Get-FileHash -LiteralPath (Join-Path $out 'generation.manifest')).Hash.ToLowerInvariant() -cne $report.candidate_manifest_sha256){throw 'Candidate report/readback mismatch'}
+          foreach($m in $report.first_run_modules){
+            $src=Join-Path $source $m.source_path
+            $dst=Join-Path $out $m.target_path
+            if((Get-FileHash -LiteralPath $src).Hash.ToLowerInvariant() -cne $m.sha256 -or
+               (Get-FileHash -LiteralPath $dst).Hash.ToLowerInvariant() -cne $m.sha256){throw 'Module readback mismatch'}
+          }
+          if((Get-FileHash -LiteralPath (Join-Path $out $report.launcher.target_path)).Hash.ToLowerInvariant() -cne $sha){throw 'Launcher readback mismatch'}
+          if(@(Get-ChildItem -LiteralPath $out -Recurse -Force -File).Count -ne 92){throw 'Candidate file count mismatch'}
+          [IO.File]::WriteAllText((Join-Path $root 'evidence.json'),$evidence+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+          Write-Output $evidence
+          Write-Output 'Actual same-source candidate 91/91 plus generation manifest verified; no installer or production launcher execution'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: first-run-launcher-candidate-${{ github.run_id }}
+          path: ${{ runner.temp }}/hagemi-083-candidate-artifact
+          if-no-files-found: error
+          retention-days: 7
