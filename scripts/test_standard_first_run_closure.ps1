@@ -1,5 +1,6 @@
 # Hosted-only exact same-generation installation and ordinary account scenario.
-param([Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestDigest)
+param([Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestDigest,
+      [switch]$OwnerLauncherTrial,[ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -12,7 +13,13 @@ try{
     if(-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Hosted parent requires administrator token'}
     $ownerSid=$identity.User
 }finally{$identity.Dispose()}
-$setup=Join-Path $env:RUNNER_TEMP 'hagemi-087-setup/Release/HagemiIME-HostedSetup-Test.exe'
+if($OwnerLauncherTrial){
+    if(-not $ExpectedSetupDigest){throw 'Owner trial requires exact setup binary digest'}
+    $setup=Join-Path $env:RUNNER_TEMP 'hagemi-089-bootstrap/Release/HagemiIME-HostedBootstrap.exe'
+}else{
+    if($ExpectedSetupDigest){throw 'Owner digest requires owner trial mode'}
+    $setup=Join-Path $env:RUNNER_TEMP 'hagemi-087-setup/Release/HagemiIME-HostedSetup-Test.exe'
+}
 $binary=Join-Path $env:RUNNER_TEMP 'hagemi-087-probe/Release/HagemiIME-FirstRun-Closure-Probe.exe'
 $childSource=Join-Path $PSScriptRoot 'test_first_run_closure_child.ps1'
 $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
@@ -25,12 +32,25 @@ foreach($f in @($setup,$binary,$childSource,$ps)){
     $item=Get-Item -LiteralPath $f -Force
     if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid fixture input'}
 }
+function Assert-OwnerSetupDigest {
+    if($OwnerLauncherTrial -and (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner trial setup digest mismatch'}
+}
 function Setup([string]$verb){
-    $p=Start-Process -FilePath $setup -ArgumentList $verb -PassThru
+    Assert-OwnerSetupDigest
+    if($OwnerLauncherTrial){
+        $si=[Diagnostics.ProcessStartInfo]::new()
+        $si.FileName=$setup;$si.Arguments=$verb;$si.UseShellExecute=$false
+        $si.WorkingDirectory=Split-Path -Parent $setup
+        foreach($key in @('GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_OS','GITHUB_REPOSITORY')){
+            [void]$si.EnvironmentVariables.Remove($key)
+        }
+        $p=[Diagnostics.Process]::Start($si)
+    }else{$p=Start-Process -FilePath $setup -ArgumentList $verb -PassThru}
     try{
         if(-not $p.WaitForExit(180000)){$p.Kill();$p.WaitForExit();throw 'Owned setup timeout'}
         if($p.ExitCode -ne 0){throw "Native setup $verb exit $($p.ExitCode)"}
     }finally{$p.Dispose()}
+    Assert-OwnerSetupDigest
 }
 function Exercise([string]$scenario){
     $nonce=[guid]::NewGuid().ToString('N')
@@ -126,7 +146,14 @@ function Exercise([string]$scenario){
 $installed=$false
 try{
     Setup '--verify-payload'
-    Setup '--install';$installed=$true
+    if($OwnerLauncherTrial){
+        $gui=Join-Path $PSScriptRoot 'test_owner_trial_ui.ps1'
+        & $gui -Setup $setup -Choice Cancel -OwnerLauncherTrial -ExpectedManifest $ManifestDigest -ExpectedSetupDigest $ExpectedSetupDigest
+        if(Test-Path -LiteralPath $product){throw 'Cancel changed product root'}
+        & $gui -Setup $setup -Choice Install -OwnerLauncherTrial -ExpectedManifest $ManifestDigest -ExpectedSetupDigest $ExpectedSetupDigest
+        $installed=$true
+        Assert-OwnerSetupDigest
+    }else{Setup '--install';$installed=$true}
     if((Get-FileHash -LiteralPath (Join-Path $active 'generation.manifest')).Hash.ToLowerInvariant() -cne $ManifestDigest){throw 'Installed exact generation mismatch'}
     if(@(Get-ChildItem -LiteralPath $active -File -Recurse -Force).Count -ne 92){throw 'Installed member count mismatch'}
     $before=(Get-FileHash -LiteralPath $marker).Hash
@@ -134,6 +161,7 @@ try{
     if((Get-FileHash -LiteralPath $marker).Hash -cne $before){throw 'Ordinary account changed protected marker'}
     Setup '--uninstall';$installed=$false
     if((Test-Path -LiteralPath $active) -or (Test-Path -LiteralPath $marker)){throw 'Uninstall left active generation or readiness marker'}
+    Assert-OwnerSetupDigest
     Write-Host 'Actual exact 91 generation installed, verified ordinary accounts and removed PASS'
 }finally{
     if($installed){

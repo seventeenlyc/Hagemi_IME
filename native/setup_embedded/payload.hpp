@@ -56,10 +56,27 @@ inline constexpr bool kHostedLauncherCandidate=generated::hosted_launcher_candid
 static_assert(!generated::hosted_launcher_candidate,"Hosted-only launcher candidate rejected");
 inline constexpr bool kHostedLauncherCandidate=false;
 #endif
-inline constexpr std::size_t kExpectedMemberCount=kHostedLauncherCandidate?91:
+// Owner launcher resources are separately marked and require both explicit
+// owner switches plus a compiler-bound independently supplied manifest.
+#if defined(HAGEMI_OWNER_LAUNCHER_TRIAL_BUILD)
+#if !defined(HAGEMI_OWNER_TRIAL_BUILD) || !defined(HAGEMI_TRIAL_HOSTED_TEST) || !defined(HAGEMI_OWNER_LAUNCHER_MANIFEST)
+#error Owner launcher trial requires explicit owner bootstrap and manifest
+#endif
+static_assert(generated::owner_launcher_candidate && !generated::hosted_launcher_candidate,
+              "Owner launcher trial requires separate owner resources");
+static_assert(generated::manifest_digest==HAGEMI_OWNER_LAUNCHER_MANIFEST,
+              "Owner launcher resource digest differs from independently supplied manifest");
+static_assert(generated::manifest_digest!=kHistoricalManifest && generated::manifest_digest!=kFirstRunCandidateManifest,
+              "Historical generation forbidden in owner launcher variant");
+inline constexpr bool kOwnerLauncherCandidate=true;
+#else
+static_assert(!generated::owner_launcher_candidate,"Owner launcher resource requires explicit owner launcher build");
+inline constexpr bool kOwnerLauncherCandidate=false;
+#endif
+inline constexpr std::size_t kExpectedMemberCount=(kHostedLauncherCandidate||kOwnerLauncherCandidate)?91:
     generated::manifest_digest==kHistoricalManifest?85:
     generated::manifest_digest==kFirstRunCandidateManifest?89:0;
-#if defined(HAGEMI_OWNER_TRIAL_BUILD)
+#if defined(HAGEMI_OWNER_TRIAL_BUILD) && !defined(HAGEMI_OWNER_LAUNCHER_TRIAL_BUILD)
 static_assert(generated::manifest_digest==kHistoricalManifest,
               "First-run candidate is hosted test only; owner build requires real startup acceptance");
 #endif
@@ -70,7 +87,7 @@ inline std::optional<Manifest> validate_embedded(){
      !hagemi::installer_payload::detail::parse(generated::manifest_digest,expected))return std::nullopt;
   auto manifest=win_detail::authenticated_manifest(std::string_view(m.bytes,m.size),expected);
   if(!kExpectedMemberCount||!manifest||manifest->files.size()!=kExpectedMemberCount||manifest->files.size()!=generated::entries.size())return std::nullopt;
-  if(kHostedLauncherCandidate){
+  if(kHostedLauncherCandidate||kOwnerLauncherCandidate){
     for(std::string_view name:{"x64/HagemiIME-FirstRun.exe",
         "x64/first_run/enable_installed_tip.ps1","x64/first_run/initialize_rime_defaults.ps1",
         "x64/first_run/ensure_user_tip.ps1","x64/first_run/enable_user_tip_targeted.ps1",

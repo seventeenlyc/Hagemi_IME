@@ -60,7 +60,13 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
     return result;
   }
   if(choice==IDYES)
-    MessageBoxW(nullptr,L"安装完成。请先关闭本安装器，然后通过普通用户会话启动输入服务；不要以管理员权限启动输入法。",
+    MessageBoxW(nullptr,
+#ifdef HAGEMI_OWNER_LAUNCHER_TRIAL_BUILD
+        L"安装完成。请先关闭本安装器，再按 Win+R 输入 %ProgramFiles%\\HagemiIME\\active\\x64\\HagemiIME-FirstRun.exe。不要以管理员权限运行。"
+#else
+        L"安装完成。请先关闭本安装器，然后通过普通用户会话启动输入服务；不要以管理员权限启动输入法。"
+#endif
+        ,
         L"Hagemi IME",MB_OK|MB_ICONINFORMATION);
   else
     MessageBoxW(nullptr,L"卸载完成，用户词库与设置仍保留。",L"Hagemi IME",MB_OK|MB_ICONINFORMATION);

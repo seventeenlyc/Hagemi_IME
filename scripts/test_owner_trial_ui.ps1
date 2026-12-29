@@ -1,13 +1,25 @@
 param(
   [Parameter(Mandatory=$true)][string]$Setup,
-  [Parameter(Mandatory=$true)][ValidateSet('Cancel','Install')][string]$Choice
+  [Parameter(Mandatory=$true)][ValidateSet('Cancel','Install')][string]$Choice,
+  [switch]$OwnerLauncherTrial,
+  [ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedManifest,
+  [ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest
 )
 $ErrorActionPreference = 'Stop'
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'seventeenlyc/Hagemi_IME'){
   throw 'Explicit disposable hosted UI test only'
 }
-$expected = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'hagemi-060-bootstrap/Release/HagemiIME-HostedBootstrap.exe'))
+if($OwnerLauncherTrial){
+  if(-not $ExpectedManifest -or -not $ExpectedSetupDigest){throw 'Owner launcher exact manifest and binary digest required'}
+  $relative='hagemi-089-bootstrap/Release/HagemiIME-HostedBootstrap.exe'
+  $manifestDigest=$ExpectedManifest
+}else{
+  if($ExpectedManifest -or $ExpectedSetupDigest){throw 'Historical GUI profile does not accept custom digest'}
+  $relative='hagemi-060-bootstrap/Release/HagemiIME-HostedBootstrap.exe'
+  $manifestDigest='22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257'
+}
+$expected = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP $relative))
 $actual = [IO.Path]::GetFullPath($Setup)
 if(-not [string]::Equals($actual,$expected,[StringComparison]::OrdinalIgnoreCase) -or
    -not (Test-Path -LiteralPath $expected -PathType Leaf) -or
@@ -15,6 +27,7 @@ if(-not [string]::Equals($actual,$expected,[StringComparison]::OrdinalIgnoreCase
   throw 'Only exact built hosted bootstrap is allowed'
 }
 $Setup=$expected
+if($OwnerLauncherTrial -and (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner bootstrap digest mismatch'}
 # No UAC interaction: this supervisor is already elevated. It may only
 # dispatch a standard button command to its own process's exact dialog.
 if(-not ('HagemiOwnedDialog' -as [type])){
@@ -91,7 +104,7 @@ $start.FileName=$Setup
 $start.UseShellExecute=$false
 $start.WorkingDirectory=Split-Path $Setup
 foreach($key in @('GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_OS','GITHUB_REPOSITORY')){
-  [void]$start.Environment.Remove($key)
+  [void]$start.EnvironmentVariables.Remove($key)
 }
 $process=[Diagnostics.Process]::Start($start)
 function Test-OwnedCommittedInstall {
@@ -101,7 +114,7 @@ function Test-OwnedCommittedInstall {
     $record=@(Get-Content -LiteralPath $journal -ErrorAction Stop)
     return ($record.Count -eq 8 -and $record[1] -ceq 'i' -and $record[2] -ceq 'f' -and $record[3] -ceq 'c' -and
       $record[5] -cmatch '^[0-9a-f]{32}$' -and $record[6] -ceq '-' -and
-      $record[7] -ceq '22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257')
+      $record[7] -ceq $manifestDigest)
   }catch{return $false}
 }
 function Send-OwnedButton([int]$id,[int]$seconds) {
@@ -135,6 +148,7 @@ try{
   }
   if(-not $process.WaitForExit(15000)){throw 'Owned dialog process did not terminate'}
   if($process.ExitCode -ne 0){throw "Owned dialog returned $($process.ExitCode)"}
+  if($OwnerLauncherTrial -and (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner bootstrap changed during GUI test'}
   Write-Output "Actual owned bootstrap no-argument dialog $Choice command PASS (no UAC interaction)"
 }finally{
   if(-not $process.HasExited){$process.Kill();$process.WaitForExit()}

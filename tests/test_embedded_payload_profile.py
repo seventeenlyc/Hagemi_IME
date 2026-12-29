@@ -76,6 +76,31 @@ class Profiles(unittest.TestCase):
             header=(out/"payload_resources.hpp").read_text()
             self.assertIn("std::array<Entry,91>",header)
             self.assertIn("hosted_launcher_candidate=true",header)
+            self.assertIn("owner_launcher_candidate=false",header)
+            self.assertEqual(len((out/"payload.rc").read_text().splitlines()),92)
+
+    def test_owner_launcher_profile_is_distinct_and_exact(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/"source";root.mkdir()
+            rows=build_records(g.LAUNCHER_EXTRAS)
+            for row in rows:
+                p=root/row["target_path"];p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_bytes(row["target_path"].encode("ascii"))
+            raw=g.payload.serialize(rows);(root/"generation.manifest").write_bytes(raw)
+            digest=g.payload.digest(raw)
+            out=Path(td)/"owner"
+            for options in (dict(owner_launcher_manifest="0"*64),
+                            dict(owner_launcher_manifest=g.FIRST_RUN_MANIFEST),
+                            dict(owner_launcher_manifest=digest,launcher_manifest=digest),
+                            dict(owner_launcher_manifest=digest,first_run=True)):
+                with self.assertRaises(ValueError):
+                    g.emit(root,out,**options)
+                self.assertFalse(out.exists())
+            g.emit(root,out,owner_launcher_manifest=digest)
+            header=(out/"payload_resources.hpp").read_text()
+            self.assertIn("std::array<Entry,91>",header)
+            self.assertIn("hosted_launcher_candidate=false",header)
+            self.assertIn("owner_launcher_candidate=true",header)
             self.assertEqual(len((out/"payload.rc").read_text().splitlines()),92)
 
     def test_fixed_manifest_modes_are_distinct(self):
