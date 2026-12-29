@@ -44,7 +44,7 @@ jobs:
           run-id: 52471700869
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/hagemi-tip-artifact
-      - name: Actual standard-account S4U target enable and restored fixture
+      - name: Actual standard-account process target enable and restored fixture
         shell: powershell
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Expected Windows PowerShell 5.1 for International cmdlets' }

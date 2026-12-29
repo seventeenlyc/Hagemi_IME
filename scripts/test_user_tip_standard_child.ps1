@@ -1,4 +1,4 @@
-# Test-only worker: invoked exclusively by the isolated runner's temporary S4U task.
+# Test-only worker: invoked exclusively by the isolated runner's temporary standard-account process.
 param([Parameter(Mandatory=$true)][string]$ExpectedSid,
       [Parameter(Mandatory=$true)][string]$Nonce)
 Set-StrictMode -Version Latest
@@ -41,7 +41,15 @@ public static class HagemiMediumToken {
         if([HagemiMediumToken]::Integrity($id.Token) -cne 'S-1-16-8192'){throw 'Expected exact Medium integrity token'}
         if(-not (Test-Path -LiteralPath ('Registry::HKEY_USERS\'+$ExpectedSid))){throw 'Fixture user registry hive not loaded'}
         $profile=[Environment]::GetFolderPath('UserProfile')
-        if([string]::IsNullOrEmpty($profile) -or -not (Test-Path -LiteralPath $profile -PathType Container)){throw 'Fixture profile missing'}
+        $profileKey='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\'+$ExpectedSid
+        $recorded=(Get-ItemProperty -LiteralPath $profileKey -Name ProfileImagePath).ProfileImagePath
+        $recorded=[Environment]::ExpandEnvironmentVariables([string]$recorded)
+        if([string]::IsNullOrEmpty($profile) -or [string]::IsNullOrEmpty($recorded) -or
+           -not (Test-Path -LiteralPath $profile -PathType Container) -or
+           -not [string]::Equals([IO.Path]::GetFullPath($profile),[IO.Path]::GetFullPath($recorded),[StringComparison]::OrdinalIgnoreCase) -or
+           ([IO.Path]::GetFileName($profile) -notmatch '^hmg[0-9a-f]{12}(\.[A-Za-z0-9_-]+)?$')){
+            throw 'Fixture profile does not match the exact generated SID'
+        }
         Write-Host "Standard account SID verified; no administrator group, Medium IL, loaded profile; session=$([Diagnostics.Process]::GetCurrentProcess().SessionId) PASS"
     } finally {$id.Dispose()}
     Import-Module International -ErrorAction Stop

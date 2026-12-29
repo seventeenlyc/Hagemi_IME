@@ -10,7 +10,6 @@ if($root -cne (Resolve-Path $env:GITHUB_WORKSPACE).Path -or -not [Environment]::
    $PSVersionTable.PSVersion.Major -ne 5){throw 'Expected exact hosted workspace and x64 PS5.1'}
 Import-Module International -ErrorAction Stop
 Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction Stop
-Import-Module ScheduledTasks -ErrorAction Stop
 . (Join-Path $PSScriptRoot 'user_tip_standard_fixture.ps1')
 $archive=Join-Path $env:RUNNER_TEMP 'hagemi-tip-artifact/HagemiIME-preview-3b7ac90c35f3-windows-x86-x64.zip'
 $expectedSha='bfe50e5436e17dceefc66c3ac31be95297aee1a05a682052efe1bd4c2e7ebffc'
@@ -40,15 +39,13 @@ try {
 }finally{$identity.Dispose()}
 $nonce=[guid]::NewGuid().ToString('N')
 $name='hmg'+$nonce.Substring(0,12)
-$taskName='HagemiTipStandard-'+$nonce
-$work=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) $taskName
-if((Test-Path -LiteralPath $work) -or (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) -or
-   (Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue)){throw 'Fixture collision'}
+$work=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ('HagemiTipStandard-'+$nonce)
+if((Test-Path -LiteralPath $work) -or (Get-LocalUser -Name $name -ErrorAction SilentlyContinue)){throw 'Fixture collision'}
 $reg64=Join-Path $env:WINDIR 'System32/regsvr32.exe'
 $reg32=Join-Path $env:WINDIR 'SysWOW64/regsvr32.exe'
 $dll64=Join-Path $work 'payload/weaselx64.dll'
 $dll32=Join-Path $work 'payload/weasel.dll'
-$user=$null;$madeDir=$false;$madeTask=$false;$attempt64=$false;$attempt32=$false
+$user=$null;$pw=$null;$madeDir=$false;$attempt64=$false;$attempt32=$false;$childStarted=$false
 $env:TEXTSERVICE_PROFILE='hans'
 $env:HAGEMI_LOCAL_MOCK_PREVIEW='0'
 function Set-FixtureAcl([string]$path,[Security.Principal.SecurityIdentifier]$fixtureSid,[bool]$output){
@@ -66,10 +63,9 @@ function Set-FixtureAcl([string]$path,[Security.Principal.SecurityIdentifier]$fi
     Set-Acl -LiteralPath $path -AclObject $acl
 }
 try {
-    # Fresh synthetic local account only; no user-supplied credentials and no password stored in the task.
+    # Fresh synthetic local account only; no user-supplied or persisted password.
     $pw=ConvertTo-SecureString ('aZ9!'+[guid]::NewGuid().ToString('N')) -AsPlainText -Force
-    try{$user=New-LocalUser -Name $name -Password $pw -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword}
-    finally{$pw.Dispose()}
+    $user=New-LocalUser -Name $name -Password $pw -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword
     $sid=$user.SID
     $usersSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
     if(-not @(Get-LocalGroupMember -SID $usersSid | Where-Object {$_.SID.Value -ceq $sid.Value}).Count){
@@ -100,55 +96,111 @@ try {
     Assert-RegisteredProduct Registry64 $dll64
     Assert-RegisteredProduct Registry32 $dll32
     $powershell=Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    $argsLine='-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+(Join-Path $work 'test_user_tip_standard_child.ps1')+'" -ExpectedSid '+$sid.Value+' -Nonce '+$nonce
-    $action=New-ScheduledTaskAction -Execute $powershell -Argument $argsLine -WorkingDirectory $work
-    # S4U is intentionally non-interactive/no network access, no password stored.
-    $principal=New-ScheduledTaskPrincipal -UserId ($env:COMPUTERNAME+'\'+$name) -LogonType S4U -RunLevel Limited
-    $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
-    Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Principal $principal -Settings $settings | Out-Null
-    $madeTask=$true
-    $task=(Get-ScheduledTask -TaskName $taskName -TaskPath '\')
-    $recordedUser=[string]$task.Principal.UserId
-    $recordedSid=if($recordedUser -match '^S-1-'){[Security.Principal.SecurityIdentifier]::new($recordedUser)}
-       else{([Security.Principal.NTAccount]::new($recordedUser)).Translate([Security.Principal.SecurityIdentifier])}
-    if($recordedSid.Value -cne $sid.Value -or [string]$task.Principal.LogonType -cne 'S4U' -or
-       [string]$task.Principal.RunLevel -cne 'Limited'){throw 'Task principal readback mismatch'}
-    $initial=(Get-ScheduledTaskInfo -TaskName $taskName -TaskPath '\').LastRunTime
-    Start-ScheduledTask -TaskName $taskName -TaskPath '\'
-    $deadline=[DateTime]::UtcNow.AddSeconds(150)
-    $finished=$false
-    do {
-        Start-Sleep -Seconds 2
-        $state=(Get-ScheduledTask -TaskName $taskName -TaskPath '\').State
-        $info=Get-ScheduledTaskInfo -TaskName $taskName -TaskPath '\'
-        if($info.LastRunTime -ne $initial -and $state -notin @('Running','Queued')){$finished=$true;break}
-    }while([DateTime]::UtcNow -lt $deadline)
+    $argsLine='"'+$powershell+'" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+(Join-Path $work 'test_user_tip_standard_child.ps1')+'" -ExpectedSid '+$sid.Value+' -Nonce '+$nonce
+    # S4U registration was denied by the hosted Task Scheduler. Use a supported
+    # standard-account process API instead; do not modify existing desktop,
+    # task, security-policy or account privileges to force a result.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Security;
+using System.Security.Principal;
+using System.Runtime.InteropServices;
+using System.ComponentModel;
+using System.Linq;
+public static class HagemiStandardLaunch {
+ [StructLayout(LayoutKind.Sequential)] struct StartupInfo {
+   public int cb; public IntPtr reserved,desktop,title;
+   public uint x,y,xSize,ySize,xChars,yChars,fill,flags;
+   public ushort show,reserved2Size; public IntPtr reserved2,stdin,stdout,stderr;
+ }
+ [StructLayout(LayoutKind.Sequential)] struct ProcessInfo {
+   public IntPtr process,thread; public uint processId,threadId;
+ }
+ [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+ [return:MarshalAs(UnmanagedType.Bool)]
+ static extern bool CreateProcessWithLogonW(string user,string domain,IntPtr password,uint logonFlags,string app,StringBuilder args,
+     uint creationFlags,IntPtr env,string cwd,ref StartupInfo startup,out ProcessInfo info);
+ [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
+ [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int kind,IntPtr value,int size,out int needed);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(IntPtr process,uint milliseconds);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint exitCode);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint exitCode);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool CloseHandle(IntPtr handle);
+ public static bool ChildStopped {get;private set;}
+ static HagemiStandardLaunch() { ChildStopped=true; }
+ static void VerifyToken(IntPtr process,string expectedSid) {
+   IntPtr t;
+   if(!OpenProcessToken(process,8,out t))throw new Win32Exception(Marshal.GetLastWin32Error());
+   try {
+     using(var id=new WindowsIdentity(t)) {
+       if(!String.Equals(id.User.Value,expectedSid,StringComparison.Ordinal) ||
+          id.Groups.Any(g=>g.Value=="S-1-5-32-544") ||
+          new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator))
+          throw new InvalidOperationException("Unexpected child account or Administrators group");
+     }
+     int n; GetTokenInformation(t,25,IntPtr.Zero,0,out n);
+     if(n<=IntPtr.Size)throw new Win32Exception(Marshal.GetLastWin32Error());
+     IntPtr p=Marshal.AllocHGlobal(n);
+     try {
+       if(!GetTokenInformation(t,25,p,n,out n))throw new Win32Exception(Marshal.GetLastWin32Error());
+       if(new SecurityIdentifier(Marshal.ReadIntPtr(p)).Value!="S-1-16-8192")
+         throw new InvalidOperationException("Expected actual Medium IL");
+     }finally{Marshal.FreeHGlobal(p);}
+   }finally{CloseHandle(t);}
+ }
+ public static uint Run(string user,string domain,SecureString password,string app,string args,string cwd,string sid) {
+   ChildStopped=true;
+   StartupInfo si=new StartupInfo();si.cb=Marshal.SizeOf(typeof(StartupInfo));
+   ProcessInfo pi=new ProcessInfo();
+   IntPtr secret=Marshal.SecureStringToGlobalAllocUnicode(password);
+   try {
+     // LOGON_WITH_PROFILE + suspended + no window. Null environment means
+     // target-user profile environment, never inherit runner credentials.
+     if(!CreateProcessWithLogonW(user,domain,secret,1,app,new StringBuilder(args),0x08000004,IntPtr.Zero,cwd,ref si,out pi))
+       throw new Win32Exception(Marshal.GetLastWin32Error(),"CreateProcessWithLogonW");
+     ChildStopped=false;
+   }finally{Marshal.ZeroFreeGlobalAllocUnicode(secret);}
+   try {
+     VerifyToken(pi.process,sid);
+     if(ResumeThread(pi.thread)==0xffffffff)throw new Win32Exception(Marshal.GetLastWin32Error());
+     uint wait=WaitForSingleObject(pi.process,120000);
+     if(wait!=0)throw new InvalidOperationException("Standard user child did not exit normally within deadline: "+wait);
+     ChildStopped=true;
+     uint exitCode;
+     if(!GetExitCodeProcess(pi.process,out exitCode))throw new Win32Exception(Marshal.GetLastWin32Error());
+     return exitCode;
+   }finally {
+     if(!ChildStopped) {
+       TerminateProcess(pi.process,1);
+       ChildStopped=WaitForSingleObject(pi.process,5000)==0;
+     }
+     CloseHandle(pi.thread);CloseHandle(pi.process);
+   }
+ }
+}
+'@
+    $childStarted=$true
+    $exitCode=[HagemiStandardLaunch]::Run($name,$env:COMPUTERNAME,$pw,$powershell,$argsLine,$work,$sid.Value)
     $log=Join-Path $out 'evidence.txt'
-    $content=if(Test-Path -LiteralPath $log){Get-Content -LiteralPath $log -Raw}else{''}
-    if($content){Write-Host $content}
-    if(-not $finished -or $info.LastTaskResult -ne 0 -or $content -notmatch '(?m)^STANDARD_USER_TIP_PROBE_PASS\r?$'){
-        throw "Standard S4U probe failed or timed out, task result=$($info.LastTaskResult)"
+    $content=''
+    $outputItem=Get-Item -LiteralPath $out -Force
+    if(-not $outputItem.PSIsContainer -or ($outputItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Untrusted output directory shape'}
+    if(Test-Path -LiteralPath $log){
+        $item=Get-Item -LiteralPath $log -Force
+        if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 131072){throw 'Untrusted evidence file shape'}
+        $content=Get-Content -LiteralPath $log -Raw
     }
-    Write-Host 'Confirmed scheduled standard-user probe success (noninteractive only)'
+    if($content){Write-Host $content}
+    if($exitCode -ne 0 -or $content -notmatch '(?m)^STANDARD_USER_TIP_PROBE_PASS\r?$'){
+        throw "Standard account child failed, exit=$exitCode"
+    }
+    Write-Host 'Confirmed standard-user process success (noninteractive evidence only)'
 } finally {
     $errors=@()
-    $taskStopped=$true
-    if($madeTask){
-        $taskStopped=$false
-        try{
-            $state=(Get-ScheduledTask -TaskName $taskName -TaskPath '\').State
-            if($state -in @('Running','Queued')){Stop-ScheduledTask -TaskName $taskName -TaskPath '\'}
-            for($i=0;$i -lt 20;$i++){
-                if((Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -notin @('Running','Queued')){break}
-                Start-Sleep -Milliseconds 250
-            }
-            if((Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -in @('Running','Queued')){throw 'Fixture task still running'}
-            $taskStopped=$true
-            Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false
-            if(Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue){throw 'Fixture task still registered'}
-        }catch{$errors+=($_.Exception.Message)}
-    }
-    if(-not $taskStopped){throw ('Fixture task not confirmed stopped; preserving isolated runner fixture: '+($errors -join '; '))}
+    if($null -ne $pw){$pw.Dispose()}
+    if($childStarted -and -not [HagemiStandardLaunch]::ChildStopped){throw 'Child not confirmed stopped; preserving isolated runner fixture'}
     try{Restore-OriginalListBeforeUnregister}catch{$errors+=($_.Exception.Message)}
     if($attempt32){try{RunReg $reg32 $dll32 $true}catch{$errors+=($_.Exception.Message)}}
     if($attempt64){try{RunReg $reg64 $dll64 $true}catch{$errors+=($_.Exception.Message)}}
@@ -172,8 +224,29 @@ try {
             if(Get-LocalUser -SID $user.SID -ErrorAction SilentlyContinue){throw 'Fixture account still exists'}
         }catch{$errors+=($_.Exception.Message)}
     }
-    if($madeDir){try{Remove-Item -LiteralPath $work -Recurse -Force}catch{$errors+=($_.Exception.Message)}}
+    if($madeDir){
+        try{
+            $rootItem=Get-Item -LiteralPath $work -Force
+            if($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected fixture root link'}
+            $outputPath=Join-Path $work 'output'
+            $outputItems=@(Get-ChildItem -LiteralPath $work -Force | Where-Object {$_.Name -ceq 'output'})
+            if($outputItems.Count -gt 1){throw 'Duplicate output directory'}
+            if($outputItems.Count -eq 1){
+                $outputItem=$outputItems[0]
+                if(-not $outputItem.PSIsContainer -or ($outputItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected output directory link'}
+                foreach($member in @(Get-ChildItem -LiteralPath $outputPath -Force)){
+                    if($member.Name -cne 'evidence.txt' -or $member.PSIsContainer -or ($member.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+                        throw 'Unexpected standard-user output member; leave isolated fixture for disposal'
+                    }
+                    Remove-Item -LiteralPath $member.FullName -Force
+                }
+                Remove-Item -LiteralPath $outputPath -Force
+            }
+            # Remaining paths were created only by the administrator from the verified artifact.
+            Remove-Item -LiteralPath $work -Recurse -Force
+        }catch{$errors+=($_.Exception.Message)}
+    }
     if($errors.Count){throw ('Hosted fixture cleanup failures: '+($errors -join '; '))}
-    Write-Host 'Owned task/account/profile/root cleanup and original administrator list/registry restored PASS'
+    Write-Host 'Owned account/profile/root cleanup and original administrator list/registry restored PASS'
 }
 Write-Host 'Evidence covers noninteractive standard Medium IL only, not physical Win+Space or production first-run'
