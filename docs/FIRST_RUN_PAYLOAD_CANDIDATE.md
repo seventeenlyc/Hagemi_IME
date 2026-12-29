@@ -9,6 +9,11 @@ already-reviewed first-run modules from that same Git commit (regular tracked
 blobs, checked against stable working-tree bytes). No other scripts, tests,
 extra files or unverified inputs are added.
 
+For byte-exact audit of a Windows-built preview, reproduce its ordinary checkout
+line-ending settings; a separately verified checkout of that same immutable commit
+with core.autocrlf=false supplies the four canonical module blob bytes. This does
+not normalize or bypass any archived source-byte comparison.
+
 The new candidate is an exact 89-member generation with the existing canonical
 manifest format. Module source path, blob ID, size, SHA-256, runtime commit,
 ZIP digest and both generation manifest digests are printed as a separate

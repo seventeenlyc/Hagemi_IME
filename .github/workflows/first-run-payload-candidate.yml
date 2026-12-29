@@ -35,11 +35,20 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           base="$RUNNER_TEMP/hagemi-first-run-source"
           git init --object-format=sha256 "$base"
-          git -C "$base" config core.autocrlf false
           git -C "$base" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -C "$base" fetch --no-tags --depth 1 origin "$BASE_SHA"
           git -C "$base" checkout --detach FETCH_HEAD
           test "$(git -C "$base" rev-parse HEAD)" = "$BASE_SHA"
+          # Runtime archive was built with the hosted runner's ordinary checkout
+          # settings; reproduce them for the full runtime audit. Independently
+          # read the same commit with canonical Git bytes for PS module staging.
+          modules="$RUNNER_TEMP/hagemi-first-run-modules"
+          git init --object-format=sha256 "$modules"
+          git -C "$modules" config core.autocrlf false
+          git -C "$modules" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$modules" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$modules" checkout --detach FETCH_HEAD
+          test "$(git -C "$modules" rev-parse HEAD)" = "$BASE_SHA"
       - name: Pure candidate transformation regressions
         shell: bash
         run: |
@@ -59,8 +68,9 @@ jobs:
           $ErrorActionPreference='Stop'
           $zip=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-archive/HagemiIME-preview-8a35c3de0619-windows-x86-x64.zip'
           $base=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-source'
+          $modules=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-modules'
           $out=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-candidate'
-          $evidence=python scripts/prepare_first_run_payload.py --zip $zip --expected-zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --repo-root $base --destination $out
+          $evidence=python scripts/prepare_first_run_payload.py --zip $zip --expected-zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --repo-root $base --module-repo-root $modules --destination $out
           if($LASTEXITCODE -ne 0){throw 'Actual runtime preparation failed'}
           $report=$evidence | ConvertFrom-Json
           if($report.scope -cne 'first_run_candidate_staging_only' -or
@@ -75,7 +85,7 @@ jobs:
             throw 'Candidate scope or manifest readback mismatch'
           }
           foreach($module in $report.first_run_modules){
-            $a=Join-Path $base $module.source_path
+            $a=Join-Path $modules $module.source_path
             $b=Join-Path $out $module.target_path
             if((Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash.ToLowerInvariant() -cne $module.sha256 -or
                (Get-FileHash -LiteralPath $b -Algorithm SHA256).Hash.ToLowerInvariant() -cne $module.sha256 -or

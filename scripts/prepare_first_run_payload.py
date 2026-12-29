@@ -39,12 +39,15 @@ def git_bytes(root: Path, *args: str) -> bytes:
         stderr=subprocess.PIPE, timeout=20,
     ).stdout
 
-def read_modules(repo: Path, commit: str) -> list[tuple[dict, bytes]]:
+def check_checkout(repo: Path, commit: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
         raise ValueError("exact revision required")
     ips._safe_root(repo)
     if git_bytes(repo, "rev-parse", "HEAD").strip().decode("ascii") != commit:
-        raise ValueError("first-run checkout does not match runtime commit")
+        raise ValueError("checkout does not match runtime commit")
+
+def read_modules(repo: Path, commit: str) -> list[tuple[dict, bytes]]:
+    check_checkout(repo, commit)
     result = []
     for name in MODULES:
         source = "scripts/" + name
@@ -74,15 +77,17 @@ def read_modules(repo: Path, commit: str) -> list[tuple[dict, bytes]]:
     return result
 
 def prepare_first_run_payload(zip_path: Path, zip_sha: str, commit: str, repo: Path,
-                              destination: Path) -> dict:
+                              destination: Path, *, module_repo: Path | None = None) -> dict:
     repo, zip_path, destination = repo.absolute(), zip_path.absolute(), destination.absolute()
+    module_repo = (module_repo or repo).absolute()
     ips._safe_root(destination.parent)
     if destination.exists() or destination.is_symlink():
         raise ValueError("destination must not exist")
-    for root in (repo, zip_path):
+    for root in (repo, module_repo, zip_path):
         if destination == root or destination in root.parents or root in destination.parents:
             raise ValueError("separate source and output required")
-    modules = read_modules(repo, commit)
+    check_checkout(repo, commit)
+    modules = read_modules(module_repo, commit)
     with tempfile.TemporaryDirectory(prefix=".hagemi-first-run-", dir=destination.parent) as temp:
         work = Path(temp)
         stage, final = work / "runtime", work / "candidate"
@@ -119,7 +124,8 @@ def prepare_first_run_payload(zip_path: Path, zip_sha: str, commit: str, repo: P
         pig._verify_staging_root_exact(stage, original, raw)
         pig._verify_staging_root_exact(final, records, manifest)
         # Re-read pinned module bytes and revision at completion.
-        if read_modules(repo, commit) != modules:
+        check_checkout(repo, commit)
+        if read_modules(module_repo, commit) != modules:
             raise ValueError("first-run input changed during preparation")
         pig._publish_no_replace(final, destination)
     return {
@@ -139,10 +145,11 @@ def main() -> None:
     p.add_argument("--expected-zip-sha256", required=True)
     p.add_argument("--commit", required=True)
     p.add_argument("--repo-root", type=Path, required=True)
+    p.add_argument("--module-repo-root", type=Path, required=True)
     p.add_argument("--destination", type=Path, required=True)
     args = p.parse_args()
     print(json.dumps(prepare_first_run_payload(args.zip, args.expected_zip_sha256,
-          args.commit, args.repo_root, args.destination), sort_keys=True))
+          args.commit, args.repo_root, args.destination, module_repo=args.module_repo_root), sort_keys=True))
 
 if __name__ == "__main__":
     main()

@@ -88,6 +88,20 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(Exception): self.invoke()
             mock.assert_not_called()
         self.assertFalse(self.dest.exists())
+    def test_independent_module_checkout_same_commit(self):
+        other=self.root/"modules"
+        run_git(self.repo, "clone", "--no-checkout", "--no-hardlinks", str(self.repo), str(other))
+        run_git(other, "config", "core.autocrlf", "false")
+        run_git(other, "checkout", "--detach", self.commit)
+        # Runtime source worktree may have checkout-specific newline bytes.
+        # The module source is independently verified as exact canonical blob bytes.
+        (self.repo/"scripts"/first.MODULES[0]).write_bytes(b"# checkout bytes\r\n")
+        with patch.object(first.pig, "prepare_staging", side_effect=self.fake_stage):
+            result=first.prepare_first_run_payload(self.zip,self.zip_sha,self.commit,
+                         self.repo,self.dest,module_repo=other)
+        self.assertEqual(result["asset_count"],89)
+        self.assertEqual((self.dest/"x64/first_run"/first.MODULES[0]).read_bytes(),
+                         (other/"scripts"/first.MODULES[0]).read_bytes())
     def test_wrong_commit_refused_before_stage(self):
         with patch.object(first.pig,"prepare_staging") as mock:
             with self.assertRaises(Exception):
