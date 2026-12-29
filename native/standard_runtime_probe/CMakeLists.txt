@@ -14,3 +14,10 @@ target_link_libraries(hagemi_standard_runtime_probe PRIVATE advapi32 bcrypt ole3
 if(HAGEMI_HOSTED_SEED_DEPLOY)
   target_compile_definitions(hagemi_standard_runtime_probe PRIVATE HAGEMI_HOSTED_SEED_DEPLOY=1)
 endif()
+
+if(HAGEMI_HOSTED_TIP_SERVER)
+  if(NOT HAGEMI_HOSTED_SEED_DEPLOY)
+    message(FATAL_ERROR "Seed-deploy fixture required")
+  endif()
+  target_compile_definitions(hagemi_standard_runtime_probe PRIVATE HAGEMI_HOSTED_TIP_SERVER=1)
+endif()

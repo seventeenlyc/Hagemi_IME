@@ -13,6 +13,9 @@
 #ifdef HAGEMI_HOSTED_SEED_DEPLOY
 #include "seed_deploy.hpp"
 #endif
+#ifdef HAGEMI_HOSTED_TIP_SERVER
+#include "tip_server.hpp"
+#endif
 #ifndef HAGEMI_STANDARD_RUNTIME_PROBE
 #error Fixture only
 #endif
@@ -30,7 +33,9 @@ bool denied(const fs::path& path,DWORD rights){
 int wmain(int argc,wchar_t** argv){
   if(argc!=2)return 2;
   const std::wstring_view verb(argv[1]);
-  #ifdef HAGEMI_HOSTED_SEED_DEPLOY
+  #ifdef HAGEMI_HOSTED_TIP_SERVER
+  if(verb!=L"--present"&&verb!=L"--absent"&&verb!=L"--seed-deploy-fresh"&&verb!=L"--seed-deploy-retry"&&verb!=L"--registration-proof"&&verb!=L"--installed-tip"&&verb!=L"--owned-server")return 2;
+#elif defined(HAGEMI_HOSTED_SEED_DEPLOY)
   if(verb!=L"--present"&&verb!=L"--absent"&&verb!=L"--seed-deploy-fresh"&&verb!=L"--seed-deploy-retry")return 2;
 #else
   if(verb!=L"--present"&&verb!=L"--absent")return 2;
@@ -56,6 +61,11 @@ int wmain(int argc,wchar_t** argv){
   reg::WindowsRegistrationObserver observer(*active);
   const auto state=observer.inspect_first_run();
   if(state==reg::WindowsRegistrationObserver::FirstRunRegistration::unknown)return 54;
+#ifdef HAGEMI_HOSTED_TIP_SERVER
+  if(verb==L"--registration-proof")return 0;
+  if(verb==L"--installed-tip")return tip_server::tip(*active);
+  if(verb==L"--owned-server")return tip_server::server(*active);
+#endif
 #ifdef HAGEMI_HOSTED_SEED_DEPLOY
   if(verb==L"--seed-deploy-fresh"||verb==L"--seed-deploy-retry")
     return seed_deploy::execute(*active,verb==L"--seed-deploy-fresh");
