@@ -253,6 +253,8 @@ jobs:
       - name: Replay product identity patches before native build (when present)
         if: hashFiles('scripts/check_weasel_runtime_identity.py') != ''
         run: python3 scripts/prepare_weasel_bridge.py
+      - name: Exercise prepared TSF install-folder path logic (simulated Win32)
+        run: python3 tests/test_weasel_langbar_path.py --source vendor/weasel/WeaselTSF/LanguageBar.cpp
       - name: Validate theme YAML with verified wheel
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r tests/requirements-theme-ci.txt

@@ -796,10 +796,9 @@ index c5d28b9..b8a3f2e 100644
 -    {0xa9, 0x6d, 0xce, 0xc7, 0xc5, 0x0e, 0x0e, 0xae}};
 +const GUID GUID_IME_MODE_PRESERVED_KEY = hagemi::identity::kPreservedMode;
 diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
-index 41d8f0d..0ff2e5b 100644
 --- a/WeaselTSF/LanguageBar.cpp
 +++ b/WeaselTSF/LanguageBar.cpp
-@@ -19,6 +19,8 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
+@@ -19,6 +19,8 @@
      mii.dwTypeData = NULL;
      if (GetMenuItemInfo(hMenu, i, TRUE, &mii)) {
        UINT id = mii.wID;
@@ -808,7 +807,7 @@ index 41d8f0d..0ff2e5b 100644
        if (mii.fType == MFT_SEPARATOR)
          pTfMenu->AddMenuItem(id, TF_LBMENUF_SEPARATOR, NULL, NULL, NULL, 0,
                               NULL);
-@@ -34,15 +36,7 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
+@@ -34,14 +36,39 @@
    }
  }
  
@@ -820,12 +819,43 @@ index 41d8f0d..0ff2e5b 100644
 -    WEASEL_REG_NAME_ = L"Software\\Rime\\Weasel";
 -
 -  return WEASEL_REG_NAME_;
--}
-+static LPCWSTR GetWeaselRegName() { return HAGEMI_REG_INPUT_W; }
++// Resolve the directory of this loaded Hagemi TSF DLL, not the retired
++// WeaselRoot registry value (which is absent in the product installer).
++static std::wstring GetHagemiInstallDir() {
++  if (!g_hInst) return {};
++  WCHAR module_path[MAX_PATH] = {};
++  const DWORD length =
++      GetModuleFileNameW(g_hInst, module_path, _countof(module_path));
++  if (length == 0 || length >= _countof(module_path)) return {};
++  const std::wstring path(module_path, length);
++  if (path.size() < 4 || path[1] != L':' || path[2] != L'\\')
++    return {};
++  const auto last = path.find_last_of(L"\\");
++  if (last == std::wstring::npos || last <= 2) return {};
++  const auto dll = path.substr(last + 1);
++  const bool product_x64 = _wcsicmp(dll.c_str(), L"HagemiIMEx64.dll") == 0;
++  const bool product_x86 = _wcsicmp(dll.c_str(), L"HagemiIME.dll") == 0;
++  const bool preview = _wcsicmp(dll.c_str(), L"weaselx64.dll") == 0 ||
++                       _wcsicmp(dll.c_str(), L"weasel.dll") == 0;
++  if (!product_x64 && !product_x86 && !preview) return {};
++  const auto dir = path.substr(0, last);
++  const auto previous = dir.find_last_of(L"\\");
++  if (previous == std::wstring::npos) return {};
++  const auto arch = dir.substr(previous + 1);
++  const auto parent = dir.substr(0, previous);
++  const auto outer = parent.find_last_of(L"\\");
++  if (outer != std::wstring::npos &&
++      _wcsicmp(parent.substr(outer + 1).c_str(), L"active") == 0) {
++    if ((_wcsicmp(arch.c_str(), L"x64") == 0 && product_x64) ||
++        (_wcsicmp(arch.c_str(), L"x86") == 0 && product_x86))
++      return parent;
++    return {};  // Do not confuse a preview or mismatched architecture with installation.
++  }
++  return preview ? dir : std::wstring{};  // Flat development preview only.
+ }
  
  static bool open(const std::wstring& path) {
-   return (uintptr_t)ShellExecuteW(NULL, L"open", path.c_str(), NULL, NULL,
-@@ -105,7 +99,7 @@ STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
+@@ -105,7 +132,7 @@
    pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
                     TF_LBI_STYLE_SHOWNINTRAY;
    pInfo->ulSort = 1;
@@ -834,7 +864,7 @@ index 41d8f0d..0ff2e5b 100644
    return S_OK;
  }
  
-@@ -171,12 +165,19 @@ STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
+@@ -171,12 +198,19 @@
        } else {
          menu = LoadMenuW(g_hInst, MAKEINTRESOURCE(IDR_MENU_POPUP));
        }
@@ -855,7 +885,7 @@ index 41d8f0d..0ff2e5b 100644
      }
    }
    return S_OK;
-@@ -221,7 +222,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
+@@ -221,7 +255,7 @@
  }
  
  STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
@@ -864,15 +894,25 @@ index 41d8f0d..0ff2e5b 100644
    return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
  }
  
-@@ -296,25 +297,21 @@ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
+@@ -287,34 +321,26 @@
+ }
+ 
+ std::wstring WeaselTSF::_GetRootDir() {
+-  std::wstring dir{};
+-  RegGetStringValue(HKEY_LOCAL_MACHINE, GetWeaselRegName(), L"WeaselRoot", dir);
+-  return dir;
++  return GetHagemiInstallDir();
+ }
+ 
+ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
    std::wstring dir{};
    switch (wID) {
      case ID_WEASELTRAY_RERUN_SERVICE:
 +    case ID_WEASELTRAY_CHECKUPDATE:
 +      return;  // preview: installed service restart and updates retired
      case ID_WEASELTRAY_INSTALLDIR:
-       if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetWeaselRegName(),
-                             L"WeaselRoot", dir) == ERROR_SUCCESS) {
+-      if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetWeaselRegName(),
+-                            L"WeaselRoot", dir) == ERROR_SUCCESS) {
 -        if (wID == ID_WEASELTRAY_RERUN_SERVICE) {
 -          std::thread th([dir]() {
 -            ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
@@ -880,9 +920,11 @@ index 41d8f0d..0ff2e5b 100644
 -          });
 -          th.detach();
 -        } else
-+        if (!dir.empty())
-           open(dir);
-       }
+-          open(dir);
+-      }
++      dir = GetHagemiInstallDir();
++      if (!dir.empty())
++        open(dir);
        break;
      case ID_WEASELTRAY_USERCONFIG:
 -      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
