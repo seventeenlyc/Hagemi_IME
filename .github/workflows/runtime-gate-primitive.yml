@@ -1,0 +1,61 @@
+name: Hosted shared runtime gate primitive
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-084A-RUNTIME-GATE"]
+    paths:
+      - "src/runtime_gate/**"
+      - "tests/test_windows_runtime_gate.cpp"
+      - ".github/workflows/runtime-gate-primitive.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/runtime_gate/**"
+      - "tests/test_windows_runtime_gate.cpp"
+      - ".github/workflows/runtime-gate-primitive.yml"
+permissions:
+  contents: read
+jobs:
+  gate:
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-084A-RUNTIME-GATE' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-084A-RUNTIME-GATE')
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Build and execute actual process and file-lock fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'hagemi-runtime-gate-fixture'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          $src=$env:GITHUB_WORKSPACE.Replace('\','/')
+          $cmake=@'
+          cmake_minimum_required(VERSION 3.25)
+          project(HagemiGateFixture LANGUAGES CXX)
+          add_executable(gate_fixture "__SOURCE_ROOT__/tests/test_windows_runtime_gate.cpp")
+          set_target_properties(gate_fixture PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+          target_include_directories(gate_fixture PRIVATE "__SOURCE_ROOT__/src")
+          target_compile_definitions(gate_fixture PRIVATE UNICODE _UNICODE)
+          target_compile_options(gate_fixture PRIVATE /W4 /permissive- /utf-8)
+          target_link_libraries(gate_fixture PRIVATE advapi32 shell32 ole32 uuid)
+          '@
+          $cmake.Replace('__SOURCE_ROOT__',$src) | Set-Content -Encoding ascii -LiteralPath (Join-Path $out 'CMakeLists.txt')
+          cmake -S $out -B (Join-Path $out 'build') -A x64
+          if($LASTEXITCODE -ne 0){throw 'Configure failed'}
+          foreach($config in 'Debug','Release'){
+            cmake --build (Join-Path $out 'build') --config $config --parallel 2
+            if($LASTEXITCODE -ne 0){throw "$config build failed"}
+            $exe=Join-Path $out "build/$config/gate_fixture.exe"
+            & $exe
+            if($LASTEXITCODE -ne 0){throw "$config fixture failed"}
+            Write-Output "Actual $config Windows lock fixture PASS"
+          }
