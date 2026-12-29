@@ -11,6 +11,8 @@ on:
       - "src/installer_transaction/**"
       - "src/installer_registration/registration_transaction.hpp"
       - "tests/test_windows_installer_session.cpp"
+      - "tests/test_runtime_ready.cpp"
+      - "tests/test_windows_runtime_ready.cpp"
       - ".github/workflows/installer-session-ci.yml"
   pull_request:
     branches: [main]
@@ -23,6 +25,8 @@ on:
       - "src/installer_transaction/**"
       - "src/installer_registration/registration_transaction.hpp"
       - "tests/test_windows_installer_session.cpp"
+      - "tests/test_runtime_ready.cpp"
+      - "tests/test_windows_runtime_ready.cpp"
       - ".github/workflows/installer-session-ci.yml"
 permissions:
   contents: read
