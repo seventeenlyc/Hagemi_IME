@@ -198,7 +198,7 @@ class Gate final {
     return result;
   }
   bool hold_dir(const detail::Path& path){
-    detail::Handle h(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+    detail::Handle h(CreateFileW(path.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
       nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
     if(!h.valid()){detail::fixture_diagnostic("open directory");return false;}
     if(!detail::canonical_handle(h.value,path,true)){detail::fixture_diagnostic("canonical directory");return false;}

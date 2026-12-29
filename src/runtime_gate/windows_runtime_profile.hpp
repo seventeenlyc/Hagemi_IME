@@ -35,7 +35,7 @@ inline std::unique_ptr<Gate> open_legacy_gate() noexcept {
 }
 namespace profile_detail {
 inline detail::Handle open_dir(const fs::path& path) {
-  return detail::Handle(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,
+  return detail::Handle(CreateFileW(path.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,
     FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
     FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
 }
@@ -66,9 +66,19 @@ inline bool scan(const fs::path& path,unsigned depth,std::size_t& total) {
 // root against replacement for as long as Rime holds a resource lease.
 // A same-user process is not a separate security principal; no claim of
 // resistance to an unrelated program rewriting arbitrary profile contents.
+struct ProfileIdentity {
+  fs::path path;
+  DWORD volume=0,index_high=0,index_low=0;
+  bool matches(const ProfileIdentity& other) const noexcept {
+    try{return volume==other.volume&&index_high==other.index_high&&index_low==other.index_low&&
+      installer_root::detail::equal_name(path.wstring(),other.path.wstring());}
+    catch(...){return false;}
+  }
+};
 struct HeldProfile {
   fs::path path;
   detail::Handle directory;
+  ProfileIdentity identity;
 };
 inline std::optional<HeldProfile> open_owned_profile(const Gate& gate,const fs::path& path,
                                                       bool create) noexcept {
@@ -80,7 +90,9 @@ inline std::optional<HeldProfile> open_owned_profile(const Gate& gate,const fs::
     if(!directory.valid()||!detail::canonical_handle(directory.value,path,true))return std::nullopt;
     std::size_t total=0;
     if(!profile_detail::scan(path,0,total))return std::nullopt;
-    return HeldProfile{path,std::move(directory)};
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(directory.value,&info))return std::nullopt;
+    return HeldProfile{path,std::move(directory),{path,info.dwVolumeSerialNumber,info.nFileIndexHigh,info.nFileIndexLow}};
   } catch(...) {return std::nullopt;}
 }
 } // namespace hagemi::runtime_gate
