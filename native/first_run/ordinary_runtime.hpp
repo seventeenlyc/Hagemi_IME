@@ -19,7 +19,7 @@ using hagemi::installer_root::detail::safe_absolute;
 namespace fs=std::filesystem;
 struct UserTree {fs::path roaming,rime;std::vector<Handle> held;};
 inline bool hold_dir(UserTree& t,const fs::path& p){
-  Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
+  Handle h(CreateFileW(p.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
       FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
   if(!h.valid()||!canonical_handle(h.value,p,true))return false;
   t.held.emplace_back(std::move(h));return true;

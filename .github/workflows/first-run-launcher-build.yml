@@ -4,12 +4,14 @@ on:
     branches: ["ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER", "ai/HAGEMI-IME-085-NATIVE-SEED-GATE", "ai/HAGEMI-IME-086-LEGACY-RUNTIME-GATE"]
     paths:
       - "native/first_run/**"
+      - "src/runtime_gate/**"
       - "scripts/enable_installed_tip.ps1"
       - ".github/workflows/first-run-launcher-build.yml"
   pull_request:
     branches: [main]
     paths:
       - "native/first_run/**"
+      - "src/runtime_gate/**"
       - "scripts/enable_installed_tip.ps1"
       - ".github/workflows/first-run-launcher-build.yml"
 permissions:
