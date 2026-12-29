@@ -32,6 +32,21 @@ foreach($f in @($setup,$binary,$childSource,$ps)){
     $item=Get-Item -LiteralPath $f -Force
     if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid fixture input'}
 }
+# Observe the same product-only dual-view COM/TIP keys as the historical owner test.
+function Assert-OwnerRegistrationAbsent {
+    $clsid='{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
+    foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)){
+        foreach($hive in @([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryHive]::CurrentUser)){
+            $key=[Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$view)
+            try{
+                foreach($path in @("Software\Classes\CLSID\$clsid","Software\Microsoft\CTF\TIP\$clsid")){
+                    $existing=$key.OpenSubKey($path)
+                    if($null -ne $existing){$existing.Dispose();throw 'Unexpected product registration'}
+                }
+            }finally{$key.Dispose()}
+        }
+    }
+}
 function Assert-OwnerSetupDigest {
     if($OwnerLauncherTrial -and (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner trial setup digest mismatch'}
 }
@@ -147,9 +162,12 @@ $installed=$false
 try{
     Setup '--verify-payload'
     if($OwnerLauncherTrial){
+        Assert-OwnerRegistrationAbsent
         $gui=Join-Path $PSScriptRoot 'test_owner_trial_ui.ps1'
         & $gui -Setup $setup -Choice Cancel -OwnerLauncherTrial -ExpectedManifest $ManifestDigest -ExpectedSetupDigest $ExpectedSetupDigest
         if(Test-Path -LiteralPath $product){throw 'Cancel changed product root'}
+        Assert-OwnerRegistrationAbsent
+        Write-Host 'Actual GUI Cancel left product root and HKLM/HKCU COM/TIP in both views absent PASS'
         & $gui -Setup $setup -Choice Install -OwnerLauncherTrial -ExpectedManifest $ManifestDigest -ExpectedSetupDigest $ExpectedSetupDigest
         $installed=$true
         Assert-OwnerSetupDigest
@@ -162,6 +180,7 @@ try{
     Setup '--uninstall';$installed=$false
     if((Test-Path -LiteralPath $active) -or (Test-Path -LiteralPath $marker)){throw 'Uninstall left active generation or readiness marker'}
     Assert-OwnerSetupDigest
+    if($OwnerLauncherTrial){Assert-OwnerRegistrationAbsent;Write-Host 'Actual owner uninstall left both HKLM/HKCU registration views absent PASS'}
     Write-Host 'Actual exact 91 generation installed, verified ordinary accounts and removed PASS'
 }finally{
     if($installed){

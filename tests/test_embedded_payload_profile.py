@@ -103,6 +103,18 @@ class Profiles(unittest.TestCase):
             self.assertIn("owner_launcher_candidate=true",header)
             self.assertEqual(len((out/"payload.rc").read_text().splitlines()),92)
 
+    def test_owner_success_message_only_for_91_member_profile(self):
+        # Legacy 85-member owner build also defines HAGEMI_OWNER_TRIAL_BUILD.
+        # The launcher instruction must be selected only by the narrower 91-member flag.
+        import re
+        source=(Path(__file__).resolve().parents[1]/"native/trial_bootstrap/bootstrap_main.cpp").read_text(encoding="utf-8")
+        match=re.search(r"if\(choice==IDYES\)\s*MessageBoxW\(nullptr,\s*#ifdef (\w+)\s*(.*?)#else\s*(.*?)#endif",source,re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(1),"HAGEMI_OWNER_LAUNCHER_TRIAL_BUILD")
+        self.assertIn("HagemiIME-FirstRun.exe",match.group(2))
+        self.assertNotIn("HagemiIME-FirstRun.exe",match.group(3))
+        self.assertIn("普通用户",match.group(3))
+
     def test_fixed_manifest_modes_are_distinct(self):
         self.assertNotEqual(g.FIRST_RUN_MANIFEST,g.payload.REGISTERED_MANIFEST)
         self.assertEqual(g.FIRST_RUN_MANIFEST,"0a164bde73159f73f14b14b343135afeef69c85235a8947190c6c95931abbbad")
