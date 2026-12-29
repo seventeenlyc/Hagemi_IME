@@ -114,6 +114,14 @@ def _create_synthetic_repo(base_dir: Path) -> tuple[Path, dict[str, bytes]]:
     for recipe in native["rime_recipes"]:
         for f in recipe["files"]:
             rel = "data/" + f["path"]
+            if rel == "data/default.yaml" and recipe["repo"] == "rime/rime-prelude":
+                # Preserve the actual pinned source metadata and produce the
+                # exact reviewed projection, not a synthetic default digest.
+                from prepare_native_dependencies import project_default_schema
+                raw = (REPO_ROOT / "tests/fixtures/rime-prelude-f841557-default.yaml").read_bytes()
+                available = {item["path"] for r in native["rime_recipes"] for item in r["files"]}
+                data_bytes[rel] = project_default_schema(raw, available)
+                continue
             blob_sha, size = make_blob(rel)
             f["blob"] = blob_sha
             f["size"] = size
