@@ -106,6 +106,16 @@ def check(repo, vendor):
     lang = read(vendor, "WeaselTSF/LanguageBar.cpp")
     if not re.search(r"case ID_WEASELTRAY_RERUN_SERVICE:\s*case ID_WEASELTRAY_CHECKUPDATE:\s*return;", lang):
         raise ValueError("Both retired command handlers must return immediately")
+    install_dir = re.search(r"static std::wstring GetHagemiInstallDir\(\) \{(.*?)\n\}", lang, re.S)
+    install_menu = re.search(r"case ID_WEASELTRAY_INSTALLDIR:(.*?)\bbreak;", lang, re.S)
+    if (not install_dir or not install_menu or
+            "GetModuleFileNameW(g_hInst, module_path, _countof(module_path))" not in install_dir.group(1) or
+            "length >= _countof(module_path)" not in install_dir.group(1) or
+            "if (!g_hInst) return {};" not in install_dir.group(1) or
+            "dir = GetHagemiInstallDir();" not in install_menu.group(1) or
+            "open(dir);" not in install_menu.group(1) or
+            "RegGetStringValue" in install_menu.group(1) or "GetWeaselRegName" in lang):
+        raise ValueError("Install-folder menu must resolve the loaded Hagemi TSF module, not legacy registry")
     click = re.search(r"STDMETHODIMP CLangBarItemButton::OnClick\(.*?\n\}", lang, re.S)
     if not click:
         raise ValueError("Missing modern language menu")
