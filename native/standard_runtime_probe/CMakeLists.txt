@@ -10,3 +10,7 @@ target_compile_definitions(hagemi_standard_runtime_probe PRIVATE HAGEMI_STANDARD
 target_compile_options(hagemi_standard_runtime_probe PRIVATE /W4 /permissive- /utf-8)
 target_link_options(hagemi_standard_runtime_probe PRIVATE "/MANIFESTUAC:level='asInvoker' uiAccess='false'")
 target_link_libraries(hagemi_standard_runtime_probe PRIVATE advapi32 bcrypt ole32 uuid shell32)
+
+if(HAGEMI_HOSTED_SEED_DEPLOY)
+  target_compile_definitions(hagemi_standard_runtime_probe PRIVATE HAGEMI_HOSTED_SEED_DEPLOY=1)
+endif()

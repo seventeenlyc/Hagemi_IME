@@ -1,4 +1,5 @@
-// Standalone hosted-only read-only probe. No registry/data writes or process creation.
+// Standalone hosted-only fixture; present/absent remain read-only.
+// Seed/deploy verbs are only for a disposable standard account.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -9,6 +10,9 @@
 #include <string_view>
 #include "../HagemiRegistrationObserver.hpp"
 #include "installer_session/windows_runtime_ready_guard.hpp"
+#ifdef HAGEMI_HOSTED_SEED_DEPLOY
+#include "seed_deploy.hpp"
+#endif
 #ifndef HAGEMI_STANDARD_RUNTIME_PROBE
 #error Fixture only
 #endif
@@ -26,7 +30,11 @@ bool denied(const fs::path& path,DWORD rights){
 int wmain(int argc,wchar_t** argv){
   if(argc!=2)return 2;
   const std::wstring_view verb(argv[1]);
+  #ifdef HAGEMI_HOSTED_SEED_DEPLOY
+  if(verb!=L"--present"&&verb!=L"--absent"&&verb!=L"--seed-deploy-fresh"&&verb!=L"--seed-deploy-retry")return 2;
+#else
   if(verb!=L"--present"&&verb!=L"--absent")return 2;
+#endif
   if(!session::runtime_guard_detail::ordinary_medium()||
      !session::program_files_detail::native_amd64())return 3;
   auto parent=session::ProgramFilesParent::open();if(!parent)return 4;
@@ -48,6 +56,10 @@ int wmain(int argc,wchar_t** argv){
   reg::WindowsRegistrationObserver observer(*active);
   const auto state=observer.inspect_first_run();
   if(state==reg::WindowsRegistrationObserver::FirstRunRegistration::unknown)return 54;
+#ifdef HAGEMI_HOSTED_SEED_DEPLOY
+  if(verb==L"--seed-deploy-fresh"||verb==L"--seed-deploy-retry")
+    return seed_deploy::execute(*active,verb==L"--seed-deploy-fresh");
+#endif
   // Release all readiness/generation holds before checking ACL denial so
   // sharing violations cannot masquerade as read-only access enforcement.
   proof.reset();
