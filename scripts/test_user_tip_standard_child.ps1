@@ -1,0 +1,142 @@
+# Test-only worker: invoked exclusively by the isolated runner's temporary S4U task.
+param([Parameter(Mandatory=$true)][string]$ExpectedSid,
+      [Parameter(Mandatory=$true)][string]$Nonce)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+if ($ExpectedSid -notmatch '^S-1-5-21-(\d+-){3}\d+$' -or $Nonce -notmatch '^[0-9a-f]{32}$') {
+    throw 'Fixture identity arguments invalid'
+}
+$expectedRoot=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ('HagemiTipStandard-'+$Nonce)
+if (-not [string]::Equals($PSScriptRoot,$expectedRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'Wrong fixture root' }
+if ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixture.sid') -Raw).Trim() -cne $ExpectedSid) {throw 'Fixture SID mismatch'}
+if (-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5) {throw 'x64 PS5.1 required'}
+$log=Join-Path $PSScriptRoot 'output/evidence.txt'
+Start-Transcript -LiteralPath $log -Force | Out-Null
+try {
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if($id.User.Value -cne $ExpectedSid -or $id.Name -notmatch '\\hmg[0-9a-f]{12}$'){throw 'Not the generated standard fixture account'}
+        if(@($id.Groups | Where-Object {$_.Value -ceq 'S-1-5-32-544'}).Count -ne 0 -or
+          ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+            throw 'Administrator token refused'
+        }
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.ComponentModel;
+public static class HagemiMediumToken {
+ [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int kind,IntPtr value,int size,out int needed);
+ public static string Integrity(IntPtr token) {
+   int n; GetTokenInformation(token,25,IntPtr.Zero,0,out n);
+   if(n<=IntPtr.Size)throw new Win32Exception(Marshal.GetLastWin32Error());
+   IntPtr p=Marshal.AllocHGlobal(n);
+   try {
+     if(!GetTokenInformation(token,25,p,n,out n))throw new Win32Exception(Marshal.GetLastWin32Error());
+     return new SecurityIdentifier(Marshal.ReadIntPtr(p)).Value;
+   } finally {Marshal.FreeHGlobal(p);}
+ }
+}
+'@
+        if([HagemiMediumToken]::Integrity($id.Token) -cne 'S-1-16-8192'){throw 'Expected exact Medium integrity token'}
+        if(-not (Test-Path -LiteralPath ('Registry::HKEY_USERS\'+$ExpectedSid))){throw 'Fixture user registry hive not loaded'}
+        $profile=[Environment]::GetFolderPath('UserProfile')
+        if([string]::IsNullOrEmpty($profile) -or -not (Test-Path -LiteralPath $profile -PathType Container)){throw 'Fixture profile missing'}
+        Write-Host "Standard account SID verified; no administrator group, Medium IL, loaded profile; session=$([Diagnostics.Process]::GetCurrentProcess().SessionId) PASS"
+    } finally {$id.Dispose()}
+    Import-Module International -ErrorAction Stop
+    . (Join-Path $PSScriptRoot 'ensure_user_tip.ps1')
+    . (Join-Path $PSScriptRoot 'user_tip_standard_fixture.ps1')
+    if (-not [string]::Equals((Get-HagemiProductTip),$fixedTip,[StringComparison]::Ordinal)){throw 'Product identity mismatch'}
+    Assert-RegisteredProduct Registry64 (Join-Path $PSScriptRoot 'payload/weaselx64.dll')
+    Assert-RegisteredProduct Registry32 (Join-Path $PSScriptRoot 'payload/weasel.dll')
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.ComponentModel;
+namespace HagemiTipFixture {
+ public static class InputApi {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+  static extern IntPtr LoadLibraryExW(string file, IntPtr reserved, uint flags);
+  [DllImport("kernel32.dll", CharSet=CharSet.Ansi, ExactSpelling=true, SetLastError=true)]
+  static extern IntPtr GetProcAddress(IntPtr module, string name);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool FreeLibrary(IntPtr module);
+  [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet=CharSet.Unicode)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  delegate bool Install(string profile,uint flags);
+  public static int NativeCalls {get;private set;}
+  public static bool Change(string tip, uint flags) {
+   if(!String.Equals(tip,"0x0804:{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}{3B9B8B30-8275-5BD1-93E0-4137ED124492}",StringComparison.Ordinal) ||
+      (flags!=0 && flags!=0x80)) throw new ArgumentException("Unapproved fixture identity or flags.");
+   // Microsoft Learn specifies BOOL return; restrict loader search to System32.
+   IntPtr module=LoadLibraryExW("input.dll",IntPtr.Zero,0x00000800);
+   if(module==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
+   try {
+    IntPtr fn=GetProcAddress(module,"InstallLayoutOrTip");
+    if(fn==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
+    NativeCalls++;
+    return ((Install)Marshal.GetDelegateForFunctionPointer(fn,typeof(Install)))(tip,flags);
+   } finally {FreeLibrary(module);}
+  }
+ }
+}
+'@
+
+    $originalList=Get-WinUserLanguageList
+    $original=Get-FullSnapshot
+    if(ContainsProduct $original){throw 'Existing product in fresh fixture profile'}
+    $enableAttempt=$false
+    try {
+        $fixture=New-WinUserLanguageList -Language 'en-US'
+        $fixture.Add('zh-CN')
+        foreach($entry in $fixture) {
+            for($i=$entry.InputMethodTips.Count-1;$i -ge 0;$i--){
+                if([string]::Equals($entry.InputMethodTips[$i],$fixedTip,[StringComparison]::OrdinalIgnoreCase)){
+                    $entry.InputMethodTips.RemoveAt($i)
+                }
+            }
+        }
+        # Explicit setup of the disposable account only. Not a production write path.
+        Set-WinUserLanguageList -LanguageList $fixture -Force
+        $before=Get-FullSnapshot
+        if(ContainsProduct $before){throw 'Fixture prep did not remove product'}
+        $plan=New-UserTipPlan -Snapshot $before -RegistrationVerified $true
+        if($plan.Status -cne 'AppendPlanned' -or $before.Languages.Count -lt 2){throw 'Unexpected standard fixture plan'}
+        $existing=@($before.Languages[$plan.TargetIndex].InputMethodTips)
+        if($existing.Count -eq 0){throw 'Need existing Chinese input method'}
+        $expected=(FullJson $before)|ConvertFrom-Json
+        $expected.Languages[$plan.TargetIndex].InputMethodTips=@($existing)+@($fixedTip)
+        $enableAttempt=$true
+        if(-not [HagemiTipFixture.InputApi]::Change($apiTip,0) -or [HagemiTipFixture.InputApi]::NativeCalls -ne 1){throw 'Target enable failed'}
+        $verified=$false
+        for($i=0;$i -lt 20;$i++){
+            $after=Get-FullSnapshot
+            if(EqualSnapshot $after $expected){$verified=$true;break}
+            Start-Sleep -Milliseconds 250
+        }
+        if(-not $verified){throw 'Full metadata/default/append mismatch'}
+        $again=New-UserTipPlan -Snapshot $after -RegistrationVerified $true
+        if($again.Status -cne 'AlreadyPresent' -or $again.ShouldWrite -or
+           [HagemiTipFixture.InputApi]::NativeCalls -ne 1 -or -not (EqualSnapshot (Get-FullSnapshot) $after)){
+            throw 'Idempotent state did not hold'
+        }
+        Write-Host 'Actual standard-user target-only append, complete list/default preserved, idempotence PASS'
+    } finally {
+        $errors=@()
+        if($enableAttempt){
+            try{if(-not [HagemiTipFixture.InputApi]::Change($apiTip,0x80)){throw 'Targeted remove failed'}}catch{$errors+=($_.Exception.Message)}
+        }
+        try {
+            if(-not (EqualSnapshot (Get-FullSnapshot) $original)){Set-WinUserLanguageList -LanguageList $originalList -Force}
+            if(-not (EqualSnapshot (Get-FullSnapshot) $original)){throw 'Original test user state not restored'}
+        }catch{$errors+=($_.Exception.Message)}
+        if($errors.Count){throw ('Standard fixture cleanup failed: '+($errors -join '; '))}
+    }
+    Write-Host 'Standard fixture original language metadata/default restored PASS'
+    # Output marker last, only after actual API and restoration assertions pass.
+    Write-Host 'STANDARD_USER_TIP_PROBE_PASS'
+} catch {
+    Write-Host ('STANDARD_USER_TIP_PROBE_FAILED: '+$_.Exception.Message)
+    throw
+} finally {Stop-Transcript | Out-Null}
