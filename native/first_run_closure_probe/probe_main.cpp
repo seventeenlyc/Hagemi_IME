@@ -32,7 +32,7 @@ int wmain(int argc,wchar_t** argv){
   if(argc!=2||!session::runtime_guard_detail::ordinary_medium()||
      !session::program_files_detail::native_amd64())return 2;
   const std::wstring_view verb(argv[1]);
-  if(verb!=L"--absent"&&verb!=L"--present"&&verb!=L"--ready")return 2;
+  if(verb!=L"--absent"&&verb!=L"--present"&&verb!=L"--ready"&&verb!=L"--diagnose")return 2;
   auto parent=session::ProgramFilesParent::open();if(!parent)return 3;
   const auto marker=parent->path()/L"HagemiIME"/L"runtime-ready.v1";
   auto proof=session::WindowsRuntimeReadyGuard::open();
@@ -50,6 +50,21 @@ int wmain(int argc,wchar_t** argv){
   reg::WindowsRegistrationObserver observer(*active);
   if(observer.inspect_first_run()==reg::WindowsRegistrationObserver::FirstRunRegistration::unknown)return 14;
   if(verb==L"--present")return 0;
+  if(verb==L"--diagnose"){
+    auto tree=first_run::user_tree(false);
+    if(!tree){std::cout<<"tree=0\n";return 21;}
+    const bool safe=first_run::profile_tree_safe(tree->rime);
+    const bool config=first_run::configs_present(*tree);
+    const bool build=first_run::build_present(*tree);
+    const bool no_other=first_run::no_other_runtime(*active);
+    const auto pipe=first_run::pipe_name();
+    const bool absent=pipe&&first_run::pipe_state(*pipe,0,*active/L"x64"/L"WeaselServer.exe")==first_run::Pipe::absent;
+    std::cout<<"tree=1; safe="<<safe<<"; config="<<config<<"; build="<<build
+             <<"; no_other="<<no_other<<"; pipe_absent="<<absent<<"\n";
+    // Only the ordinary test child can run a separate, bounded diagnostic
+    // deploy when the failed launch left safe configs and no active service.
+    return safe&&config&&no_other&&absent?0:21;
+  }
   auto t=first_run::user_tree(false);
   if(!t||!first_run::configs_present(*t)||!first_run::build_present(*t))return 15;
   auto name=first_run::pipe_name();if(!name)return 16;

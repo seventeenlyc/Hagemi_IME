@@ -26,3 +26,8 @@ No actual physical keyboard, cross-session recovery, dictionary-modal crash,
 real original Weasel coexistence, formal installer UI or public release is
 claimed by this hosted evidence. All test executables and scripts are excluded
 from the production candidate; only evidence (not setup binaries) is uploaded.
+
+A failed initial launcher exit remains a failed CI run. The hosted fixture
+records bounded read-only tree/config/build/pipe observations, and only if
+safe, runs a separate exact deployer diagnostic. This cannot pass the test
+or substitute for successful first-run execution.

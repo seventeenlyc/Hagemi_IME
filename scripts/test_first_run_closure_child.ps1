@@ -87,7 +87,21 @@ try{
            [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $profile 'existing-profile-sentinel.txt'))) -cne [Convert]::ToBase64String($utf8.GetBytes('fixed fixture sentinel'))){throw 'Existing sentinel changed'}
     }
     $stage=34
-    Run-Owned $launcher '' 160000
+    try{Run-Owned $launcher '' 160000}catch{
+        $initialFailure=$_.Exception.Message
+        $diagnostic='';$direct='not attempted'
+        try{
+            $diagnostic=(@(& $probe --diagnose) -join ' ')
+            $safeDiagnostic=$LASTEXITCODE -eq 0
+            if($safeDiagnostic){
+                # A separate, owned diagnostic only. A successful retry
+                # cannot turn the failed launcher into a passing test.
+                try{Run-Owned $deployer '/deploy' 65000;$direct='exit=0'}catch{$direct=$_.Exception.Message}
+                $diagnostic+='; after direct deploy: '+(@(& $probe --diagnose) -join ' ')
+            }
+        }catch{$diagnostic+='; diagnostic failure: '+$_.Exception.Message}
+        throw ("{0}; post-failure diagnostic: {1}; direct deploy: {2}" -f $initialFailure,$diagnostic,$direct)
+    }
     Assert-State
     if((SnapshotJson) -cne $expectedJson){throw 'Actual first-run changed unrelated language/default metadata'}
     Assert-PreservedProfile
