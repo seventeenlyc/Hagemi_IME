@@ -6,8 +6,7 @@ unconditional whole-list write is NOT a valid adapter.
 #>
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$script:ProductTip = '0804:{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}{3B9B8B30-8275-5BD1-93E0-4137ED124492}'
-function Get-HagemiProductTip { return $script:ProductTip }
+function Get-HagemiProductTip { return '0804:{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}{3B9B8B30-8275-5BD1-93E0-4137ED124492}' }
 function Test-IsSimplifiedChineseLanguage($Entry) {
     return @('zh-CN','zh-Hans','zh-Hans-CN') -contains $Entry.LanguageTag
 }
@@ -44,11 +43,11 @@ function New-PlanResult($Status,$TargetIndex=-1,$ProposedSnapshot=$null) {
         TargetIndex=$TargetIndex; ProposedSnapshot=$ProposedSnapshot}
 }
 function New-UserTipPlan {
-    param($Snapshot,$RegistrationVerified,[string]$ProductTip=$script:ProductTip)
+    param($Snapshot,$RegistrationVerified,[string]$ProductTip=(Get-HagemiProductTip))
     if ($RegistrationVerified -isnot [bool] -or -not $RegistrationVerified) {
         return (New-PlanResult 'RegistrationNotVerified')
     }
-    if (-not [string]::Equals($ProductTip,$script:ProductTip,[StringComparison]::OrdinalIgnoreCase)) {
+    if (-not [string]::Equals($ProductTip,(Get-HagemiProductTip),[StringComparison]::OrdinalIgnoreCase)) {
         return (New-PlanResult 'InvalidProductTip')
     }
     if (-not (Test-ValidSnapshot $Snapshot)) { return (New-PlanResult 'InvalidSnapshot') }
@@ -57,7 +56,7 @@ function New-UserTipPlan {
         $e=$Snapshot.Languages[$i]
         if (Test-IsSimplifiedChineseLanguage $e) { $targets += $i }
         foreach ($tip in $e.InputMethodTips) {
-            if ([string]::Equals($tip,$script:ProductTip,[StringComparison]::OrdinalIgnoreCase)) { $occurrences += $i }
+            if ([string]::Equals($tip,(Get-HagemiProductTip),[StringComparison]::OrdinalIgnoreCase)) { $occurrences += $i }
         }
     }
     if ($occurrences.Count -gt 1) { return (New-PlanResult 'ProductTipConflict') }
@@ -69,7 +68,7 @@ function New-UserTipPlan {
     if ($targets.Count -ne 1) { return (New-PlanResult 'AmbiguousSimplifiedChinese') }
     $index=$targets[0]
     $next=Copy-Snapshot $Snapshot
-    $next.Languages[$index].InputMethodTips=@($next.Languages[$index].InputMethodTips)+@($script:ProductTip)
+    $next.Languages[$index].InputMethodTips=@($next.Languages[$index].InputMethodTips)+@((Get-HagemiProductTip))
     return (New-PlanResult 'AppendPlanned' $index $next)
 }
 function New-EnsureResult($Status,$Attempted=$false,$Wrote=$false) {
@@ -81,7 +80,7 @@ function New-EnsureResult($Status,$Attempted=$false,$Wrote=$false) {
     }
 }
 function Invoke-EnsureUserTip {
-    param([Parameter(Mandatory=$true)]$Adapter,[string]$ProductTip=$script:ProductTip)
+    param([Parameter(Mandatory=$true)]$Adapter,[string]$ProductTip=(Get-HagemiProductTip))
     # Adapter must accept immutable baseline + expected append, check actual full
     # state and machine registration *at commit*, then return one of:
     # Applied, Conflict, RegistrationNotVerified, NotSupported. All non-Applied
@@ -111,7 +110,7 @@ function Invoke-EnsureUserTip {
     }
     try { $after=$Adapter.ReadSnapshot() }
     catch { return (New-EnsureResult 'ReadBackFailed' $true $true) }
-    if (-not (Test-ValidSnapshot $after) -or (ConvertTo-CanonicalSnapshot $after) -cne $expected) {
+    if (-not (Test-ValidSnapshot $after) -or -not [string]::Equals((ConvertTo-CanonicalSnapshot $after),$expected,[StringComparison]::Ordinal)) {
         return (New-EnsureResult 'ReadBackMismatch' $true $true)
     }
     return (New-EnsureResult 'Appended' $true $true)

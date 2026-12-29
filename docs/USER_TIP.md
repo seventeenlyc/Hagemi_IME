@@ -9,4 +9,4 @@ The snapshot is a **projection** (DefaultTip + ordered LanguageTag and InputMeth
 
 `Success` is true only for Appended and AlreadyPresent. `WriteAttempted` indicates conditional adapter invocation; `WroteList` is null if the write outcome is unknown (including exceptions after partial side effects). No automatic rollback/overwrite follows an ambiguous result. Real device, actual Windows API, current-user enablement, and first-run integration remain unverified.
 
-Hosted Windows PowerShell 5.1 and 7 run 18 synthetic scenarios; no real host registry, language list, default IME, or user files are modified. Product data directory remains `%APPDATA%\HagemiIME\Rime`, separate from original Weasel.
+Hosted Windows PowerShell 5.1 and 7 run 22 synthetic scenarios; no real host registry, language list, default IME, or user files are modified. Product data directory remains `%APPDATA%\HagemiIME\Rime`, separate from original Weasel.

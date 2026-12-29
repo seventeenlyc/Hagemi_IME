@@ -69,8 +69,8 @@ function New-MockAdapter {
     $adapter | Add-Member -MemberType ScriptMethod -Name CompareAndAppend -Value {
         param($baseline,$newSnapshot)
         if ($null -ne $this.State.OnBeforeSecondRead) { & $this.State.OnBeforeSecondRead $this.State }
-        if (-not $this.State.RegistrationVerified) { return 'RegistrationNotVerified' }
-        if ((ConvertTo-CanonicalSnapshot $this.State.Snapshot) -cne (ConvertTo-CanonicalSnapshot $baseline)) {
+        if ($this.State.RegistrationVerified -isnot [bool] -or -not $this.State.RegistrationVerified) { return 'RegistrationNotVerified' }
+        if (-not [string]::Equals((ConvertTo-CanonicalSnapshot $this.State.Snapshot),(ConvertTo-CanonicalSnapshot $baseline),[StringComparison]::Ordinal)) {
             return 'Conflict'
         }
         $this.State.WriteCount++
@@ -283,8 +283,48 @@ Run-Test '18_throw_after_commit_is_indeterminate' {
     Assert-True ($r.Status -ceq 'WriteOutcomeUnknown' -and $r.WriteAttempted -and $null -eq $r.WroteList) 'False no-write claim'
     Assert-True ($a.State.Snapshot.Languages[0].InputMethodTips.Count -eq 2) 'Fixture did not commit'
 }
+Run-Test '19_caller_variable_cannot_change_fixed_product_identity' {
+    $saved=$script:productTip
+    try {
+        $script:productTip=$msPinyin
+        $snap=[pscustomobject]@{DefaultTip=$null; Languages=@([pscustomobject]@{LanguageTag='zh-CN'; InputMethodTips=@()})}
+        $expected='0804:{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}{3B9B8B30-8275-5BD1-93E0-4137ED124492}'
+        Assert-True ([string]::Equals((Get-HagemiProductTip),$expected,[StringComparison]::Ordinal)) 'Identity polluted'
+        $plan=New-UserTipPlan $snap $true
+        Assert-True ([string]::Equals($plan.ProposedSnapshot.Languages[0].InputMethodTips[0],$expected,[StringComparison]::Ordinal)) 'Wrong TIP planned'
+        Assert-True ((New-UserTipPlan $snap $true $msPinyin).Status -ceq 'InvalidProductTip') 'Wrong TIP accepted'
+    } finally { $script:productTip=$saved }
+}
+Run-Test '20_ordinal_snapshot_compare_rejects_ignorable_unicode' {
+    $snap=[pscustomobject]@{DefaultTip=$null; Languages=@([pscustomobject]@{LanguageTag='zh-CN'; InputMethodTips=@($msPinyin)})}
+    $a=New-MockAdapter $snap -OnBeforeSecondRead {
+        param($st)
+        $st.Snapshot.Languages[0].InputMethodTips[0]=[string]$st.Snapshot.Languages[0].InputMethodTips[0]+[char]0x00AD
+    }
+    $r=Invoke-EnsureUserTip $a
+    Assert-True ($r.Status -ceq 'ConcurrencyConflict' -and $a.State.WriteCount -eq 0) 'Ordinal change not seen'
+    $b=New-MockAdapter $snap -OnReadBack {
+        param($st)
+        $s=Copy-Snapshot $st.Snapshot
+        $s.Languages[0].InputMethodTips[0]=[string]$s.Languages[0].InputMethodTips[0]+[char]0x00AD
+        return $s
+    }
+    Assert-True ((Invoke-EnsureUserTip $b).Status -ceq 'ReadBackMismatch') 'Ordinal read-back mismatch missed'
+}
+Run-Test '21_string_registration_at_commit_refused' {
+    $snap=[pscustomobject]@{DefaultTip=$null; Languages=@([pscustomobject]@{LanguageTag='zh-CN'; InputMethodTips=@($msPinyin)})}
+    $a=New-MockAdapter $snap -OnBeforeSecondRead {param($st) $st.RegistrationVerified='false'}
+    $r=Invoke-EnsureUserTip $a
+    Assert-True ($r.Status -ceq 'RegistrationNotVerified' -and $a.State.WriteCount -eq 0) 'Truthy string accepted'
+}
+Run-Test '22_duplicate_across_language_entries_refused' {
+    $snap=[pscustomobject]@{DefaultTip=$null; Languages=@(
+        [pscustomobject]@{LanguageTag='zh-CN'; InputMethodTips=@($productTip)},
+        [pscustomobject]@{LanguageTag='en-US'; InputMethodTips=@($productTip)})}
+    Assert-True ((New-UserTipPlan $snap $true).Status -ceq 'ProductTipConflict') 'Global duplicate accepted'
+}
 Write-Host "SUMMARY: passed=$passed failed=$failed"
-if ($failed -gt 0 -or $passed -ne 18) {
+if ($failed -gt 0 -or $passed -ne 22) {
     exit 1
 }
 exit 0
