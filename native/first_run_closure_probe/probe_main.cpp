@@ -1,0 +1,67 @@
+// Hosted-only evidence probe. The actual installed launcher and service are
+// not replaced by this test. No mutation, no process termination.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <iostream>
+#include <string_view>
+#include "../HagemiRegistrationObserver.hpp"
+#include "../first_run/ordinary_runtime.hpp"
+#include "installer_session/windows_runtime_ready_guard.hpp"
+#ifndef HAGEMI_HOSTED_FIRST_RUN_CLOSURE
+#error Hosted fixture only
+#endif
+namespace session=hagemi::installer_session;
+namespace reg=hagemi::installer_registration_native;
+namespace gate=hagemi::runtime_gate;
+namespace fs=std::filesystem;
+using first_run::Handle;
+constexpr std::string_view expected=HAGEMI_CANDIDATE_DIGEST;
+
+std::optional<DWORD> ready_pid(const std::wstring& pipe,const fs::path& image){
+  DWORD pid=0;
+  {
+    Handle c(CreateFileW(pipe.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+          SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
+    if(!c.valid()||!GetNamedPipeServerProcessId(c.value,&pid)||!pid)return std::nullopt;
+  }
+  if(!first_run::actual_service_ready(pipe,pid,image))return std::nullopt;
+  return pid;
+}
+int wmain(int argc,wchar_t** argv){
+  if(argc!=2||!session::runtime_guard_detail::ordinary_medium()||
+     !session::program_files_detail::native_amd64())return 2;
+  const std::wstring_view verb(argv[1]);
+  if(verb!=L"--absent"&&verb!=L"--present"&&verb!=L"--ready")return 2;
+  auto parent=session::ProgramFilesParent::open();if(!parent)return 3;
+  const auto marker=parent->path()/L"HagemiIME"/L"runtime-ready.v1";
+  auto proof=session::WindowsRuntimeReadyGuard::open();
+  if(verb==L"--absent"){
+    if(proof)return 10;
+    DWORD a=GetFileAttributesW(marker.c_str()),e=GetLastError();
+    return a==INVALID_FILE_ATTRIBUTES&&(e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND)?0:10;
+  }
+  if(!proof)return 11;
+  const auto* active=proof->generation().held_root_path();
+  const auto* digest=proof->generation().held_manifest_digest();
+  if(!active||!digest||*digest!=expected||proof->generation().manifest().files.size()!=91)return 12;
+  if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 13;
+  struct Uninit{~Uninit(){CoUninitialize();}} uninit;
+  reg::WindowsRegistrationObserver observer(*active);
+  if(observer.inspect_first_run()==reg::WindowsRegistrationObserver::FirstRunRegistration::unknown)return 14;
+  if(verb==L"--present")return 0;
+  auto t=first_run::user_tree(false);
+  if(!t||!first_run::configs_present(*t)||!first_run::build_present(*t))return 15;
+  auto name=first_run::pipe_name();if(!name)return 16;
+  auto image=*active/L"x64"/L"WeaselServer.exe";
+  auto pid=ready_pid(*name,image);if(!pid)return 17;
+  // Gate conflict must be real, not a process-name heuristic. No maintenance
+  // message is sent by the probe; acquiring would mean the service is wrong.
+  auto g=gate::Gate::open_current_user();if(!g)return 18;
+  if(g->begin_maintenance_admission()!=gate::Result::acquired)return 19;
+  if(g->try_maintenance_resource()!=gate::Result::busy)return 19;
+  if(!g->release())return 19;
+  const auto after=ready_pid(*name,image);if(!after||*after!=*pid)return 20;
+  std::cout<<*pid<<'\n';
+  return 0;
+}
