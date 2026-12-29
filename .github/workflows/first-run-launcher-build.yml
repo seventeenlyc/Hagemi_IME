@@ -1,7 +1,7 @@
 name: Hosted ordinary first-run launcher candidate compile
 on:
   push:
-    branches: ["ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER", "ai/HAGEMI-IME-085-NATIVE-SEED-GATE"]
+    branches: ["ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER", "ai/HAGEMI-IME-085-NATIVE-SEED-GATE", "ai/HAGEMI-IME-086-LEGACY-RUNTIME-GATE"]
     paths:
       - "native/first_run/**"
       - "scripts/enable_installed_tip.ps1"
@@ -16,7 +16,7 @@ permissions:
   contents: read
 jobs:
   first-run-build:
-    if: (github.ref == 'refs/heads/ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || github.ref == 'refs/heads/ai/HAGEMI-IME-085-NATIVE-SEED-GATE') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || github.head_ref == 'ai/HAGEMI-IME-085-NATIVE-SEED-GATE'))
+    if: (github.ref == 'refs/heads/ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || github.ref == 'refs/heads/ai/HAGEMI-IME-085-NATIVE-SEED-GATE' || github.ref == 'refs/heads/ai/HAGEMI-IME-086-LEGACY-RUNTIME-GATE') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || github.head_ref == 'ai/HAGEMI-IME-085-NATIVE-SEED-GATE' || github.head_ref == 'ai/HAGEMI-IME-086-LEGACY-RUNTIME-GATE'))
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
