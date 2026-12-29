@@ -1,7 +1,7 @@
 name: Hosted shared runtime gate primitive
 on:
   push:
-    branches: ["ai/HAGEMI-IME-084A-RUNTIME-GATE"]
+    branches: ["ai/HAGEMI-IME-084A-RUNTIME-GATE", "ai/HAGEMI-IME-085-NATIVE-SEED-GATE"]
     paths:
       - "src/runtime_gate/**"
       - "tests/test_windows_runtime_gate.cpp"
@@ -16,7 +16,7 @@ permissions:
   contents: read
 jobs:
   gate:
-    if: github.ref == 'refs/heads/ai/HAGEMI-IME-084A-RUNTIME-GATE' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-084A-RUNTIME-GATE')
+    if: (github.ref == 'refs/heads/ai/HAGEMI-IME-084A-RUNTIME-GATE' || github.ref == 'refs/heads/ai/HAGEMI-IME-085-NATIVE-SEED-GATE') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'ai/HAGEMI-IME-084A-RUNTIME-GATE' || github.head_ref == 'ai/HAGEMI-IME-085-NATIVE-SEED-GATE'))
     runs-on: windows-2022
     timeout-minutes: 12
     steps:

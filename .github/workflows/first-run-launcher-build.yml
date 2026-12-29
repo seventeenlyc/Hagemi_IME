@@ -1,7 +1,7 @@
 name: Hosted ordinary first-run launcher candidate compile
 on:
   push:
-    branches: ["ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER"]
+    branches: ["ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER", "ai/HAGEMI-IME-085-NATIVE-SEED-GATE"]
     paths:
       - "native/first_run/**"
       - "scripts/enable_installed_tip.ps1"
@@ -16,7 +16,7 @@ permissions:
   contents: read
 jobs:
   first-run-build:
-    if: github.ref == 'refs/heads/ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER')
+    if: (github.ref == 'refs/heads/ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || github.ref == 'refs/heads/ai/HAGEMI-IME-085-NATIVE-SEED-GATE') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || github.head_ref == 'ai/HAGEMI-IME-085-NATIVE-SEED-GATE'))
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -58,6 +58,10 @@ jobs:
           try {
             foreach($config in @('Debug','Release')){
               $test=Join-Path $root "$config/first_run_profile_tree_test.exe"
+              $seedRoot=Join-Path $fixture "seed-$config"
+              New-Item -ItemType Directory -Path $seedRoot | Out-Null
+              & $test --seed-fixture $seedRoot
+              if($LASTEXITCODE -ne 0){throw "Native seed resource fixture failed: $config"}
               & $test $profileRoot
               if($LASTEXITCODE -ne 0){throw 'Valid existing profile rejected'}
               foreach($kind in @('HardLink','SymbolicLink','Junction')){

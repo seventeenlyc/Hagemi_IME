@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include "../HagemiProductIdentity.hpp"
+#include "runtime_gate/windows_runtime_gate.hpp"
 namespace first_run {
 using hagemi::installer_root::detail::Handle;
 using hagemi::installer_root::detail::canonical_handle;
@@ -26,7 +27,7 @@ inline bool make_dir(UserTree& t,const fs::path& p){
   if(!CreateDirectoryW(p.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return false;
   return hold_dir(t,p);
 }
-inline std::optional<UserTree> user_tree(){
+inline std::optional<UserTree> user_tree(bool create){
   PWSTR raw=nullptr;
   if(FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&raw))||!raw)return std::nullopt;
   fs::path parent(raw);CoTaskMemFree(raw);
@@ -36,7 +37,9 @@ inline std::optional<UserTree> user_tree(){
   for(const auto& part:parent.relative_path()){
     current/=part;if(!hold_dir(t,current))return std::nullopt;
   }
-  if(!make_dir(t,parent/L"HagemiIME")||!make_dir(t,t.rime))return std::nullopt;
+  if(create){
+    if(!make_dir(t,parent/L"HagemiIME")||!make_dir(t,t.rime))return std::nullopt;
+  }else if(!hold_dir(t,parent/L"HagemiIME")||!hold_dir(t,t.rime))return std::nullopt;
   return std::optional<UserTree>(std::move(t));
 }
 inline bool nonempty_compiled(const fs::path& p){
@@ -187,24 +190,42 @@ inline bool deploy_preflight(const fs::path& active,UserTree& t,const std::wstri
   return profile_tree_safe(t.rime)&&no_other_runtime(active)&&
       pipe_state(pipe,0,active/L"x64"/L"WeaselServer.exe")==Pipe::absent;
 }
-inline bool seed_and_deploy(const fs::path& active,UserTree& t,const std::wstring& pipe){
-  if(!deploy_preflight(active,t,pipe))return false;
-  auto ps=system_powershell();if(!ps)return false;
-  const auto runtime=active/L"x64",seed=runtime/L"first_run"/L"initialize_rime_defaults.ps1";
-  // Refuse obvious reparse targets before executing tools in the user profile.
-  // The installed seed performs its own held-directory/no-replace checks.
-  for(const auto name:{L"default.custom.yaml",L"luna_pinyin.custom.yaml"}){
-    const auto file=t.rime/name;if(!missing(file)&&!regular_file(file))return false;
+// The caller owns the actual maintenance resource throughout this in-process
+// write. No separate PowerShell writer can survive a parent crash without a
+// lease. Existing bytes (even an empty file) are never replaced.
+inline bool seed_missing_file(const fs::path& dir,const wchar_t* name,std::string_view bytes){
+  const auto target=dir/name;
+  if(!missing(target))return regular_file(target);
+  GUID id{};if(FAILED(CoCreateGuid(&id)))return false;
+  wchar_t guid[40]{};if(!StringFromGUID2(id,guid,40))return false;
+  const auto temp=dir/(std::wstring(L".hagemi-seed-")+guid+L".tmp");
+  bool flushed=false;
+  {
+    Handle f(CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+    if(!f.valid())return false;
+    DWORD n=0;
+    flushed=WriteFile(f.value,bytes.data(),static_cast<DWORD>(bytes.size()),&n,nullptr)&&
+      n==bytes.size()&&FlushFileBuffers(f.value);
   }
-  if(!missing(t.rime/L"build")){
-    UserTree check{t.roaming,t.rime,{}};if(!hold_dir(check,t.rime/L"build"))return false;
-  }
-  if(!run(*ps,L"-NoLogo -NoProfile -NonInteractive -File \""+seed.wstring()+L"\" -UserDataRoot \""+t.rime.wstring()+L"\"",runtime,45000))return false;
-  // Re-check after seed, immediately before starting deployer. All cooperating
-  // launchers hold the cross-session per-SID mutex; legacy tray/TSF entry points
-  // are not controlled by this candidate and must be integrated before rollout.
+  // No MOVEFILE_REPLACE_EXISTING: preserve even an independently created winner.
+  if(flushed&&MoveFileExW(temp.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH))return regular_file(target);
+  const auto err=GetLastError();
+  if(!DeleteFileW(temp.c_str()))return false;
+  return flushed&&(err==ERROR_ALREADY_EXISTS||err==ERROR_FILE_EXISTS)&&regular_file(target);
+}
+inline bool seed_defaults_locked(UserTree& t,const hagemi::runtime_gate::Gate& owner){
+  if(!owner.owns_maintenance_for(t.rime)||!profile_tree_safe(t.rime))return false;
+  constexpr std::string_view ascii="patch:\n  ascii_composer/switch_key/Shift_L: commit_code\n  ascii_composer/switch_key/Shift_R: commit_code\n";
+  constexpr std::string_view simplified="patch:\n  switches/@2/reset: 1\n";
+  return seed_missing_file(t.rime,L"default.custom.yaml",ascii)&&
+      seed_missing_file(t.rime,L"luna_pinyin.custom.yaml",simplified)&&configs_present(t);
+}
+inline bool deploy_after_seed(const fs::path& active,UserTree& t,const std::wstring& pipe){
+  // No parent resource lease is held while waiting for Deployer. It must
+  // acquire its own resource in the subsequent legacy integration slice.
+  // Until all actual writers/services participate this remains compile-only.
   return configs_present(t)&&deploy_preflight(active,t,pipe)&&
-      run(runtime/L"WeaselDeployer.exe",L"/deploy",runtime,65000)&&build_present(t);
+      run(active/L"x64"/L"WeaselDeployer.exe",L"/deploy",active/L"x64",65000)&&build_present(t);
 }
 inline bool enable_tip(const fs::path& active){
   auto ps=system_powershell();if(!ps)return false;

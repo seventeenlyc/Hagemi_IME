@@ -109,16 +109,25 @@ int wmain(int argc,wchar_t** argv){
   if(argc==2)return live_first_run()?0:56; // Read-only child check while entry is live.
   auto profile_lock=lock_first_run(true);if(!profile_lock)return 55;
   auto lock=lock_first_run();if(!lock)return 55;
-  auto t=first_run::user_tree();if(!t)return 61;
   auto name=first_run::pipe_name();if(!name)return 62;
   const auto server=active/L"x64"/L"WeaselServer.exe";
   const auto initial=first_run::pipe_state(*name,0,server);
   if(initial==first_run::Pipe::foreign||initial==first_run::Pipe::busy)return 63;
+  std::optional<UserTree> t;
   if(initial==first_run::Pipe::absent){
-    if(!first_run::seed_and_deploy(active,*t,*name))return 64;
-  }else if(!first_run::configs_present(*t)||!first_run::build_present(*t)){
+    auto gate=hagemi::runtime_gate::Gate::open_current_user();if(!gate)return 61;
+    if(gate->try_acquire(hagemi::runtime_gate::Role::maintenance)!=hagemi::runtime_gate::Result::acquired)return 55;
+    t=first_run::user_tree(true);if(!t)return 61;
+    if(!first_run::deploy_preflight(active,*t,*name)||!first_run::seed_defaults_locked(*t,*gate))return 64;
+    if(!gate->release())return 64;
+    gate.reset();
+    if(!first_run::deploy_after_seed(active,*t,*name))return 64;
+  }else{
+    t=first_run::user_tree(false);if(!t)return 61;
+    if(!first_run::configs_present(*t)||!first_run::build_present(*t)){
     // Do not deploy against a running service or attempt to terminate it.
     return 65;
+    }
   }
   if(!verified()||!first_run::enable_tip(active)||!verified())return 66;
   // Reuse a verified same-user/same-session server. If absent, start exactly
