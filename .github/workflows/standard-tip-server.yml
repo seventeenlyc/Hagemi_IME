@@ -1,0 +1,152 @@
+name: Hosted actual standard-account installed TIP and server
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-081-STANDARD-TIP-SERVER"]
+    paths:
+      - "scripts/prepare_first_run_payload.py"
+      - "tests/test_prepare_first_run_payload.py"
+      - "scripts/generate_embedded_setup.py"
+      - "tests/test_embedded_payload_profile.py"
+      - "native/setup_embedded/**"
+      - "tests/test_hosted_embedded_setup.ps1"
+      - "native/standard_runtime_probe/**"
+      - "scripts/test_standard_tip_server.ps1"
+      - "scripts/test_installed_tip_child.ps1"
+      - "scripts/standard_account_launcher.cs"
+      - ".github/workflows/standard-tip-server.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/prepare_first_run_payload.py"
+      - "tests/test_prepare_first_run_payload.py"
+      - "scripts/generate_embedded_setup.py"
+      - "tests/test_embedded_payload_profile.py"
+      - "native/setup_embedded/**"
+      - "tests/test_hosted_embedded_setup.ps1"
+      - "native/standard_runtime_probe/**"
+      - "scripts/test_standard_tip_server.ps1"
+      - "scripts/test_installed_tip_child.ps1"
+      - "scripts/standard_account_launcher.cs"
+      - ".github/workflows/standard-tip-server.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-081-STANDARD-TIP-SERVER' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-081-STANDARD-TIP-SERVER')
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      BASE_SHA: 8a35c3de0619beaa0cbc4a1105d615318ca2bed6ea35f298b216b85cdd6f36fa
+      PREVIEW_SHA256: 8ed5f2fc881c4bdf5740393c3cfdf6097b694d346fbd358571ba49f8ddbea6ef
+    steps:
+      - name: Checkout exact review revision and pinned runtime source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base="$RUNNER_TEMP/hagemi-first-run-source"
+          git init --object-format=sha256 "$base"
+          git -C "$base" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$base" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$base" checkout --detach FETCH_HEAD
+          test "$(git -C "$base" rev-parse HEAD)" = "$BASE_SHA"
+          # Runtime archive was built with the hosted runner's ordinary checkout
+          # settings; reproduce them for the full runtime audit. Independently
+          # read the same commit with canonical Git bytes for PS module staging.
+          modules="$RUNNER_TEMP/hagemi-first-run-modules"
+          git init --object-format=sha256 "$modules"
+          git -C "$modules" config core.autocrlf false
+          git -C "$modules" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$modules" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$modules" checkout --detach FETCH_HEAD
+          test "$(git -C "$modules" rev-parse HEAD)" = "$BASE_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Pure candidate transformation regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/test_prepare_first_run_payload.py
+          python -O tests/test_prepare_first_run_payload.py
+          python tests/test_embedded_payload_profile.py
+          python -O tests/test_embedded_payload_profile.py
+      - name: Download exact previously verified main preview
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: preview-8a35c3de0619beaa0cbc4a1105d615318ca2bed6ea35f298b216b85cdd6f36fa
+          run-id: 52499596354
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-first-run-archive
+      - name: Prepare exact real-runtime candidate, no installer execution
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-archive/HagemiIME-preview-8a35c3de0619-windows-x86-x64.zip'
+          $base=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-source'
+          $modules=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-modules'
+          $out=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-candidate'
+          $evidence=python scripts/prepare_first_run_payload.py --zip $zip --expected-zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --repo-root $base --module-repo-root $modules --destination $out
+          if($LASTEXITCODE -ne 0){throw 'Actual runtime preparation failed'}
+          $report=$evidence | ConvertFrom-Json
+          if($report.scope -cne 'first_run_candidate_staging_only' -or
+             $report.commit -cne $env:BASE_SHA -or $report.runtime_zip_sha256 -cne $env:PREVIEW_SHA256 -or
+             $report.asset_count -ne 89 -or $report.runtime_asset_count -ne 85 -or
+             $report.first_run_modules.Count -ne 4 -or
+             $report.first_run_entry_installed -isnot [bool] -or $report.first_run_entry_installed -or
+             $report.installer_executed -isnot [bool] -or $report.installer_executed -or
+             $report.production_release_ready -isnot [bool] -or $report.production_release_ready -or
+             $report.public_release_allowed -isnot [bool] -or $report.public_release_allowed -or
+             (Get-FileHash -LiteralPath (Join-Path $out 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $report.registered_candidate_manifest_sha256) {
+            throw 'Candidate scope or manifest readback mismatch'
+          }
+          foreach($module in $report.first_run_modules){
+            $a=Join-Path $modules $module.source_path
+            $b=Join-Path $out $module.target_path
+            if((Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash.ToLowerInvariant() -cne $module.sha256 -or
+               (Get-FileHash -LiteralPath $b -Algorithm SHA256).Hash.ToLowerInvariant() -cne $module.sha256 -or
+               (Get-Item -LiteralPath $b).Length -ne $module.size_bytes){
+              throw 'First-run module readback mismatch'
+            }
+          }
+          Write-Output $evidence
+          Write-Output 'Actual 85 runtime members plus 4 exact same-commit first-run modules, candidate 89/89 verified; no installer execution PASS'
+
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+
+      - name: Compile exact hosted-only setup and actual standard account probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $stage=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-candidate'
+          $resources=Join-Path $env:RUNNER_TEMP 'hagemi-081-resources'
+          $setup=Join-Path $env:RUNNER_TEMP 'hagemi-081-setup'
+          $probe=Join-Path $env:RUNNER_TEMP 'hagemi-081-probe'
+          $manifest=Join-Path $stage 'generation.manifest'
+          if((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant() -cne '0a164bde73159f73f14b14b343135afeef69c85235a8947190c6c95931abbbad'){throw 'Exact candidate manifest mismatch'}
+          python scripts/generate_embedded_setup.py --verified-payload $stage --output $resources --profile first-run-candidate
+          if($LASTEXITCODE -ne 0){throw 'Resource generation failed'}
+          cmake -S native/setup_embedded -B $setup -A x64 -DHAGEMI_HOSTED_SETUP_TEST=ON "-DHAGEMI_EMBEDDED_RESOURCE_DIR=$($resources.Replace('\','/'))"
+          if($LASTEXITCODE -ne 0){throw 'Hosted setup configuration failed'}
+          cmake -S native/standard_runtime_probe -B $probe -A x64 -DHAGEMI_STANDARD_RUNTIME_PROBE=ON -DHAGEMI_HOSTED_SEED_DEPLOY=ON -DHAGEMI_HOSTED_TIP_SERVER=ON
+          if($LASTEXITCODE -ne 0){throw 'Probe configuration failed'}
+          foreach($config in @('Debug','Release')){
+            cmake --build $setup --config $config --parallel 2
+            if($LASTEXITCODE -ne 0){throw "Hosted setup build failed: $config"}
+            cmake --build $probe --config $config --parallel 2
+            if($LASTEXITCODE -ne 0){throw "Hosted probe build failed: $config"}
+          }
+      - name: Exercise installed seed, deploy, targeted TIP and same-user server readiness
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($config in @('Debug','Release')){
+            ./scripts/test_standard_tip_server.ps1 -Config $config
+            if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw "Standard seed deploy failed: $config"}
+          }
