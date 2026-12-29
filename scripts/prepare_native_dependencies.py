@@ -23,6 +23,47 @@ BOOST = "boost_1_84_0.7z"
 RIME_ARCHES = ("x86", "x64")
 DEFAULT_RECIPES = ("bopomofo", "cangjie", "essay", "luna-pinyin", "prelude", "stroke", "terra-pinyin")
 
+# Product projection of the fixed rime-prelude default. The original remains
+# pinned in native-dependencies.lock.json and its license remains packaged.
+# quick5 is not present in the locked 68-member distribution.
+DEFAULT_SCHEMA_PROJECTION = {
+    "source_repo": "rime/rime-prelude",
+    "source_commit": "f84155789a78912f7b7dada7549618a7146345b7",
+    "source_blob": "b8d53af25d9fbc088ee1d4b780b7e6fafe3e6aa9",
+    "source_size": 1932,
+    "remove_schema": "quick5",
+    "output_size": 1913,
+    "output_sha256": "b25d7a2e4e51062dec16fa5bff67307001ae19232de496274b97dfbc63abfb14",
+}
+DEFAULT_SCHEMA_IDS = ("luna_pinyin", "bopomofo", "cangjie5", "stroke", "terra_pinyin")
+
+
+def validate_default_schema_list(raw, available_names):
+    # Deliberately accepts only the simple exact list shape in the pinned
+    # source. Any new upstream structure must be reviewed, not guessed.
+    blocks = re.findall(rb"(?m)^schema_list:\n((?:  - schema: [a-z0-9_]+\n)+)", raw)
+    if len(blocks) != 1 or raw.count(b"\nschema_list:") != 1:
+        raise ValueError("unsupported default schema_list shape")
+    names = tuple(x.decode("ascii") for x in re.findall(rb"(?m)^  - schema: ([a-z0-9_]+)$", blocks[0]))
+    if names != DEFAULT_SCHEMA_IDS or any(n + ".schema.yaml" not in available_names for n in names):
+        raise ValueError("default schema_list does not match the packaged schemas")
+
+
+def project_default_schema(raw, available_names):
+    pin = DEFAULT_SCHEMA_PROJECTION
+    if len(raw) != pin["source_size"] or hashlib.sha1(
+            f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest() != pin["source_blob"]:
+        raise ValueError("pinned upstream default schema source mismatch")
+    line = b"  - schema: quick5\n"
+    if raw.count(line) != 1:
+        raise ValueError("pinned quick5 line mismatch")
+    result = raw.replace(line, b"", 1)
+    if len(result) != pin["output_size"] or hashlib.sha256(result).hexdigest() != pin["output_sha256"]:
+        raise ValueError("product default schema projection mismatch")
+    validate_default_schema_list(result, available_names)
+    return result
+
+
 
 def run(args, *, cwd=None, **kwargs):
     return subprocess.run(args, cwd=cwd, check=True, **kwargs)
@@ -221,6 +262,16 @@ def install_data(vendor, stage, recipes):
         collect_recipe(recipe, stage, data)
     if not all(regular_file(data / name) for name in ("essay.txt", "default.yaml", "luna_pinyin.schema.yaml")):
         raise ValueError("Missing default Rime data; refusing unpinned upstream fallback")
+    prelude = next(r for r in recipes if r["repo"] == DEFAULT_SCHEMA_PROJECTION["source_repo"])
+    default_entries = [f for f in prelude["files"] if f["path"] == "default.yaml"]
+    pin = DEFAULT_SCHEMA_PROJECTION
+    if (prelude["commit"] != pin["source_commit"] or len(default_entries) != 1
+            or default_entries[0]["blob"] != pin["source_blob"] or default_entries[0]["size"] != pin["source_size"]):
+        raise ValueError("product default source lock mismatch")
+    default_path = data / "default.yaml"
+    projected = project_default_schema(default_path.read_bytes(), {f.name for f in data.iterdir() if regular_file(f)})
+    default_path.write_bytes(projected)
+    print("Verified product default schema closure: 5/5 supported primary schemas; quick5 excluded")
     publications = [(f, vendor / "output" / "data" / f.name) for f in sorted(data.iterdir())]
     for name, target in (("LICENSE.txt", "LICENSE.txt"), ("README.md", "README.txt")):
         publications.append((vendor / name, vendor / "output" / target))

@@ -1,5 +1,14 @@
 {
   "schema_version": 1,
+  "default_schema_projection": {
+    "source_repo": "rime/rime-prelude",
+    "source_commit": "f84155789a78912f7b7dada7549618a7146345b7",
+    "source_blob": "b8d53af25d9fbc088ee1d4b780b7e6fafe3e6aa9",
+    "source_size": 1932,
+    "remove_schema": "quick5",
+    "output_size": 1913,
+    "output_sha256": "b25d7a2e4e51062dec16fa5bff67307001ae19232de496274b97dfbc63abfb14"
+  },
   "opencc_archive_sha256": "07723ebc2936dc0e711ed82551c3590348ebcd70cdf80ac76f3e747b5ddb09cc",
   "opencc": [
     {
