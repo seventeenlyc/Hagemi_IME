@@ -16,7 +16,7 @@ import prepare_first_run_payload as first
 import prepare_installer_generation as pig
 import verify_installer_license_payload as vilp
 from verify_native_msvc_runtime import dynamic_msvc_import
-from preview_dependency_audit import _validate_dll_name
+from preview_dependency_audit import SYSTEM_DLL_ALLOWLIST, _validate_dll_name
 
 WRAPPER = "scripts/enable_installed_tip.ps1"
 LAUNCHER = "HagemiIME-FirstRun.exe"
@@ -26,6 +26,9 @@ SOURCES = ("native/first_run/first_run_main.cpp",
 SYSTEM_DLLS = frozenset(("kernel32.dll", "kernelbase.dll", "ntdll.dll",
     "advapi32.dll", "bcrypt.dll", "ole32.dll", "oleaut32.dll", "shell32.dll",
     "shlwapi.dll", "user32.dll", "ucrtbase.dll", "combase.dll"))
+# Only exact API-set names already approved by the runtime audit.
+API_SET_DLLS = frozenset(n for n in SYSTEM_DLL_ALLOWLIST
+    if n.startswith(("api-ms-win-core-", "api-ms-win-crt-")))
 LAUNCHER_MAX = 32 * 1024 * 1024
 
 def committed_input(repo: Path, commit: str, name: str) -> tuple[dict, bytes]:
@@ -65,8 +68,7 @@ def launcher_bytes(path: Path, expected: str) -> tuple[dict, bytes]:
         raise ValueError("launcher must be a native x64 executable, not DLL")
     deps = pe["imports"]+pe["delay_imports"]
     if not deps or any(not _validate_dll_name(n)[0] or dynamic_msvc_import(n) or
-           (n.lower() not in SYSTEM_DLLS and
-            not n.lower().startswith(("api-ms-win-core-","api-ms-win-crt-")))
+           n.lower() not in SYSTEM_DLLS | API_SET_DLLS
            for n in deps):
         raise ValueError("launcher has undeclared or dynamic MSVC import")
     return {"target_path":"x64/"+LAUNCHER,"sha256":expected,"size_bytes":len(raw),

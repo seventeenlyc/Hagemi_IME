@@ -79,7 +79,9 @@ class LauncherPayloadTests(unittest.TestCase):
                 self.check_fail()
 
     def test_external_or_debug_msvc_import(self):
-        for raw in (exe(imports=["arbitrary.dll"]),exe(delay=["vcruntime140d.dll"])):
+        for raw in (exe(imports=["arbitrary.dll"]),exe(delay=["vcruntime140d.dll"]),
+                    exe(imports=["api-ms-win-core-hagemi-fake-l1-1-0.dll"]),
+                    exe(delay=["api-ms-win-crt-hagemi-fake-l1-1-0.dll"])):
             with self.subTest(raw=raw[:10]):
                 self.launcher.write_bytes(raw)
                 self.sha=launcher.first.digest(raw)
