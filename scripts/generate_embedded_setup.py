@@ -49,12 +49,17 @@ def quote_rc(path: Path) -> str:
     return '"' + value.replace('\\', '/') + '"'
 
 def emit(source: Path, destination: Path, *, first_run: bool = False,
-         launcher_manifest: str | None = None) -> None:
-    launcher_candidate = launcher_manifest is not None
-    if launcher_candidate and (first_run or not re.fullmatch(r"[0-9a-f]{64}", launcher_manifest)
-                               or launcher_manifest in {FIRST_RUN_MANIFEST, payload.REGISTERED_MANIFEST}):
-        raise ValueError("explicit independently produced hosted launcher manifest required")
-    expected = launcher_manifest if launcher_candidate else FIRST_RUN_MANIFEST if first_run else payload.REGISTERED_MANIFEST
+         launcher_manifest: str | None = None, owner_launcher_manifest: str | None = None) -> None:
+    owner_launcher_candidate = owner_launcher_manifest is not None
+    hosted_launcher_candidate = launcher_manifest is not None
+    launcher_candidate = hosted_launcher_candidate or owner_launcher_candidate
+    if hosted_launcher_candidate and owner_launcher_candidate:
+        raise ValueError("hosted and owner launcher resource profiles are mutually exclusive")
+    selected = owner_launcher_manifest if owner_launcher_candidate else launcher_manifest
+    if launcher_candidate and (first_run or not re.fullmatch(r"[0-9a-f]{64}", selected)
+                               or selected in {FIRST_RUN_MANIFEST, payload.REGISTERED_MANIFEST}):
+        raise ValueError("explicit independently produced launcher manifest required")
+    expected = selected if launcher_candidate else FIRST_RUN_MANIFEST if first_run else payload.REGISTERED_MANIFEST
     raw, records = payload.read_manifest(source, expected)
     verified_profile(records, first_run, launcher_candidate=launcher_candidate)
     if payload.digest(raw) != expected:
@@ -75,7 +80,8 @@ def emit(source: Path, destination: Path, *, first_run: bool = False,
         "namespace hagemi::setup_embedded::generated {",
         "struct Entry{unsigned id;std::string_view path;std::uint64_t size;std::string_view sha;};",
         f'inline constexpr std::string_view manifest_digest="{expected}";',
-        f"inline constexpr bool hosted_launcher_candidate={str(launcher_candidate).lower()};",
+        f"inline constexpr bool hosted_launcher_candidate={str(hosted_launcher_candidate).lower()};",
+        f"inline constexpr bool owner_launcher_candidate={str(owner_launcher_candidate).lower()};",
         f"inline constexpr unsigned manifest_id={MANIFEST_ID};",
         f"inline constexpr std::array<Entry,{len(records)}> entries{{{{",
         *rows, "}};", "}", "",
@@ -88,13 +94,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--verified-payload",type=Path,required=True)
     parser.add_argument("--output",type=Path,required=True)
-    parser.add_argument("--profile", choices=("historical", "first-run-candidate", "hosted-launcher-candidate"), default="historical")
+    parser.add_argument("--profile", choices=("historical", "first-run-candidate", "hosted-launcher-candidate", "owner-launcher-candidate"), default="historical")
     parser.add_argument("--expected-launcher-manifest")
+    parser.add_argument("--expected-owner-launcher-manifest")
     args=parser.parse_args()
     if (args.profile == "hosted-launcher-candidate") != (args.expected_launcher_manifest is not None):
         parser.error("hosted launcher mode requires a separately supplied exact manifest digest")
+    if (args.profile == "owner-launcher-candidate") != (args.expected_owner_launcher_manifest is not None):
+        parser.error("owner launcher mode requires a separately supplied exact manifest digest")
     emit(args.verified_payload,args.output,first_run=args.profile=="first-run-candidate",
-         launcher_manifest=args.expected_launcher_manifest)
+         launcher_manifest=args.expected_launcher_manifest, owner_launcher_manifest=args.expected_owner_launcher_manifest)
 
 if __name__ == "__main__":
     main()

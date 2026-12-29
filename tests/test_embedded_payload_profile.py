@@ -76,7 +76,44 @@ class Profiles(unittest.TestCase):
             header=(out/"payload_resources.hpp").read_text()
             self.assertIn("std::array<Entry,91>",header)
             self.assertIn("hosted_launcher_candidate=true",header)
+            self.assertIn("owner_launcher_candidate=false",header)
             self.assertEqual(len((out/"payload.rc").read_text().splitlines()),92)
+
+    def test_owner_launcher_profile_is_distinct_and_exact(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/"source";root.mkdir()
+            rows=build_records(g.LAUNCHER_EXTRAS)
+            for row in rows:
+                p=root/row["target_path"];p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_bytes(row["target_path"].encode("ascii"))
+            raw=g.payload.serialize(rows);(root/"generation.manifest").write_bytes(raw)
+            digest=g.payload.digest(raw)
+            out=Path(td)/"owner"
+            for options in (dict(owner_launcher_manifest="0"*64),
+                            dict(owner_launcher_manifest=g.FIRST_RUN_MANIFEST),
+                            dict(owner_launcher_manifest=digest,launcher_manifest=digest),
+                            dict(owner_launcher_manifest=digest,first_run=True)):
+                with self.assertRaises(ValueError):
+                    g.emit(root,out,**options)
+                self.assertFalse(out.exists())
+            g.emit(root,out,owner_launcher_manifest=digest)
+            header=(out/"payload_resources.hpp").read_text()
+            self.assertIn("std::array<Entry,91>",header)
+            self.assertIn("hosted_launcher_candidate=false",header)
+            self.assertIn("owner_launcher_candidate=true",header)
+            self.assertEqual(len((out/"payload.rc").read_text().splitlines()),92)
+
+    def test_owner_success_message_only_for_91_member_profile(self):
+        # Legacy 85-member owner build also defines HAGEMI_OWNER_TRIAL_BUILD.
+        # The launcher instruction must be selected only by the narrower 91-member flag.
+        import re
+        source=(Path(__file__).resolve().parents[1]/"native/trial_bootstrap/bootstrap_main.cpp").read_text(encoding="utf-8")
+        match=re.search(r"if\(choice==IDYES\)\s*MessageBoxW\(nullptr,\s*#ifdef (\w+)\s*(.*?)#else\s*(.*?)#endif",source,re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(1),"HAGEMI_OWNER_LAUNCHER_TRIAL_BUILD")
+        self.assertIn("HagemiIME-FirstRun.exe",match.group(2))
+        self.assertNotIn("HagemiIME-FirstRun.exe",match.group(3))
+        self.assertIn("普通用户",match.group(3))
 
     def test_fixed_manifest_modes_are_distinct(self):
         self.assertNotEqual(g.FIRST_RUN_MANIFEST,g.payload.REGISTERED_MANIFEST)
