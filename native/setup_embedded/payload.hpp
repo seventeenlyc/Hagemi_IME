@@ -43,13 +43,24 @@ inline bool resource_matches(Resource r,std::uint64_t size,std::string_view sha)
   return r.bytes&&r.size==size&&hagemi::installer_payload::detail::parse(sha,expected)&&
          hash_resource(r,actual)&&actual==expected;
 }
+// Explicit, independently pinned preview profiles. Never infer an accepted
+// inventory count from generated entries or a caller-supplied digest.
+inline constexpr std::string_view kHistoricalManifest="22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257";
+inline constexpr std::string_view kFirstRunCandidateManifest="0a164bde73159f73f14b14b343135afeef69c85235a8947190c6c95931abbbad";
+inline constexpr std::size_t kExpectedMemberCount=
+    generated::manifest_digest==kHistoricalManifest?85:
+    generated::manifest_digest==kFirstRunCandidateManifest?89:0;
+#if defined(HAGEMI_OWNER_TRIAL_BUILD)
+static_assert(generated::manifest_digest==kHistoricalManifest,
+              "First-run candidate is hosted test only; owner build requires real startup acceptance");
+#endif
 inline std::optional<Manifest> validate_embedded(){
   const auto m=resource(generated::manifest_id);
   Digest expected{};
   if(!m.bytes||!m.size||m.size>kMaxManifestBytes||
      !hagemi::installer_payload::detail::parse(generated::manifest_digest,expected))return std::nullopt;
   auto manifest=win_detail::authenticated_manifest(std::string_view(m.bytes,m.size),expected);
-  if(!manifest||manifest->files.size()!=85||manifest->files.size()!=generated::entries.size())return std::nullopt;
+  if(!kExpectedMemberCount||!manifest||manifest->files.size()!=kExpectedMemberCount||manifest->files.size()!=generated::entries.size())return std::nullopt;
   for(size_t k=0;k<manifest->files.size();++k){
     const auto& file=manifest->files[k];
     const auto& row=generated::entries[k];

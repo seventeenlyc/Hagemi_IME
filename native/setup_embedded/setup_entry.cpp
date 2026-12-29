@@ -239,7 +239,7 @@ int invoke_fixed_setup(Action action){
     if(!hosted_test()||!session::program_files_detail::native_amd64())return static_cast<int>(Exit::denied);
     const auto manifest=se::validate_embedded();
     if(!manifest)return static_cast<int>(Exit::blocked);
-    if(action==Action::verify){std::cout<<"Embedded preview 85/85 resources authenticated; no installation\n";return 0;}
+    if(action==Action::verify){std::cout<<"Embedded preview "<<manifest->files.size()<<'/'<<se::kExpectedMemberCount<<" resources authenticated; no installation\n";return 0;}
     if(!session::program_files_detail::elevated_installer())return static_cast<int>(Exit::denied);
     const HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     if(FAILED(hr))return static_cast<int>(Exit::denied);
