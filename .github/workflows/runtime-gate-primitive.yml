@@ -55,7 +55,7 @@ jobs:
             cmake --build (Join-Path $out 'build') --config $config --parallel 2
             if($LASTEXITCODE -ne 0){throw "$config build failed"}
             $exe=Join-Path $out "build/$config/gate_fixture.exe"
-            & $exe
+            & $exe --fixture-root $out
             if($LASTEXITCODE -ne 0){throw "$config fixture failed"}
             Write-Output "Actual $config Windows lock fixture PASS"
           }

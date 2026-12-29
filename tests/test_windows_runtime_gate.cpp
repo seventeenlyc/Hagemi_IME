@@ -48,9 +48,13 @@ int child(int argc,wchar_t** argv){
 }
 void expect(const fs::path& root,const wchar_t* role,DWORD code){auto c=start(root,role);check(wait(c)==code,"cross-process lease result");}
 int wmain(int argc,wchar_t** argv){
-  if(argc>1){if(std::wstring(argv[1])==L"--fixture-child")return child(argc,argv);return 98;}
+  if(argc>1&&std::wstring(argv[1])==L"--fixture-child")return child(argc,argv);
+  if(argc!=3||std::wstring(argv[1])!=L"--fixture-root")return 98;
   try{
-    const auto root=fs::temp_directory_path()/(L"HagemiGateFixture-"+guid());
+    // The runner provides a dedicated directory, not a short TEMP alias.
+    const fs::path parent(argv[2]);
+    check(gate::detail::safe_absolute(parent),"fixture root not fully qualified");
+    const auto root=parent/(L"HagemiGateFixture-"+guid());
     check(fs::create_directory(root),"create isolated root");
     const auto product=root/L"HagemiIME";
     const auto lock=product/L".hagemi-runtime-gate-v1.lock";
@@ -99,9 +103,25 @@ int wmain(int argc,wchar_t** argv){
     // File name cases are confined to this isolated fixture after all leases.
     const auto sentinel=root/L"outside.txt";{std::ofstream f(sentinel,std::ios::binary);f<<"sentinel";}
     check(fs::remove(lock),"fixture reset");
-    check(CreateHardLinkW(lock.c_str(),sentinel.c_str(),nullptr)!=FALSE,"hard link fixture");
+    const auto empty=root/L"outside-empty.lock";{std::ofstream f(empty,std::ios::binary);}
+    check(CreateHardLinkW(lock.c_str(),empty.c_str(),nullptr)!=FALSE,"hard link fixture");
+    {
+      Handle h(CreateFileW(lock.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+      BY_HANDLE_FILE_INFORMATION info{};
+      check(h.valid()&&GetFileInformationByHandle(h.value,&info)&&info.nNumberOfLinks==2,
+        "fixture has exactly two links");
+    }
+    check(fs::file_size(lock)==0,"hard link fixture is empty");
     check(!gate::Gate::open_isolated_fixture(root),"hard link refused");
-    check(fs::remove(lock),"remove fixture link");
+    check(fs::remove(empty),"remove second fixture link");
+    {
+      auto single=gate::Gate::open_isolated_fixture(root);
+      check(bool(single),"single-link zero-byte control accepted");
+      check(single->try_acquire(gate::Role::maintenance)==gate::Result::acquired&&single->release(),
+        "single-link zero-byte control lease");
+    }
+    check(fs::remove(lock),"remove fixture file");
     {std::ofstream f(lock,std::ios::binary);f<<"invalid";}
     check(!gate::Gate::open_isolated_fixture(root),"nonempty gate refused");check(fs::remove(lock),"delete fixture file");
     check(fs::remove(product),"remove empty fixture product");

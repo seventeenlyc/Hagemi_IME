@@ -7,6 +7,9 @@
 #include <shlobj.h>
 #include <memory>
 #include <vector>
+#ifdef HAGEMI_RUNTIME_GATE_TEST_ONLY
+#include <cstdio>
+#endif
 #include "installer_root/windows_protected_root.hpp"
 
 namespace hagemi::runtime_gate {
@@ -18,6 +21,15 @@ namespace hagemi::runtime_gate {
 enum class Role { maintenance, service };
 enum class Result { acquired, busy, unavailable };
 namespace detail {
+inline void fixture_diagnostic(const char* stage) noexcept {
+#ifdef HAGEMI_RUNTIME_GATE_TEST_ONLY
+  const auto error=GetLastError();
+  std::fprintf(stderr,"gate fixture: %s (Win32 last-error %lu; validation failures may not set it)\n",
+    stage,static_cast<unsigned long>(error));
+#else
+  (void)stage;
+#endif
+}
 using installer_root::detail::Handle;
 using installer_root::detail::Path;
 using installer_root::detail::canonical_handle;
@@ -104,14 +116,14 @@ class Gate final {
  private:
   Gate():file_(INVALID_HANDLE_VALUE){}
   static std::unique_ptr<Gate> open_beneath(const detail::Path& root){
-    if(!detail::safe_absolute(root))return {};
+    if(!detail::safe_absolute(root)){detail::fixture_diagnostic("root shape");return {};}
     std::unique_ptr<Gate> result(new Gate);
     auto current=root.root_path();
     for(const auto& part:root.relative_path()){
       current/=part;if(!result->hold_dir(current))return {};
     }
     const auto product=root/L"HagemiIME";
-    if(!CreateDirectoryW(product.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return {};
+    if(!CreateDirectoryW(product.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS){detail::fixture_diagnostic("create product directory");return {};}
     if(!result->hold_dir(product))return {};
     const auto path=product/L".hagemi-runtime-gate-v1.lock";
     // No FILE_SHARE_DELETE: path stays attached to the live lock. No writes
@@ -119,14 +131,16 @@ class Gate final {
     result->file_=detail::Handle(CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,
       FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
     LARGE_INTEGER size{};
-    if(!result->file_.valid()||!detail::canonical_handle(result->file_.value,path,false)||
-        !GetFileSizeEx(result->file_.value,&size)||size.QuadPart!=0)return {};
+    if(!result->file_.valid()){detail::fixture_diagnostic("open lock file");return {};}
+    if(!detail::canonical_handle(result->file_.value,path,false)){detail::fixture_diagnostic("canonical lock file");return {};}
+    if(!GetFileSizeEx(result->file_.value,&size)||size.QuadPart!=0){detail::fixture_diagnostic("lock file size");return {};}
     return result;
   }
   bool hold_dir(const detail::Path& path){
     detail::Handle h(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
       nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
-    if(!h.valid()||!detail::canonical_handle(h.value,path,true))return false;
+    if(!h.valid()){detail::fixture_diagnostic("open directory");return false;}
+    if(!detail::canonical_handle(h.value,path,true)){detail::fixture_diagnostic("canonical directory");return false;}
     parents_.push_back(std::move(h));return true;
   }
   bool release_admission() noexcept {
