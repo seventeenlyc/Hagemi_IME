@@ -10,7 +10,8 @@ if ($root -cne (Resolve-Path $env:GITHUB_WORKSPACE).Path) { throw 'Wrong workspa
 if (-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5) { throw 'x64 Windows PowerShell 5.1 required for International cmdlets' }
 Import-Module International -ErrorAction Stop
 . (Join-Path $root 'scripts/ensure_user_tip.ps1')
-$fixedTip=Get-HagemiProductTip
+$fixedTip='0804:{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}{3B9B8B30-8275-5BD1-93E0-4137ED124492}'
+if (-not [string]::Equals((Get-HagemiProductTip),$fixedTip,[StringComparison]::Ordinal)) { throw 'Independent product identity mismatch' }
 $apiTip='0x'+$fixedTip
 $archive=Join-Path $env:RUNNER_TEMP 'hagemi-tip-artifact/HagemiIME-preview-3b7ac90c35f3-windows-x86-x64.zip'
 $expectedSha='bfe50e5436e17dceefc66c3ac31be95297aee1a05a682052efe1bd4c2e7ebffc'
@@ -46,19 +47,37 @@ namespace HagemiTipFixture {
   [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet=CharSet.Unicode)]
   [return: MarshalAs(UnmanagedType.Bool)]
   delegate bool Install(string profile,uint flags);
+  public static int NativeCalls {get;private set;}
   public static bool Change(string tip, uint flags) {
+   if(!String.Equals(tip,"0x0804:{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}{3B9B8B30-8275-5BD1-93E0-4137ED124492}",StringComparison.Ordinal) ||
+      (flags!=0 && flags!=0x80)) throw new ArgumentException("Unapproved fixture identity or flags.");
    // Microsoft Learn specifies BOOL return; restrict loader search to System32.
    IntPtr module=LoadLibraryExW("input.dll",IntPtr.Zero,0x00000800);
    if(module==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
    try {
     IntPtr fn=GetProcAddress(module,"InstallLayoutOrTip");
     if(fn==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
+    NativeCalls++;
     return ((Install)Marshal.GetDelegateForFunctionPointer(fn,typeof(Install)))(tip,flags);
    } finally {FreeLibrary(module);}
   }
  }
 }
 '@
+foreach($badTip in @(
+    '0x0409:{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}{3B9B8B30-8275-5BD1-93E0-4137ED124492}',
+    '0x0804:{00000000-0000-0000-0000-000000000000}{3B9B8B30-8275-5BD1-93E0-4137ED124492}',
+    '0x0804:{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}{00000000-0000-0000-0000-000000000000}'
+)){
+    $rejected=$false
+    try{[void][HagemiTipFixture.InputApi]::Change($badTip,0)}
+    catch [System.Management.Automation.MethodInvocationException]{
+        if($_.Exception.InnerException -is [ArgumentException]){$rejected=$true}else{throw}
+    }
+    if(-not $rejected){throw 'Invalid fixture product identity not rejected'}
+}
+if([HagemiTipFixture.InputApi]::NativeCalls -ne 0){throw 'Invalid identity called native API'}
+Write-Host 'Independent identity mismatch cases rejected before native invocation PASS'
 function Get-Override {
     $value=Get-WinDefaultInputMethodOverride
     if ($null -eq $value) { return $null }
@@ -145,7 +164,34 @@ $dll64=Join-Path $work 'weaselx64.dll'
 $dll32=Join-Path $work 'weasel.dll'
 $env:TEXTSERVICE_PROFILE='hans'
 $env:HAGEMI_LOCAL_MOCK_PREVIEW='0'
-$regAttempt64=$false;$regAttempt32=$false;$fixtureChanged=$false;$enableAttempt=$false
+function Restore-OriginalListAndAssert {
+    if(-not (EqualSnapshot (Get-FullSnapshot) $original)){
+        Set-WinUserLanguageList -LanguageList $originalList -Force
+    }
+    if(-not (EqualSnapshot (Get-FullSnapshot) $original)){throw 'Fixture original language list or default override not restored after unregister'}
+    AssertProductAbsent
+}
+# Explicit negative cleanup case: registration succeeds, then initialization aborts.
+$failureAttempt64=$false;$failureAttempt32=$false;$controlled=$false
+try{
+    $failureAttempt64=$true;RunReg $reg64 $dll64 $false
+    $failureAttempt32=$true;RunReg $reg32 $dll32 $false
+    Assert-RegisteredProduct Registry64 $dll64
+    Assert-RegisteredProduct Registry32 $dll32
+    throw 'Controlled registration-complete fixture failure'
+}catch{
+    if($_.Exception.Message -ceq 'Controlled registration-complete fixture failure'){$controlled=$true}
+    else{throw}
+}finally{
+    $errors=@()
+    if($failureAttempt32){try{RunReg $reg32 $dll32 $true}catch{$errors+=($_.Exception.Message)}}
+    if($failureAttempt64){try{RunReg $reg64 $dll64 $true}catch{$errors+=($_.Exception.Message)}}
+    try{Restore-OriginalListAndAssert}catch{$errors+=($_.Exception.Message)}
+    if($errors.Count){throw ('Controlled cleanup failed: '+($errors -join '; '))}
+}
+if(-not $controlled){throw 'Negative cleanup did not reach controlled failure'}
+Write-Host 'Controlled failure immediately after registration restored original state PASS'
+$regAttempt64=$false;$regAttempt32=$false;$enableAttempt=$false
 try {
     $regAttempt64=$true;RunReg $reg64 $dll64 $false
     $regAttempt32=$true;RunReg $reg32 $dll32 $false
@@ -162,7 +208,6 @@ try {
         }
     }
     # This full-list setter is exclusively fixture preparation, never the proposed product adapter.
-    $fixtureChanged=$true
     Set-WinUserLanguageList -LanguageList $fixture -Force
     $before=Get-FullSnapshot
     if(ContainsProduct $before){throw 'Fixture failed to remove product before probe'}
@@ -176,7 +221,7 @@ try {
     $enableAttempt=$true
     # Single fixed product only. flags=0: no default, no cleanup, no other TIPs.
     $ok=[HagemiTipFixture.InputApi]::Change($apiTip,0)
-    if(-not $ok){throw 'InstallLayoutOrTip returned FALSE'}
+    if(-not $ok -or [HagemiTipFixture.InputApi]::NativeCalls -ne 1){throw 'InstallLayoutOrTip returned FALSE or unexpected invocation count'}
     $after=$null;$verified=$false
     for($i=0;$i -lt 20;$i++){
         $after=Get-FullSnapshot
@@ -203,15 +248,9 @@ try {
         try { if(-not [HagemiTipFixture.InputApi]::Change($apiTip,0x80)){throw 'Owned profile cleanup returned FALSE'} }
         catch {$failures+=($_.Exception.Message)}
     }
-    if($fixtureChanged){
-        try {
-            Set-WinUserLanguageList -LanguageList $originalList -Force
-            if(-not (EqualSnapshot (Get-FullSnapshot) $original)){throw 'Fixture original language list or default override not restored'}
-        } catch {$failures+=($_.Exception.Message)}
-    }
     if($regAttempt32){try{RunReg $reg32 $dll32 $true}catch{$failures+=($_.Exception.Message)}}
     if($regAttempt64){try{RunReg $reg64 $dll64 $true}catch{$failures+=($_.Exception.Message)}}
-    try{AssertProductAbsent}catch{$failures+=($_.Exception.Message)}
+    try{Restore-OriginalListAndAssert}catch{$failures+=($_.Exception.Message)}
     if($failures.Count){throw ('Fixture cleanup failed: '+($failures -join '; '))}
     Write-Host 'Fixture list restored and both product registry views absent PASS'
 }
