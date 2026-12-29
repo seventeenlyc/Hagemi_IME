@@ -5,12 +5,16 @@ on:
     paths:
       - "scripts/ensure_user_tip.ps1"
       - "tests/test_ensure_user_tip.ps1"
+      - "scripts/enable_user_tip_targeted.ps1"
+      - "tests/test_enable_user_tip_targeted.ps1"
       - ".github/workflows/user-tip-ci.yml"
   pull_request:
     branches: [main]
     paths:
       - "scripts/ensure_user_tip.ps1"
       - "tests/test_ensure_user_tip.ps1"
+      - "scripts/enable_user_tip_targeted.ps1"
+      - "tests/test_enable_user_tip_targeted.ps1"
       - ".github/workflows/user-tip-ci.yml"
 permissions:
   contents: read
@@ -41,7 +45,9 @@ jobs:
           $env:TEMP=$env:RUNNER_TEMP
           $env:TMP=$env:RUNNER_TEMP
           & ./tests/test_ensure_user_tip.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell regression failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell conditional append regression failed' }
+          & ./tests/test_enable_user_tip_targeted.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell targeted append regression failed' }
       - name: PowerShell 7 isolated user TIP
         shell: pwsh
         run: |
@@ -49,4 +55,6 @@ jobs:
           $env:TEMP=$env:RUNNER_TEMP
           $env:TMP=$env:RUNNER_TEMP
           & ./tests/test_ensure_user_tip.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'PowerShell regression failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'PowerShell conditional append regression failed' }
+          & ./tests/test_enable_user_tip_targeted.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'PowerShell targeted append regression failed' }

@@ -79,7 +79,7 @@ try {
     New-Item -ItemType Directory -Path $out | Out-Null
     Set-FixtureAcl $out $sid $true
     $sid.Value | Set-Content -LiteralPath (Join-Path $work 'fixture.sid') -Encoding Ascii
-    foreach($file in @('test_user_tip_standard_child.ps1','user_tip_standard_fixture.ps1','ensure_user_tip.ps1')){
+    foreach($file in @('test_user_tip_standard_child.ps1','user_tip_standard_fixture.ps1','ensure_user_tip.ps1','enable_user_tip_targeted.ps1','user_tip_targeted_windows.ps1')){
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $work $file)
     }
     $payload=Join-Path $work 'payload'
