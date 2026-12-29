@@ -330,7 +330,8 @@ Copy-Item -LiteralPath $dll32 -Destination $renamed32
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
 if ((Run-RegistrationFixture $fixtureExe @('register')) -ne 65) { throw 'Fixture guard failed' }
 if ((Run-RegistrationFixture $fixtureExe @('observe-active')) -ne 65) { throw 'Active observer fixture guard failed' }
-foreach ($verb in @('observe-active','register-active','unregister-active')) {
+if ((Run-RegistrationFixture $fixtureExe @('observe-first-run')) -ne 65) { throw 'First-run observer fixture guard failed' }
+foreach ($verb in @('observe-active','observe-first-run','register-active','unregister-active')) {
     if ((Run-RegistrationFixture $prodExe @($verb)) -ne 64) { throw "Production active fixture verb accepted: $verb" }
 }
 foreach ($verb in @('register','unregister')) {
@@ -440,6 +441,71 @@ function Assert-ActiveUserShadowRefused {
     }
     Assert-CleanRegistration
 }
+
+function Assert-FirstRunObservation {
+    param([string]$Expected,[int]$Code)
+    $actual=Run-RegistrationFixture $fixtureExe @('observe-first-run')
+    $out=(Get-Content -LiteralPath (Join-Path $installFixture 'fixture-stdout.txt') -Raw).Trim()
+    if($actual -ne $Code -or $out -cne $Expected){throw "Unexpected ordinary first-run registration state: $out ($actual)"}
+}
+function Test-FirstRunProfileGuard {
+    Assert-FirstRunObservation 'registered_no_override' 0
+    $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,[Microsoft.Win32.RegistryView]::Registry64)
+    $path="Software\Microsoft\CTF\TIP\$clsid"
+    $profileId='{3B9B8B30-8275-5BD1-93E0-4137ED124492}'
+    $root=$null;$langs=$null;$language=$null;$leaf=$null
+    try{
+        $root=[HagemiFixtureNewRegistryKey]::CreateNew($base,$path,[Microsoft.Win32.RegistryView]::Registry64)
+        if($null -eq $root){throw 'Product current-user root was not new'}
+        $langs=$root.CreateSubKey('LanguageProfile')
+        $language=$langs.CreateSubKey('0x00000804')
+        $leaf=$language.CreateSubKey($profileId)
+        $leaf.SetValue('Enable',0,[Microsoft.Win32.RegistryValueKind]::DWord)
+        Assert-FirstRunObservation 'registered_disabled' 0
+        Assert-ActiveObservation 'owned' 'owned' 'unknown' 66
+        $leaf.SetValue('Enable',1,[Microsoft.Win32.RegistryValueKind]::DWord)
+        Assert-FirstRunObservation 'unknown' 66
+        $leaf.SetValue('Enable','0',[Microsoft.Win32.RegistryValueKind]::String)
+        Assert-FirstRunObservation 'unknown' 66
+        $leaf.SetValue('Enable',0,[Microsoft.Win32.RegistryValueKind]::DWord)
+        $leaf.SetValue('Unexpected',0,[Microsoft.Win32.RegistryValueKind]::DWord)
+        try{Assert-FirstRunObservation 'unknown' 66}finally{$leaf.DeleteValue('Unexpected',$false)}
+        $extra=$leaf.CreateSubKey('Unexpected')
+        $extra.Dispose()
+        try{Assert-FirstRunObservation 'unknown' 66}finally{$leaf.DeleteSubKey('Unexpected',$false)}
+        Assert-FirstRunObservation 'registered_disabled' 0
+        # Current-user COM shadow is never accepted, even with a legitimate TIP.
+        $shadowPath="Software\Classes\CLSID\$clsid"
+        $shadow=[HagemiFixtureNewRegistryKey]::CreateNew($base,$shadowPath,[Microsoft.Win32.RegistryView]::Registry64)
+        if($null -eq $shadow){throw 'Product COM shadow not new'}
+        try{Assert-FirstRunObservation 'unknown' 66}
+        finally{
+            $ownedEmpty=$shadow.SubKeyCount -eq 0 -and $shadow.ValueCount -eq 0
+            $shadow.Dispose()
+            if(-not $ownedEmpty){throw 'Unexpected COM shadow mutation; preserve fixture'}
+            $base.DeleteSubKey($shadowPath,$false)
+        }
+        Assert-FirstRunObservation 'registered_disabled' 0
+    }finally{
+        # Delete only the newly created four-node fixture in reverse order;
+        # never erase an unexpected key or any other input method state.
+        if($null -ne $leaf){
+            $owned=$leaf.SubKeyCount -eq 0 -and $leaf.ValueCount -eq 1 -and
+                $leaf.GetValueKind('Enable') -eq [Microsoft.Win32.RegistryValueKind]::DWord -and $leaf.GetValue('Enable') -ceq 0
+            $leaf.Dispose()
+            if(-not $owned){throw 'Unexpected profile leaf; preserve fixture'}
+            $language.DeleteSubKey($profileId,$false)
+        }
+        if($null -ne $language){$owned=$language.SubKeyCount -eq 0 -and $language.ValueCount -eq 0;$language.Dispose();if(-not $owned){throw 'Unexpected language fixture state'};$langs.DeleteSubKey('0x00000804',$false)}
+        if($null -ne $langs){$owned=$langs.SubKeyCount -eq 0 -and $langs.ValueCount -eq 0;$langs.Dispose();if(-not $owned){throw 'Unexpected language root fixture state'};$root.DeleteSubKey('LanguageProfile',$false)}
+        if($null -ne $root){$owned=$root.SubKeyCount -eq 0 -and $root.ValueCount -eq 0;$root.Dispose();if(-not $owned){throw 'Unexpected product TIP root fixture state'};$base.DeleteSubKey($path,$false)}
+        $base.Dispose()
+    }
+    Assert-FirstRunObservation 'registered_no_override' 0
+    Assert-ActiveObservation 'owned' 'owned' 'owned' 0
+    Write-Host 'First-run product profile exact disabled shape, malformed negatives and strict privileged refusal PASS'
+}
+
 $env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
 try {
     Require-Code (Run-RegistrationFixture $fixtureExe @('status')) 'Initial clean registration status'
@@ -498,6 +564,7 @@ try {
     Assert-RegisteredDll 'Registry64' $active64
     Assert-RegisteredDll 'Registry32' $active32
     Assert-ActiveObservation 'owned' 'owned' 'owned' 0
+    Test-FirstRunProfileGuard
     Require-Code (Run-RegistrationFixture $fixtureExe @('unregister-active') 120) 'Active slot paired unregistration fixture'
     Assert-CleanRegistration
     Assert-ActiveObservation 'absent' 'absent' 'absent' 0
