@@ -1,0 +1,97 @@
+name: First-run candidate payload evidence
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-073-FIRST-RUN-PAYLOAD"]
+    paths:
+      - "scripts/prepare_first_run_payload.py"
+      - "tests/test_prepare_first_run_payload.py"
+      - ".github/workflows/first-run-payload-candidate.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/prepare_first_run_payload.py"
+      - "tests/test_prepare_first_run_payload.py"
+      - ".github/workflows/first-run-payload-candidate.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      BASE_SHA: 8a35c3de0619beaa0cbc4a1105d615318ca2bed6ea35f298b216b85cdd6f36fa
+      PREVIEW_SHA256: 8ed5f2fc881c4bdf5740393c3cfdf6097b694d346fbd358571ba49f8ddbea6ef
+    steps:
+      - name: Checkout exact review revision and pinned runtime source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base="$RUNNER_TEMP/hagemi-first-run-source"
+          git init --object-format=sha256 "$base"
+          git -C "$base" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$base" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$base" checkout --detach FETCH_HEAD
+          test "$(git -C "$base" rev-parse HEAD)" = "$BASE_SHA"
+          # Runtime archive was built with the hosted runner's ordinary checkout
+          # settings; reproduce them for the full runtime audit. Independently
+          # read the same commit with canonical Git bytes for PS module staging.
+          modules="$RUNNER_TEMP/hagemi-first-run-modules"
+          git init --object-format=sha256 "$modules"
+          git -C "$modules" config core.autocrlf false
+          git -C "$modules" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$modules" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$modules" checkout --detach FETCH_HEAD
+          test "$(git -C "$modules" rev-parse HEAD)" = "$BASE_SHA"
+      - name: Pure candidate transformation regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/test_prepare_first_run_payload.py
+          python -O tests/test_prepare_first_run_payload.py
+      - name: Download exact previously verified main preview
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: preview-8a35c3de0619beaa0cbc4a1105d615318ca2bed6ea35f298b216b85cdd6f36fa
+          run-id: 52499596354
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-first-run-archive
+      - name: Prepare exact real-runtime candidate, no installer execution
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-archive/HagemiIME-preview-8a35c3de0619-windows-x86-x64.zip'
+          $base=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-source'
+          $modules=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-modules'
+          $out=Join-Path $env:RUNNER_TEMP 'hagemi-first-run-candidate'
+          $evidence=python scripts/prepare_first_run_payload.py --zip $zip --expected-zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --repo-root $base --module-repo-root $modules --destination $out
+          if($LASTEXITCODE -ne 0){throw 'Actual runtime preparation failed'}
+          $report=$evidence | ConvertFrom-Json
+          if($report.scope -cne 'first_run_candidate_staging_only' -or
+             $report.commit -cne $env:BASE_SHA -or $report.runtime_zip_sha256 -cne $env:PREVIEW_SHA256 -or
+             $report.asset_count -ne 89 -or $report.runtime_asset_count -ne 85 -or
+             $report.first_run_modules.Count -ne 4 -or
+             $report.first_run_entry_installed -isnot [bool] -or $report.first_run_entry_installed -or
+             $report.installer_executed -isnot [bool] -or $report.installer_executed -or
+             $report.production_release_ready -isnot [bool] -or $report.production_release_ready -or
+             $report.public_release_allowed -isnot [bool] -or $report.public_release_allowed -or
+             (Get-FileHash -LiteralPath (Join-Path $out 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $report.registered_candidate_manifest_sha256) {
+            throw 'Candidate scope or manifest readback mismatch'
+          }
+          foreach($module in $report.first_run_modules){
+            $a=Join-Path $modules $module.source_path
+            $b=Join-Path $out $module.target_path
+            if((Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash.ToLowerInvariant() -cne $module.sha256 -or
+               (Get-FileHash -LiteralPath $b -Algorithm SHA256).Hash.ToLowerInvariant() -cne $module.sha256 -or
+               (Get-Item -LiteralPath $b).Length -ne $module.size_bytes){
+              throw 'First-run module readback mismatch'
+            }
+          }
+          Write-Output $evidence
+          Write-Output 'Actual 85 runtime members plus 4 exact same-commit first-run modules, candidate 89/89 verified; no installer execution PASS'
