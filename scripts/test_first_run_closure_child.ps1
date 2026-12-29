@@ -73,36 +73,57 @@ try{
     $utf8=[Text.UTF8Encoding]::new($false)
     if($Scenario -ceq 'existing'){
         New-Item -ItemType Directory -Path $profile -Force | Out-Null
-        $default="# Existing fixture config`n"+$default
-        $simplified="# Existing fixture schema`n"+$simplified
+        # Valid choices intentionally differ from the product's two defaults.
+        $default="patch:`n  ascii_composer/switch_key/Shift_L: inline_ascii`n  ascii_composer/switch_key/Shift_R: commit_text`n"
+        $simplified="patch:`n  switches/@2/reset: 0`n"
         [IO.File]::WriteAllText($defaultPath,$default,$utf8)
         [IO.File]::WriteAllText($simplifiedPath,$simplified,$utf8)
         [IO.File]::WriteAllText((Join-Path $profile 'existing-profile-sentinel.txt'),'fixed fixture sentinel',$utf8)
+    }
+    function Assert-PreservedProfile {
+        if([Convert]::ToBase64String([IO.File]::ReadAllBytes($defaultPath)) -cne [Convert]::ToBase64String($utf8.GetBytes($default)) -or
+           [Convert]::ToBase64String([IO.File]::ReadAllBytes($simplifiedPath)) -cne [Convert]::ToBase64String($utf8.GetBytes($simplified))){throw 'Seed/config preservation mismatch'}
+        if($Scenario -ceq 'existing' -and
+           [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $profile 'existing-profile-sentinel.txt'))) -cne [Convert]::ToBase64String($utf8.GetBytes('fixed fixture sentinel'))){throw 'Existing sentinel changed'}
     }
     $stage=34
     Run-Owned $launcher '' 160000
     Assert-State
     if((SnapshotJson) -cne $expectedJson){throw 'Actual first-run changed unrelated language/default metadata'}
-    if([Convert]::ToBase64String([IO.File]::ReadAllBytes($defaultPath)) -cne [Convert]::ToBase64String($utf8.GetBytes($default)) -or
-       [Convert]::ToBase64String([IO.File]::ReadAllBytes($simplifiedPath)) -cne [Convert]::ToBase64String($utf8.GetBytes($simplified))){throw 'Seed/config preservation mismatch'}
-    if($Scenario -ceq 'existing' -and [IO.File]::ReadAllText((Join-Path $profile 'existing-profile-sentinel.txt')) -cne 'fixed fixture sentinel'){throw 'Existing sentinel changed'}
+    Assert-PreservedProfile
     $firstPid=Read-ReadyPid
     $stage=35
     Run-Owned $launcher '' 100000
     Assert-State
     if((Read-ReadyPid) -ne $firstPid -or (SnapshotJson) -cne $expectedJson){throw 'First-run retry failed idempotent TIP and resident service reuse'}
-    if([Convert]::ToBase64String([IO.File]::ReadAllBytes($defaultPath)) -cne [Convert]::ToBase64String($utf8.GetBytes($default)) -or
-       [Convert]::ToBase64String([IO.File]::ReadAllBytes($simplifiedPath)) -cne [Convert]::ToBase64String($utf8.GetBytes($simplified))){throw 'Retry replaced configs'}
+    Assert-PreservedProfile
     $stage=36
-    # Actual installed deployer must acquire resource from the live same-user
-    # service, finish deployment, and let that exact service become ready.
+    # Force a genuine deployment rather than accepting exit code alone.
+    # Only the disposable user's UI config is intentionally edited; the
+    # original two fixture configs and sentinel must remain byte-for-byte.
+    $uiCustom=Join-Path $profile 'weasel.custom.yaml'
+    $uiBuild=Join-Path $profile 'build/weasel.yaml'
+    $beforeBuild=(Get-FileHash -LiteralPath $uiBuild -Algorithm SHA256).Hash
+    $beforeText=[IO.File]::ReadAllText($uiBuild)
+    $expectedFont='(?m)^  font_point: 37\s*$'
+    if($beforeText -cmatch $expectedFont){throw 'Unexpected initial fixture font value'}
+    $uiPatch="patch:`n  style/font_point: 37`n"
+    [IO.File]::WriteAllText($uiCustom,$uiPatch,$utf8)
+    # Negative control: editing an input must not by itself replace the
+    # deployed output. A no-op deployer would fail the postcondition.
+    if((Get-FileHash -LiteralPath $uiBuild -Algorithm SHA256).Hash -cne $beforeBuild -or
+       [IO.File]::ReadAllText($uiBuild) -cmatch $expectedFont -or (Read-ReadyPid) -ne $firstPid){throw 'Negative control or pre-deploy service mismatch'}
     Run-Owned $deployer '/deploy' 65000
+    if((Get-FileHash -LiteralPath $uiBuild -Algorithm SHA256).Hash -ceq $beforeBuild -or
+       [IO.File]::ReadAllText($uiBuild) -cnotmatch $expectedFont -or
+       [Convert]::ToBase64String([IO.File]::ReadAllBytes($uiCustom)) -cne [Convert]::ToBase64String($utf8.GetBytes($uiPatch))){throw 'Actual deploy did not rebuild the changed configuration'}
     $resumed=$false
     for($i=0;$i -lt 40;$i++){
         try{if((Read-ReadyPid) -eq $firstPid){$resumed=$true;break}}catch{}
         Start-Sleep -Milliseconds 250
     }
     if(-not $resumed -or (SnapshotJson) -cne $expectedJson){throw 'Actual maintenance did not restore the same ready service and TIP'}
+    Assert-PreservedProfile
     # Outer parent job cleanup terminates only this owned test tree and
     # confirms its descendants exited before uninstalling.
     exit 0

@@ -13,8 +13,13 @@ profiles, executes the installed first-run binary, checks the untouched
 language metadata and targeted TIP append together with an actual verified
 Rime service readiness reply, verifies exact defaults/old configuration,
 retries without replacing the service, and invokes the actual deployer while
-that service runs. A same-PID readiness response and real resource conflict
-must recur after deployment. The contained process job allows cleanup to
+that service runs. The disposable user changes a separate UI configuration;
+the old compiled output must remain unchanged before deployment and must
+contain the new value afterward, rejecting a no-op deployer. The original
+configuration bytes and sentinel are rechecked at all three stages. A
+same-PID readiness response and real resource conflict must recur after
+deployment. This proves an actual rebuilt output and recovery, but does not
+independently trace the intermediate resource owner. The contained process job allows cleanup to
 terminate only owned descendants, and checked cleanup precedes uninstall.
 
 No actual physical keyboard, cross-session recovery, dictionary-modal crash,

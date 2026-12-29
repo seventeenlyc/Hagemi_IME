@@ -77,7 +77,7 @@ function Exercise([string]$scenario){
             $err=[HagemiStandardLaunch]::ReadEvidence($failure)
             throw "Actual standard first-run scenario $scenario failed exit $rc; $err"
         }
-        Write-Host "Actual standard $scenario: protected 91 generation, production candidate launcher, exact seed/config bytes, simultaneous fixed TIP and verified ready service, same-PID retry and actual deployer maintenance restoration PASS"
+        Write-Host "Actual standard ${scenario}: protected 91 generation, production candidate launcher, exact seed/config bytes, simultaneous fixed TIP and verified ready service, same-PID retry, changed compiled configuration, negative control and actual deployer recovery PASS"
         Write-Host "Actual own contained job descendants exited before uninstall PASS"
     }finally{
         $errors=@()
