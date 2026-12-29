@@ -105,6 +105,13 @@ class Gate final {
     if(!writer&&!release_admission())return Result::unavailable;
     return Result::acquired;
   }
+  // A maintenance owner holds both bytes; bind native writes to the same
+  // product profile whose lock file is held.
+  bool owns_maintenance_for(const detail::Path& rime) const noexcept {
+    try{return file_.valid()&&admission_&&resource_&&
+      installer_root::detail::equal_name(rime.wstring(),(product_/L"Rime").wstring());}
+    catch(...){return false;}
+  }
   bool release() noexcept {
     if(!file_.valid())return false;
     if(resource_){
@@ -123,6 +130,7 @@ class Gate final {
       current/=part;if(!result->hold_dir(current))return {};
     }
     const auto product=root/L"HagemiIME";
+    result->product_=product;
     if(!CreateDirectoryW(product.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS){detail::fixture_diagnostic("create product directory");return {};}
     if(!result->hold_dir(product))return {};
     const auto path=product/L".hagemi-runtime-gate-v1.lock";
@@ -154,6 +162,7 @@ class Gate final {
     // CloseHandle releases residual OS locks even when explicit unlock fails.
     file_=detail::Handle(INVALID_HANDLE_VALUE);resource_=false;admission_=false;
   }
+  detail::Path product_;
   std::vector<detail::Handle> parents_;
   detail::Handle file_;
   bool admission_=false,resource_=false;
