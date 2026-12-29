@@ -55,6 +55,10 @@ public static class HagemiMediumToken {
     Import-Module International -ErrorAction Stop
     . (Join-Path $PSScriptRoot 'ensure_user_tip.ps1')
     . (Join-Path $PSScriptRoot 'user_tip_standard_fixture.ps1')
+    . (Join-Path $PSScriptRoot 'enable_user_tip_targeted.ps1')
+    . (Join-Path $PSScriptRoot 'user_tip_targeted_windows.ps1')
+    Initialize-HagemiTargetedTipApi
+
     if (-not [string]::Equals((Get-HagemiProductTip),$fixedTip,[StringComparison]::Ordinal)){throw 'Product identity mismatch'}
     Assert-RegisteredProduct Registry64 (Join-Path $PSScriptRoot 'payload/weaselx64.dll')
     Assert-RegisteredProduct Registry32 (Join-Path $PSScriptRoot 'payload/weasel.dll')
@@ -115,18 +119,27 @@ namespace HagemiTipFixture {
         if($existing.Count -eq 0){throw 'Need existing Chinese input method'}
         $expected=(FullJson $before)|ConvertFrom-Json
         $expected.Languages[$plan.TargetIndex].InputMethodTips=@($existing)+@($fixedTip)
-        $enableAttempt=$true
-        if(-not [HagemiTipFixture.InputApi]::Change($apiTip,0) -or [HagemiTipFixture.InputApi]::NativeCalls -ne 1){throw 'Target enable failed'}
-        $verified=$false
-        for($i=0;$i -lt 20;$i++){
-            $after=Get-FullSnapshot
-            if(EqualSnapshot $after $expected){$verified=$true;break}
-            Start-Sleep -Milliseconds 250
+        $adapter=[pscustomobject]@{Root=$PSScriptRoot;Calls=0}
+        $adapter|Add-Member ScriptMethod IsRegistrationVerified {
+            Assert-RegisteredProduct Registry64 (Join-Path $this.Root 'payload/weaselx64.dll')
+            Assert-RegisteredProduct Registry32 (Join-Path $this.Root 'payload/weasel.dll')
+            return $true
         }
-        if(-not $verified){throw 'Full metadata/default/append mismatch'}
-        $again=New-UserTipPlan -Snapshot $after -RegistrationVerified $true
-        if($again.Status -cne 'AlreadyPresent' -or $again.ShouldWrite -or
-           [HagemiTipFixture.InputApi]::NativeCalls -ne 1 -or -not (EqualSnapshot (Get-FullSnapshot) $after)){
+        $adapter|Add-Member ScriptMethod ReadSnapshot {return (Get-HagemiFullLanguageSnapshot)}
+        $adapter|Add-Member ScriptMethod AppendFixedProductTip {
+            $this.Calls++
+            return [HagemiImeTargetedTip.Native]::AppendFixedProductTip()
+        }
+        $enableAttempt=$true
+        $result=Invoke-HagemiTargetedUserTip -Adapter $adapter
+        if($result.Status -cne 'Appended' -or -not $result.Success -or
+           $adapter.Calls -ne 1 -or -not (EqualSnapshot (Get-FullSnapshot) $expected)){
+            throw ('Targeted adapter first call failed: '+$result.Status)
+        }
+        $after=Get-FullSnapshot
+        $again=Invoke-HagemiTargetedUserTip -Adapter $adapter
+        if($again.Status -cne 'AlreadyPresent' -or -not $again.Success -or $again.NativeAttempted -or
+           $adapter.Calls -ne 1 -or -not (EqualSnapshot (Get-FullSnapshot) $after)){
             throw 'Idempotent state did not hold'
         }
         Write-Host 'Actual standard-user target-only append, complete list/default preserved, idempotence PASS'

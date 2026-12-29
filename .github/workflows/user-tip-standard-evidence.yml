@@ -1,11 +1,13 @@
 name: Hosted standard user TIP evidence
 on:
   push:
-    branches: ["ai/HAGEMI-IME-069-USER-TIP-STANDARD"]
+    branches: ["ai/HAGEMI-IME-069-USER-TIP-STANDARD", "ai/HAGEMI-IME-070-TARGETED-USER-TIP"]
     paths:
       - "scripts/test_user_tip_standard_user.ps1"
       - "scripts/test_user_tip_standard_child.ps1"
       - "scripts/user_tip_standard_fixture.ps1"
+      - "scripts/enable_user_tip_targeted.ps1"
+      - "scripts/user_tip_targeted_windows.ps1"
       - ".github/workflows/user-tip-standard-evidence.yml"
   pull_request:
     branches: [main]
@@ -13,6 +15,8 @@ on:
       - "scripts/test_user_tip_standard_user.ps1"
       - "scripts/test_user_tip_standard_child.ps1"
       - "scripts/user_tip_standard_fixture.ps1"
+      - "scripts/enable_user_tip_targeted.ps1"
+      - "scripts/user_tip_targeted_windows.ps1"
       - ".github/workflows/user-tip-standard-evidence.yml"
 permissions:
   contents: read
