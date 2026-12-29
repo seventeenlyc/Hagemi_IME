@@ -106,7 +106,7 @@ function ContainsProduct($snap){
     }
     return $false
 }
-function AssertProductAbsent {
+function Get-ProductRegistryState {
     $clsid='{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
     foreach($hive in @('LocalMachine','CurrentUser')){
         foreach($view in @('Registry64','Registry32')){
@@ -115,11 +115,23 @@ function AssertProductAbsent {
             try {
                 foreach($path in @("Software\Classes\CLSID\$clsid","Software\Microsoft\CTF\TIP\$clsid")){
                     $found=$key.OpenSubKey($path)
-                    if($null -ne $found){$found.Dispose();throw 'Pre-existing product registration refused'}
+                    if($null -ne $found){
+                        try { "$hive/$view/$path subkeys=$($found.GetSubKeyNames() -join ',') values=$($found.GetValueNames() -join ',')" }
+                        finally {$found.Dispose()}
+                    }
                 }
             } finally {$key.Dispose()}
         }
     }
+}
+function Show-ProductState([string]$stage){
+    $state=@(Get-ProductRegistryState)
+    if($state.Count -eq 0){Write-Host "$stage : owned registration absent"}
+    else{foreach($item in $state){Write-Host "$stage : $item"}}
+}
+function AssertProductAbsent {
+    $state=@(Get-ProductRegistryState)
+    if($state.Count -ne 0){throw ('Unexpected product registration: '+($state -join '; '))}
 }
 function Assert-RegisteredProduct([string]$view,[string]$dll){
     $clsid='{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
@@ -164,11 +176,17 @@ $dll64=Join-Path $work 'weaselx64.dll'
 $dll32=Join-Path $work 'weasel.dll'
 $env:TEXTSERVICE_PROFILE='hans'
 $env:HAGEMI_LOCAL_MOCK_PREVIEW='0'
-function Restore-OriginalListAndAssert {
+function Restore-OriginalListBeforeUnregister {
     if(-not (EqualSnapshot (Get-FullSnapshot) $original)){
         Set-WinUserLanguageList -LanguageList $originalList -Force
     }
-    if(-not (EqualSnapshot (Get-FullSnapshot) $original)){throw 'Fixture original language list or default override not restored after unregister'}
+    if(-not (EqualSnapshot (Get-FullSnapshot) $original)){throw 'Fixture original language list or default override not restored before unregister'}
+    Show-ProductState 'after fixture list restore, before unregister'
+}
+function Assert-OriginalAfterUnregister {
+    Show-ProductState 'after both unregister operations, before final language read'
+    if(-not (EqualSnapshot (Get-FullSnapshot) $original)){throw 'Fixture original language list or default override drifted after unregister'}
+    Show-ProductState 'after final language read'
     AssertProductAbsent
 }
 # Explicit negative cleanup case: registration succeeds, then initialization aborts.
@@ -184,9 +202,10 @@ try{
     else{throw}
 }finally{
     $errors=@()
+    try{Restore-OriginalListBeforeUnregister}catch{$errors+=($_.Exception.Message)}
     if($failureAttempt32){try{RunReg $reg32 $dll32 $true}catch{$errors+=($_.Exception.Message)}}
     if($failureAttempt64){try{RunReg $reg64 $dll64 $true}catch{$errors+=($_.Exception.Message)}}
-    try{Restore-OriginalListAndAssert}catch{$errors+=($_.Exception.Message)}
+    try{Assert-OriginalAfterUnregister}catch{$errors+=($_.Exception.Message)}
     if($errors.Count){throw ('Controlled cleanup failed: '+($errors -join '; '))}
 }
 if(-not $controlled){throw 'Negative cleanup did not reach controlled failure'}
@@ -248,9 +267,11 @@ try {
         try { if(-not [HagemiTipFixture.InputApi]::Change($apiTip,0x80)){throw 'Owned profile cleanup returned FALSE'} }
         catch {$failures+=($_.Exception.Message)}
     }
-    if($regAttempt32){try{RunReg $reg32 $dll32 $true}catch{$failures+=($_.Exception.Message)}}
-    if($regAttempt64){try{RunReg $reg64 $dll64 $true}catch{$failures+=($_.Exception.Message)}}
-    try{Restore-OriginalListAndAssert}catch{$failures+=($_.Exception.Message)}
+    try{Show-ProductState 'after targeted disable'}catch{$failures+=($_.Exception.Message)}
+    try{Restore-OriginalListBeforeUnregister}catch{$failures+=($_.Exception.Message)}
+    if($regAttempt32){try{RunReg $reg32 $dll32 $true;Show-ProductState 'after x86 unregister'}catch{$failures+=($_.Exception.Message)}}
+    if($regAttempt64){try{RunReg $reg64 $dll64 $true;Show-ProductState 'after x64 unregister'}catch{$failures+=($_.Exception.Message)}}
+    try{Assert-OriginalAfterUnregister}catch{$failures+=($_.Exception.Message)}
     if($failures.Count){throw ('Fixture cleanup failed: '+($failures -join '; '))}
     Write-Host 'Fixture list restored and both product registry views absent PASS'
 }

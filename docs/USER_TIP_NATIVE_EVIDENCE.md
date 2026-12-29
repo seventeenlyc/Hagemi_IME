@@ -23,7 +23,7 @@ documented Windows API against the real product registration.
   Windows runner account only. Physical keyboard, Win+Space presentation,
   user-token lifecycle and actual first-run integration require separate proof.
 
-The fixture independently pins the product GUID and language, rejects wrong identities before native invocation, and checks final restored state after both unregister operations, including a controlled failure after registration.
+The fixture independently pins the product GUID and language, rejects wrong identities before native invocation, and restores the fixture list before unregistering and performs a read-only final snapshot and strict registration absence check after both unregister operations, including a controlled failure after registration.
 
 The native International cmdlets are exercised in Windows PowerShell 5.1. The initial PowerShell 7 run reported a marshaling error before any fixture mutation; do not count it as an API result.
 
