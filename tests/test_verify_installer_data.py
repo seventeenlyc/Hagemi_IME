@@ -11,7 +11,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from verify_installer_data import expected_inventory, load_lock, verify_data
-from prepare_native_dependencies import DEFAULT_RECIPES
+from prepare_native_dependencies import DEFAULT_RECIPES, DEFAULT_SCHEMA_PROJECTION, DEFAULT_SCHEMA_IDS, project_default_schema, validate_default_schema_list
 
 
 def blob(raw):
@@ -185,6 +185,27 @@ class InventoryTests(unittest.TestCase):
             self.skipTest("symlink unavailable")
         with self.assertRaisesRegex(ValueError, "linked"):
             self.run_verify()
+
+    def test_pinned_default_projection_and_closed_schema_list(self):
+        raw = (ROOT / "tests/fixtures/rime-prelude-f841557-default.yaml").read_bytes()
+        native = load_lock(ROOT / "native-dependencies.lock.json")
+        production = load_lock(ROOT / "installer/production_data.lock.json")
+        available = {f["path"] for r in native["rime_recipes"] for f in r["files"]}
+        projected = project_default_schema(raw, available)
+        self.assertEqual(projected, raw.replace(b"  - schema: quick5\n", b"", 1))
+        self.assertEqual(hashlib.sha256(projected).hexdigest(), production["default_schema_projection"]["output_sha256"])
+        self.assertEqual(len(projected), DEFAULT_SCHEMA_PROJECTION["output_size"])
+        with self.assertRaisesRegex(ValueError, "packaged schemas"):
+            project_default_schema(raw, available - {"luna_pinyin.schema.yaml"})
+        with self.assertRaisesRegex(ValueError, "source mismatch"):
+            project_default_schema(raw + b"\n", available)
+        with self.assertRaisesRegex(ValueError, "packaged schemas"):
+            validate_default_schema_list(raw, available)
+        self.assertEqual(len(DEFAULT_SCHEMA_IDS), 5)
+        with self.assertRaisesRegex(ValueError, "projection lock mismatch"):
+            invalid = copy.deepcopy(production)
+            del invalid["default_schema_projection"]
+            expected_inventory(native, invalid, load_lock(ROOT / "upstream.lock.json"))
 
     def test_repository_locks_are_consistent(self):
         entries = expected_inventory(load_lock(ROOT / "native-dependencies.lock.json"),

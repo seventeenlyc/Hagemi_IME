@@ -234,6 +234,23 @@ class DependencyTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"digest mismatch"):
                 native.restore_winsparkle(self.vendor,self.stage,{e["name"]:e for e in entries})
 
+    def test_install_data_projects_actual_pinned_default_before_publish(self):
+        _, recipes = native.load_lock()
+        raw = (SCRIPT.parents[1] / "tests/fixtures/rime-prelude-f841557-default.yaml").read_bytes()
+        output = self.vendor / "output"
+        (output / "data").mkdir(parents=True)
+        (self.vendor / "LICENSE.txt").write_bytes(b"license fixture")
+        (self.vendor / "README.md").write_bytes(b"readme fixture")
+        def collect(recipe, stage, target):
+            for item in recipe["files"]:
+                name = item["path"]
+                (target / name).write_bytes(raw if name == "default.yaml" else b"fixture")
+        with patch.object(native, "collect_recipe", side_effect=collect):
+            native.install_data(self.vendor, self.stage, recipes)
+        actual = (output / "data/default.yaml").read_bytes()
+        self.assertEqual(actual, raw.replace(b"  - schema: quick5\n", b"", 1))
+        self.assertEqual(hashlib.sha256(actual).hexdigest(), native.DEFAULT_SCHEMA_PROJECTION["output_sha256"])
+
     def test_recipe_git_pin_actual_local_repository(self):
         # Real Git operations against an isolated synthetic repository; only
         # the fetch URL is redirected, never access real external data.

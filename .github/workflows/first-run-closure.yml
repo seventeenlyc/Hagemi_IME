@@ -33,8 +33,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 40
     env:
-      BASE_SHA: cdb04b986e4c117746a22484b771f9db4b9a989e1b1bb93362c3f142d8fa2da9
-      PREVIEW_SHA256: c1e5cc2847f19cd3af1c9b90a2b687dd0d92d66b7ac5e4255bcb0db8800c9375
+      BASE_SHA: b72fccc7f4b1ce7e05367c7da9cead02cb7dc954349d92c1c7da4bd58e1511ba
+      PREVIEW_SHA256: 20fc8d4860ce7da6e63e502a3536d3c35de88493c3a3d430b09f69cb464887c2
     steps:
       - name: Checkout exact review code and two exact same-source runtime and canonical trees
         shell: bash
@@ -88,8 +88,8 @@ jobs:
       - name: Download exact main preview from independently verified hosted run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: preview-cdb04b986e4c117746a22484b771f9db4b9a989e1b1bb93362c3f142d8fa2da9
-          run-id: 52598404556
+          name: preview-b72fccc7f4b1ce7e05367c7da9cead02cb7dc954349d92c1c7da4bd58e1511ba
+          run-id: 52614202101
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/hagemi-087-archive
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
@@ -100,7 +100,7 @@ jobs:
           $source=Join-Path $env:RUNNER_TEMP 'hagemi-087-canonical'
           $runtime=Join-Path $env:RUNNER_TEMP 'hagemi-087-runtime'
           $build=Join-Path $env:RUNNER_TEMP 'hagemi-087-launcher'
-          $zip=Join-Path $env:RUNNER_TEMP 'hagemi-087-archive/HagemiIME-preview-cdb04b986e4c-windows-x86-x64.zip'
+          $zip=Join-Path $env:RUNNER_TEMP 'hagemi-087-archive/HagemiIME-preview-b72fccc7f4b1-windows-x86-x64.zip'
           if((Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant() -cne $env:PREVIEW_SHA256){throw 'Pinned runtime ZIP mismatch'}
           cmake -S (Join-Path $source 'native/first_run') -B $build -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON -DHAGEMI_FIRST_RUN_HOSTED_TESTS=OFF
           if($LASTEXITCODE -ne 0){throw 'Launcher configure failed'}

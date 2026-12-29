@@ -7,7 +7,7 @@ import pathlib
 import re
 import stat
 
-from prepare_native_dependencies import DEFAULT_RECIPES
+from prepare_native_dependencies import DEFAULT_RECIPES, DEFAULT_SCHEMA_PROJECTION, validate_default_schema_list
 
 MAX_MEMBER = 32 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
@@ -113,11 +113,22 @@ def expected_inventory(native, production, upstream):
             if ("/" in f["path"] or "\\" in f["path"] or
                     f["path"].endswith((".custom.yaml", ".recipe.yaml")) or f["path"] == "recipe.yaml"):
                 raise ValueError("nested recipe path")
-            entries.append(checked_entry("data/" + f["path"], "git-blob-sha1", f["blob"], f["size"]))
+            if recipe["repo"] == DEFAULT_SCHEMA_PROJECTION["source_repo"] and f["path"] == "default.yaml":
+                pin = DEFAULT_SCHEMA_PROJECTION
+                if (production.get("default_schema_projection") != pin or recipe["commit"] != pin["source_commit"]
+                        or f["blob"] != pin["source_blob"] or f["size"] != pin["source_size"]):
+                    raise ValueError("product default schema projection lock mismatch")
+                entries.append(checked_entry("data/default.yaml", "sha256", pin["output_sha256"], pin["output_size"]))
+            else:
+                entries.append(checked_entry("data/" + f["path"], "git-blob-sha1", f["blob"], f["size"]))
     for f in production["opencc"]:
         if not f["path"].startswith("data/opencc/"):
             raise ValueError("unexpected OpenCC member")
         entries.append(checked_entry(f["path"], "sha256", f["sha256"], f["size"]))
+    if "default_schema_projection" in production and len([
+            f for f in entries if f["path"] == "data/default.yaml"
+            and f["digest"] == DEFAULT_SCHEMA_PROJECTION["output_sha256"]]) != 1:
+        raise ValueError("product default schema projection missing")
     names = [f["path"].casefold() for f in entries]
     if len(set(names)) != len(names) or sum(f["size"] for f in entries) > MAX_TOTAL:
         raise ValueError("duplicate or oversized data inventory")
@@ -172,6 +183,8 @@ def verify_data(output, native, production, upstream):
             actual_digest = digest
         if actual_digest != f["digest"]:
             raise ValueError("static data digest mismatch: " + f["path"])
+        if f["path"] == "data/default.yaml" and "default_schema_projection" in production:
+            validate_default_schema_list(raw, {path.removeprefix("data/") for path in expected_names})
         observed.append({"source": f["path"], "target": "x64/" + f["path"],
                          "size": len(raw), "sha256": digest})
     return {"static_data_only": True, "license_payload_verified": False, "assets": observed}
