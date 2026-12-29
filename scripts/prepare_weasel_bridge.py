@@ -3,6 +3,7 @@ import json
 import pathlib
 import shutil
 import subprocess
+import sys
 from check_weasel_runtime_identity import check
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -19,6 +20,11 @@ subprocess.run(["git", "-C", str(vendor), "apply", str(patch)], check=True)
 identity_patch = root / "patches" / "weasel-runtime-identity.patch"
 subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(identity_patch)], check=True)
 subprocess.run(["git", "-C", str(vendor), "apply", str(identity_patch)], check=True)
+maintenance_patch = root / "patches" / "weasel-dict-maintenance-ui.patch"
+subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(maintenance_patch)], check=True)
+subprocess.run(["git", "-C", str(vendor), "apply", str(maintenance_patch)], check=True)
+subprocess.run([sys.executable, str(root / "tests" / "verify_dict_maintenance_ui_patch.py"),
+                "--weasel-root", str(vendor), "--applied"], check=True)
 shutil.copyfile(root / "native" / "HagemiProductIdentity.hpp", vendor / "include" / "HagemiProductIdentity.hpp")
 check(root, vendor)
 shutil.copytree(root / "src", vendor / "hagemi" / "src")

@@ -1,0 +1,103 @@
+--- a/WeaselDeployer/DictManagementDialog.h
++++ b/WeaselDeployer/DictManagementDialog.h
+@@ -39,6 +39,7 @@
+   CButton restore_;
+   CButton export_;
+   CButton import_;
++  CStatic maintenance_notice_;
+ 
+   RimeLeversApi* api_;
+ };
+--- a/WeaselDeployer/DictManagementDialog.cpp
++++ b/WeaselDeployer/DictManagementDialog.cpp
+@@ -86,6 +86,90 @@
+   import_.EnableWindow(FALSE);
+ 
+   Populate();
++
++  // Display a persistent, truthful maintenance notice. Capture the final
++  // dialog/control geometry only after adding the banner, otherwise the
++  // existing WM_DPICHANGED handler does not scale the late-created control.
++  const LANGID ui_lang = GetUserDefaultUILanguage();
++  const WORD primary_lang = PRIMARYLANGID(ui_lang);
++  const WORD sub_lang = SUBLANGID(ui_lang);
++  const wchar_t* title_suffix = L" (Maintenance: Chinese input paused until closed)";
++  const wchar_t* notice_text =
++      L"Notice: Chinese input is temporarily unavailable during dictionary "
++      L"maintenance. Close this window normally to resume input.";
++  if (primary_lang == LANG_CHINESE) {
++    if (sub_lang == SUBLANG_CHINESE_SIMPLIFIED ||
++        sub_lang == SUBLANG_CHINESE_SINGAPORE) {
++      title_suffix = L"（维护中：中文输入暂停，关闭后恢复）";
++      notice_text =
++          L"提示：词典维护期间中文输入暂时不可用；完成操作并正常关闭此窗口后恢复输入。";
++    } else {
++      title_suffix = L"（維護中：中文輸入暫停，關閉後恢復）";
++      notice_text =
++          L"提示：詞典維護期間中文輸入暫時不可用；完成操作並正常關閉此視窗後恢復輸入。";
++    }
++  }
++
++  WCHAR title_buffer[256] = {};
++  ::GetWindowTextW(m_hWnd, title_buffer, _countof(title_buffer));
++  CString window_title(title_buffer);
++  if (window_title.Find(title_suffix) < 0) {
++    window_title += title_suffix;
++    SetWindowText(window_title);
++  }
++
++  RECT client_rect = {};
++  RECT window_rect = {};
++  HMONITOR monitor = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
++  MONITORINFO monitor_info = {};
++  monitor_info.cbSize = sizeof(monitor_info);
++  HDC hdc = ::GetDC(m_hWnd);
++  if (hdc) {
++    UINT dpi_x = 96, dpi_y = 96;
++    if (FAILED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y)) ||
++        !dpi_x || !dpi_y) {
++      dpi_x = ::GetDeviceCaps(hdc, LOGPIXELSX);
++      dpi_y = ::GetDeviceCaps(hdc, LOGPIXELSY);
++      if (!dpi_x) dpi_x = 96;
++      if (!dpi_y) dpi_y = 96;
++    }
++    const int margin_x = ::MulDiv(7, dpi_x, 96);
++    const int margin_y = ::MulDiv(6, dpi_y, 96);
++    const bool have_rects = GetClientRect(&client_rect) && GetWindowRect(&window_rect);
++    const int banner_width = client_rect.right - client_rect.left - margin_x * 2;
++    HFONT dlg_font = GetFont();
++    if (!dlg_font) dlg_font = reinterpret_cast<HFONT>(::GetStockObject(DEFAULT_GUI_FONT));
++    RECT calc_rect = {0, 0, banner_width > 0 ? banner_width : 1, 0};
++    HGDIOBJ old_font = dlg_font ? ::SelectObject(hdc, dlg_font) : NULL;
++    const int text_height =
++        banner_width > 0 ? ::DrawTextW(hdc, notice_text, -1, &calc_rect,
++                                    DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX) : 0;
++    if (old_font && old_font != HGDI_ERROR) ::SelectObject(hdc, old_font);
++    ::ReleaseDC(m_hWnd, hdc);
++    const int window_height = window_rect.bottom - window_rect.top;
++    const int window_width = window_rect.right - window_rect.left;
++    const int extra_height = text_height + margin_y * 2;
++    // On a tiny work area or any layout failure, retain the title warning
++    // rather than moving the existing buttons or clipping the new control.
++    if (have_rects && text_height > 0 && margin_x > 0 && margin_y > 0 &&
++        ::GetMonitorInfoW(monitor, &monitor_info) &&
++        window_width <= monitor_info.rcWork.right - monitor_info.rcWork.left &&
++        window_height + extra_height <=
++            monitor_info.rcWork.bottom - monitor_info.rcWork.top &&
++        SetWindowPos(NULL, 0, 0, window_width, window_height + extra_height,
++                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) {
++      RECT banner_rect = {margin_x, client_rect.bottom + margin_y,
++                          client_rect.right - margin_x,
++                          client_rect.bottom + margin_y + text_height};
++      if (maintenance_notice_.Create(m_hWnd, banner_rect, notice_text,
++                                    WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX)) {
++        if (dlg_font) maintenance_notice_.SetFont(dlg_font);
++      } else {
++        SetWindowPos(NULL, 0, 0, window_width, window_height,
++                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
++      }
++    }
++  }
+ 
+   InitCtrlRects();
+   CenterWindow();
