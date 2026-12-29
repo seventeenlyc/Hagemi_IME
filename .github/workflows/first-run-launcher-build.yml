@@ -1,0 +1,53 @@
+name: Hosted ordinary first-run launcher candidate compile
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER"]
+    paths:
+      - "native/first_run/**"
+      - "scripts/enable_installed_tip.ps1"
+      - ".github/workflows/first-run-launcher-build.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "native/first_run/**"
+      - "scripts/enable_installed_tip.ps1"
+      - ".github/workflows/first-run-launcher-build.yml"
+permissions:
+  contents: read
+jobs:
+  first-run-build:
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact review revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Compile exact ordinary entry candidate, no installation or execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-082-first-run'
+          cmake -S native/first_run -B $root -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON
+          if($LASTEXITCODE -ne 0){throw 'Candidate configure failed'}
+          foreach($config in @('Debug','Release')){
+            cmake --build $root --config $config --parallel 2
+            if($LASTEXITCODE -ne 0){throw "Candidate compile failed: $config"}
+            $file=Join-Path $root "$config/HagemiIME-FirstRun.exe"
+            $item=Get-Item -LiteralPath $file -Force
+            if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0){throw 'Invalid candidate executable'}
+            Write-Host "Actual hosted native compile $config SHA256=$((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()) bytes=$($item.Length)"
+          }
+          $script=Join-Path (Get-Location) 'scripts/enable_installed_tip.ps1'
+          $tokens=$null;$errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Wrapper PowerShell parse failed'}
+          Write-Host 'Candidate PowerShell wrapper syntax and native builds PASS; no installation or launch'
