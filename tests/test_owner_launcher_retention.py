@@ -21,7 +21,8 @@ class RetentionWorkflow(unittest.TestCase):
         for guard in ("owner_private_draft:", "required: true", "type: boolean", "default: false",
                       "github.ref == 'refs/heads/main'", "github.actor == 'seventeenlyc'",
                       "github.actor_id == '233707199'", "github.triggering_actor == 'seventeenlyc'",
-                      "inputs.owner_private_draft == true", "inputs.expected_main == github.sha", "expected_main:", "type: string", "contents: write"):
+                      "inputs.owner_private_draft == true", "inputs.expected_main == github.sha", "expected_main:", "type: string", "contents: write",
+                      "group: hagemi-owner-launcher-retention", "cancel-in-progress: false"):
             self.assertIn(guard, prefix)
         self.assertIn("permissions:\n  contents: read\n  actions: read", prefix)
         self.assertTrue(private.rstrip().endswith("& ./scripts/retain_owner_launcher_trial.ps1"))
@@ -37,7 +38,8 @@ class RetentionWorkflow(unittest.TestCase):
                       "$env:OWNER_EXPECTED_MAIN -cne $env:GITHUB_SHA", "git diff --name-only --no-renames",
                       "owner_gui_cancel_install", "first_run_executed", "actual_deployer_recovery",
                       "setup_sha256", "manifest_sha256", "public_release_allowed",
-                      "$asset.digest -cne $hashes[$name].digest"):
+                      "$asset.digest -cne $hashes[$name].digest", "$release.tag_name -cne $tag",
+                      "$release.name -cne $title", "$name -cnotin $names"):
             self.assertIn(guard, source)
 
 if __name__ == "__main__":

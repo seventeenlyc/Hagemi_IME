@@ -11,6 +11,11 @@ on:
         description: "Exact reviewed main commit for this owner trial"
         required: true
         type: string
+# Serialize all retention attempts for this repository. A second run cannot race
+# the first through the duplicate release preflight.
+concurrency:
+  group: hagemi-owner-launcher-retention
+  cancel-in-progress: false
 permissions:
   contents: read
   actions: read

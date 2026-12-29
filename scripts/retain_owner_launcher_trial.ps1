@@ -121,11 +121,11 @@ if($LASTEXITCODE -ne 0){throw 'Draft create/upload incomplete; inspect, never re
 $matches=Read-MatchingReleases
 if($matches.Count -ne 1){throw 'Exact retained draft not independently observed'}
 $release=$matches[0]
-if($release.draft -isnot [bool] -or -not $release.draft -or $release.prerelease -isnot [bool] -or -not $release.prerelease -or $release.target_commitish -cne $commit -or $release.assets.Count -ne $names.Count){throw 'Draft metadata/asset count mismatch'}
+if($release.draft -isnot [bool] -or -not $release.draft -or $release.prerelease -isnot [bool] -or -not $release.prerelease -or $release.tag_name -cne $tag -or $release.name -cne $title -or $release.target_commitish -cne $commit -or $release.assets.Count -ne $names.Count){throw 'Draft metadata/asset count mismatch'}
 $seen=@{}
 foreach($asset in $release.assets){
   $name=[string]$asset.name
-  if($seen.ContainsKey($name) -or -not $hashes.ContainsKey($name) -or $asset.state -cne 'uploaded' -or
+  if($name -cnotin $names -or $seen.ContainsKey($name) -or -not $hashes.ContainsKey($name) -or $asset.state -cne 'uploaded' -or
      $asset.size -ne $hashes[$name].size -or $asset.digest -cne $hashes[$name].digest){throw 'Draft asset digest/size/state mismatch'}
   $seen[$name]=$true
 }
