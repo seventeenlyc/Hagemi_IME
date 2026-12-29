@@ -1,0 +1,47 @@
+name: Hosted actual user TIP evidence
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-067-USER-TIP-NATIVE"]
+    paths:
+      - "scripts/test_user_tip_native_api.ps1"
+      - ".github/workflows/user-tip-native-evidence.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/test_user_tip_native_api.ps1"
+      - ".github/workflows/user-tip-native-evidence.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-tip-evidence:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Fetch exact previously verified hosted preview
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: preview-3b7ac90c35f3ecc7b9de6d1f88fae5b425ec92bbb051a55f780b868b537f4087
+          run-id: 52471700869
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-tip-artifact
+      - name: Actual target-only enable, fixture list and default verification
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Expected Windows PowerShell 5.1 for International cmdlets' }
+          ./scripts/test_user_tip_native_api.ps1
