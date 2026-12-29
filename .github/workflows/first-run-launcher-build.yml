@@ -36,7 +36,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $root=Join-Path $env:RUNNER_TEMP 'hagemi-082-first-run'
-          cmake -S native/first_run -B $root -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON
+          cmake -S native/first_run -B $root -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON -DHAGEMI_FIRST_RUN_HOSTED_TESTS=ON
           if($LASTEXITCODE -ne 0){throw 'Candidate configure failed'}
           foreach($config in @('Debug','Release')){
             cmake --build $root --config $config --parallel 2
@@ -46,8 +46,59 @@ jobs:
             if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0){throw 'Invalid candidate executable'}
             Write-Host "Actual hosted native compile $config SHA256=$((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()) bytes=$($item.Length)"
           }
+          # Real isolated filesystem negatives; never execute the production launcher.
+          $fixture=Join-Path $env:RUNNER_TEMP ("hagemi-profile-tree-"+[guid]::NewGuid())
+          $profileRoot=Join-Path $fixture 'profile'
+          $external=Join-Path $fixture 'external'
+          New-Item -ItemType Directory -Path (Join-Path $profileRoot 'build'),$external | Out-Null
+          $outside=Join-Path $external 'sentinel.txt'
+          Set-Content -LiteralPath $outside -Value 'outside preserved'
+          $digest=(Get-FileHash -LiteralPath $outside).Hash
+          Set-Content -LiteralPath (Join-Path $profileRoot 'build/default.yaml') -Value 'ordinary'
+          try {
+            foreach($config in @('Debug','Release')){
+              $test=Join-Path $root "$config/first_run_profile_tree_test.exe"
+              & $test $profileRoot
+              if($LASTEXITCODE -ne 0){throw 'Valid existing profile rejected'}
+              foreach($kind in @('HardLink','SymbolicLink','Junction')){
+                $target=if($kind -eq 'Junction'){$external}else{$outside}
+                $link=Join-Path $profileRoot "build/link-$kind"
+                New-Item -ItemType $kind -Path $link -Target $target -ErrorAction Stop | Out-Null
+                try {
+                  & $test $profileRoot
+                  if($LASTEXITCODE -ne 3){throw "Unsafe profile accepted: $kind"}
+                  if((Get-FileHash -LiteralPath $outside).Hash -cne $digest){throw 'External sentinel changed'}
+                  Write-Host "Actual profile preflight rejects $config $kind before any tool invocation"
+                } finally {
+                  if($kind -eq 'Junction'){[IO.Directory]::Delete($link)}else{[IO.File]::Delete($link)}
+                }
+              }
+              & $test $profileRoot
+              if($LASTEXITCODE -ne 0){throw 'Profile did not recover after removing fixture links'}
+              # Repeat the actual preflight around a newly started same-SID mock process.
+              $active=Join-Path $fixture "active-$config"
+              $bin=Join-Path $active 'x64'
+              New-Item -ItemType Directory -Path $bin | Out-Null
+              $mock=Join-Path $bin 'WeaselServer.exe'
+              Copy-Item -LiteralPath $test -Destination $mock
+              & $test --gate $profileRoot $active
+              if($LASTEXITCODE -ne 0){throw 'Initial deploy preflight failed'}
+              $child=Start-Process -FilePath $mock -ArgumentList '--hold' -PassThru
+              try {
+                if($child.HasExited){throw 'Mock runtime exited early'}
+                & $test --gate $profileRoot $active
+                if($LASTEXITCODE -ne 3 -or $child.HasExited){throw 'Second preflight failed to reject a live runtime without stopping it'}
+                Write-Host "Actual $config second preflight rejects live same-SID exact-image mock runtime"
+              } finally {
+                if(-not $child.HasExited){$child.Kill();$child.WaitForExit()}
+                $child.Dispose()
+              }
+              & $test --gate $profileRoot $active
+              if($LASTEXITCODE -ne 0){throw 'Preflight did not recover after owned mock process exited'}
+            }
+          } finally {Remove-Item -LiteralPath $fixture -Recurse -Force}
           $script=Join-Path (Get-Location) 'scripts/enable_installed_tip.ps1'
           $tokens=$null;$errors=$null
           [void][System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)
           if($errors.Count){throw 'Wrapper PowerShell parse failed'}
-          Write-Host 'Candidate PowerShell wrapper syntax and native builds PASS; no installation or launch'
+          Write-Host 'Candidate PowerShell wrapper syntax and native builds PASS; no production installation or launch'

@@ -48,7 +48,8 @@ inline bool nonempty_compiled(const fs::path& p){
 inline bool run(const fs::path& app,const std::wstring& args,const fs::path& cwd,DWORD timeout){
   std::wstring command=L"\""+app.wstring()+L"\" "+args;
   STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
-  Handle job(CreateJobObjectW(nullptr,nullptr));
+  HANDLE raw_job=CreateJobObjectW(nullptr,nullptr);
+  Handle job(raw_job?raw_job:INVALID_HANDLE_VALUE);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   if(!job.valid()||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return false;
   if(!CreateProcessW(app.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,cwd.c_str(),&si,&pi))return false;
@@ -66,18 +67,24 @@ inline std::optional<std::wstring> pipe_name(){
   if(!GetUserNameW(user,&size)||size<=1||!ProcessIdToSessionId(GetCurrentProcessId(),&session))return std::nullopt;
   return std::wstring(L"\\\\.\\pipe\\")+user+L"\\"+HAGEMI_PIPE_W+L"-s"+std::to_wstring(session);
 }
-inline bool same_user(HANDLE process){
+inline std::optional<bool> same_sid(HANDLE process){
   HANDLE own=nullptr,other=nullptr;
-  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&own))return false;
+  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&own))return std::nullopt;
   Handle a(own);
-  if(!OpenProcessToken(process,TOKEN_QUERY,&other))return false;
+  if(!OpenProcessToken(process,TOKEN_QUERY,&other))return std::nullopt;
   Handle b(other);
   alignas(void*) std::array<BYTE,256> one{},two{};DWORD n=0,m=0;
   if(!GetTokenInformation(a.value,TokenUser,one.data(),static_cast<DWORD>(one.size()),&n)||
-     !GetTokenInformation(b.value,TokenUser,two.data(),static_cast<DWORD>(two.size()),&m))return false;
+     !GetTokenInformation(b.value,TokenUser,two.data(),static_cast<DWORD>(two.size()),&m))return std::nullopt;
   const auto* lhs=reinterpret_cast<const TOKEN_USER*>(one.data());
   const auto* rhs=reinterpret_cast<const TOKEN_USER*>(two.data());
-  if(!IsValidSid(lhs->User.Sid)||!IsValidSid(rhs->User.Sid)||!EqualSid(lhs->User.Sid,rhs->User.Sid))return false;
+  if(!IsValidSid(lhs->User.Sid)||!IsValidSid(rhs->User.Sid))return std::nullopt;
+  return EqualSid(lhs->User.Sid,rhs->User.Sid)!=FALSE;
+}
+inline bool same_user(HANDLE process){
+  if(same_sid(process)!=std::optional<bool>(true))return false;
+  HANDLE other=nullptr;if(!OpenProcessToken(process,TOKEN_QUERY,&other))return false;
+  Handle b(other);
   TOKEN_ELEVATION e{};DWORD got=0;
   if(!GetTokenInformation(b.value,TokenElevation,&e,sizeof(e),&got)||got!=sizeof(e)||e.TokenIsElevated)return false;
   alignas(void*) std::array<BYTE,256> data{};
@@ -129,29 +136,59 @@ inline bool build_present(UserTree& t){
   UserTree check{t.roaming,t.rime,{}};
   return hold_dir(check,build)&&nonempty_compiled(build/L"default.yaml")&&nonempty_compiled(build/L"luna_pinyin.schema.yaml");
 }
-// No other same-session process from this exact install may be in flight.
-// Original Weasel of the same filename at a different path is untouched.
+// Inspect the whole existing profile before seed/deploy. No traversal through
+// a reparse point and no hard-linked regular file. Bound work conservatively;
+// the profile remains user-controlled, so this is not a same-user security boundary.
+inline bool scan_profile_tree(const fs::path& dir,unsigned depth,std::size_t& total){
+  if(depth>64)return false;
+  UserTree held{dir,dir,{}};
+  if(!hold_dir(held,dir))return false;
+  std::error_code ec;
+  fs::directory_iterator it(dir,ec),end;
+  if(ec)return false;
+  while(it!=end){
+    if(++total>200000)return false;
+    const auto path=it->path();
+    const auto attrs=GetFileAttributesW(path.c_str());
+    if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&FILE_ATTRIBUTE_REPARSE_POINT))return false;
+    if(attrs&FILE_ATTRIBUTE_DIRECTORY){
+      if(!scan_profile_tree(path,depth+1,total))return false;
+    }else if(!regular_file(path))return false;
+    it.increment(ec);if(ec)return false;
+  }
+  return true;
+}
+inline bool profile_tree_safe(const fs::path& path){
+  std::size_t total=0;
+  return safe_absolute(path)&&scan_profile_tree(path,0,total);
+}
+// All sessions belonging to the same SID share the Roaming profile. Different
+// users and original Weasel instances at other image paths are not terminated.
 inline bool no_other_runtime(const fs::path& active){
-  DWORD session=0;if(!ProcessIdToSessionId(GetCurrentProcessId(),&session))return false;
   Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));if(!snapshot.valid())return false;
   PROCESSENTRY32W p{};p.dwSize=sizeof(p);if(!Process32FirstW(snapshot.value,&p))return false;
   do{
     if(!hagemi::installer_root::detail::equal_name(p.szExeFile,L"WeaselServer.exe")&&
        !hagemi::installer_root::detail::equal_name(p.szExeFile,L"WeaselDeployer.exe"))continue;
-    DWORD child_session=0;if(!ProcessIdToSessionId(p.th32ProcessID,&child_session))return false;
-    if(child_session!=session)continue;
     Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,p.th32ProcessID));
     if(!process.valid())return false;
     wchar_t image[32768]{};DWORD n=32768;
     if(!QueryFullProcessImageNameW(process.value,0,image,&n))return false;
     for(const auto name:{L"WeaselServer.exe",L"WeaselDeployer.exe"}){
-      if(hagemi::installer_root::detail::equal_name(std::wstring_view(image,n),(active/L"x64"/name).wstring()))return false;
+      if(hagemi::installer_root::detail::equal_name(std::wstring_view(image,n),(active/L"x64"/name).wstring())){
+        const auto same=same_sid(process.value);
+        if(!same||*same)return false;
+      }
     }
   }while(Process32NextW(snapshot.value,&p));
   return GetLastError()==ERROR_NO_MORE_FILES;
 }
-inline bool seed_and_deploy(const fs::path& active,UserTree& t){
-  if(!no_other_runtime(active))return false;
+inline bool deploy_preflight(const fs::path& active,UserTree& t,const std::wstring& pipe){
+  return profile_tree_safe(t.rime)&&no_other_runtime(active)&&
+      pipe_state(pipe,0,active/L"x64"/L"WeaselServer.exe")==Pipe::absent;
+}
+inline bool seed_and_deploy(const fs::path& active,UserTree& t,const std::wstring& pipe){
+  if(!deploy_preflight(active,t,pipe))return false;
   auto ps=system_powershell();if(!ps)return false;
   const auto runtime=active/L"x64",seed=runtime/L"first_run"/L"initialize_rime_defaults.ps1";
   // Refuse obvious reparse targets before executing tools in the user profile.
@@ -163,7 +200,11 @@ inline bool seed_and_deploy(const fs::path& active,UserTree& t){
     UserTree check{t.roaming,t.rime,{}};if(!hold_dir(check,t.rime/L"build"))return false;
   }
   if(!run(*ps,L"-NoLogo -NoProfile -NonInteractive -File \""+seed.wstring()+L"\" -UserDataRoot \""+t.rime.wstring()+L"\"",runtime,45000))return false;
-  return configs_present(t)&&run(runtime/L"WeaselDeployer.exe",L"/deploy",runtime,65000)&&build_present(t);
+  // Re-check after seed, immediately before starting deployer. All cooperating
+  // launchers hold the cross-session per-SID mutex; legacy tray/TSF entry points
+  // are not controlled by this candidate and must be integrated before rollout.
+  return configs_present(t)&&deploy_preflight(active,t,pipe)&&
+      run(runtime/L"WeaselDeployer.exe",L"/deploy",runtime,65000)&&build_present(t);
 }
 inline bool enable_tip(const fs::path& active){
   auto ps=system_powershell();if(!ps)return false;
@@ -174,7 +215,8 @@ struct OwnedServer {Handle job,process;DWORD pid=0;};
 inline std::optional<OwnedServer> launch_server(const fs::path& active,const std::wstring& pipe){
   const auto runtime=active/L"x64",app=runtime/L"WeaselServer.exe";
   if(pipe_state(pipe,0,app)!=Pipe::absent||!no_other_runtime(active))return std::nullopt;
-  Handle job(CreateJobObjectW(nullptr,nullptr));JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  HANDLE raw_job=CreateJobObjectW(nullptr,nullptr);
+  Handle job(raw_job?raw_job:INVALID_HANDLE_VALUE);JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   if(!job.valid()||!SetInformationJobObject(job.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return std::nullopt;
   auto command=L"\""+app.wstring()+L"\"";

@@ -40,7 +40,7 @@ struct SessionMutex{
   ~SessionMutex(){if(acquired)ReleaseMutex(handle.value);}
   SessionMutex(SessionMutex&& other)noexcept:handle(std::move(other.handle)),acquired(other.acquired){other.acquired=false;}
 };
-std::optional<std::wstring> mutex_name(){
+std::optional<std::wstring> mutex_name(bool global=false){
   HANDLE raw=nullptr;
   if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&raw))return std::nullopt;
   Handle token(raw);alignas(void*) BYTE data[256]{};DWORD n=0;
@@ -48,12 +48,13 @@ std::optional<std::wstring> mutex_name(){
   const auto* user=reinterpret_cast<const TOKEN_USER*>(data);
   if(!IsValidSid(user->User.Sid))return std::nullopt;
   LPWSTR sid=nullptr;if(!ConvertSidToStringSidW(user->User.Sid,&sid))return std::nullopt;
-  const auto name=std::wstring(L"Local\\HagemiIME-FirstRun-")+sid;LocalFree(sid);
+  const auto name=std::wstring(global?L"Global\\HagemiIME-FirstRun-Profile-":L"Local\\HagemiIME-FirstRun-")+sid;LocalFree(sid);
   return name;
 }
-std::optional<SessionMutex> lock_first_run(){
-  auto name=mutex_name();if(!name)return std::nullopt;
-  Handle mutex(CreateMutexW(nullptr,FALSE,name->c_str()));if(!mutex.valid())return std::nullopt;
+std::optional<SessionMutex> lock_first_run(bool global=false){
+  auto name=mutex_name(global);if(!name)return std::nullopt;
+  HANDLE raw=CreateMutexW(nullptr,FALSE,name->c_str());
+  Handle mutex(raw?raw:INVALID_HANDLE_VALUE);if(!mutex.valid())return std::nullopt;
   SessionMutex lock(std::move(mutex));const auto wait=WaitForSingleObject(lock.handle.value,0);
   if(wait!=WAIT_OBJECT_0&&wait!=WAIT_ABANDONED)return std::nullopt;
   lock.acquired=true;return std::optional<SessionMutex>(std::move(lock));
@@ -63,7 +64,8 @@ std::optional<SessionMutex> lock_first_run(){
 // This is coordination, not an elevation or defense against the same user.
 bool live_first_run(){
   auto name=mutex_name();if(!name)return false;
-  Handle h(OpenMutexW(SYNCHRONIZE|MUTEX_MODIFY_STATE,FALSE,name->c_str()));if(!h.valid())return false;
+  HANDLE raw=OpenMutexW(SYNCHRONIZE|MUTEX_MODIFY_STATE,FALSE,name->c_str());
+  Handle h(raw?raw:INVALID_HANDLE_VALUE);if(!h.valid())return false;
   const auto wait=WaitForSingleObject(h.value,0);
   if(wait==WAIT_TIMEOUT)return true;
   if(wait==WAIT_OBJECT_0||wait==WAIT_ABANDONED)ReleaseMutex(h.value);
@@ -105,6 +107,7 @@ int wmain(int argc,wchar_t** argv){
   const auto verified=[&](){return registration.inspect_first_run()!=reg::WindowsRegistrationObserver::FirstRunRegistration::unknown;};
   if(!verified())return 54;
   if(argc==2)return live_first_run()?0:56; // Read-only child check while entry is live.
+  auto profile_lock=lock_first_run(true);if(!profile_lock)return 55;
   auto lock=lock_first_run();if(!lock)return 55;
   auto t=first_run::user_tree();if(!t)return 61;
   auto name=first_run::pipe_name();if(!name)return 62;
@@ -112,7 +115,7 @@ int wmain(int argc,wchar_t** argv){
   const auto initial=first_run::pipe_state(*name,0,server);
   if(initial==first_run::Pipe::foreign||initial==first_run::Pipe::busy)return 63;
   if(initial==first_run::Pipe::absent){
-    if(!first_run::seed_and_deploy(active,*t))return 64;
+    if(!first_run::seed_and_deploy(active,*t,*name))return 64;
   }else if(!first_run::configs_present(*t)||!first_run::build_present(*t)){
     // Do not deploy against a running service or attempt to terminate it.
     return 65;
