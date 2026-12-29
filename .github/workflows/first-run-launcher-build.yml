@@ -1,0 +1,104 @@
+name: Hosted ordinary first-run launcher candidate compile
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER"]
+    paths:
+      - "native/first_run/**"
+      - "scripts/enable_installed_tip.ps1"
+      - ".github/workflows/first-run-launcher-build.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "native/first_run/**"
+      - "scripts/enable_installed_tip.ps1"
+      - ".github/workflows/first-run-launcher-build.yml"
+permissions:
+  contents: read
+jobs:
+  first-run-build:
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-082-FIRST-RUN-LAUNCHER')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact review revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Compile exact ordinary entry candidate, no installation or execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-082-first-run'
+          cmake -S native/first_run -B $root -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON -DHAGEMI_FIRST_RUN_HOSTED_TESTS=ON
+          if($LASTEXITCODE -ne 0){throw 'Candidate configure failed'}
+          foreach($config in @('Debug','Release')){
+            cmake --build $root --config $config --parallel 2
+            if($LASTEXITCODE -ne 0){throw "Candidate compile failed: $config"}
+            $file=Join-Path $root "$config/HagemiIME-FirstRun.exe"
+            $item=Get-Item -LiteralPath $file -Force
+            if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0){throw 'Invalid candidate executable'}
+            Write-Host "Actual hosted native compile $config SHA256=$((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()) bytes=$($item.Length)"
+          }
+          # Real isolated filesystem negatives; never execute the production launcher.
+          $fixture=Join-Path $env:RUNNER_TEMP ("hagemi-profile-tree-"+[guid]::NewGuid())
+          $profileRoot=Join-Path $fixture 'profile'
+          $external=Join-Path $fixture 'external'
+          New-Item -ItemType Directory -Path (Join-Path $profileRoot 'build'),$external | Out-Null
+          $outside=Join-Path $external 'sentinel.txt'
+          Set-Content -LiteralPath $outside -Value 'outside preserved'
+          $digest=(Get-FileHash -LiteralPath $outside).Hash
+          Set-Content -LiteralPath (Join-Path $profileRoot 'build/default.yaml') -Value 'ordinary'
+          try {
+            foreach($config in @('Debug','Release')){
+              $test=Join-Path $root "$config/first_run_profile_tree_test.exe"
+              & $test $profileRoot
+              if($LASTEXITCODE -ne 0){throw 'Valid existing profile rejected'}
+              foreach($kind in @('HardLink','SymbolicLink','Junction')){
+                $target=if($kind -eq 'Junction'){$external}else{$outside}
+                $link=Join-Path $profileRoot "build/link-$kind"
+                New-Item -ItemType $kind -Path $link -Target $target -ErrorAction Stop | Out-Null
+                try {
+                  & $test $profileRoot
+                  if($LASTEXITCODE -ne 3){throw "Unsafe profile accepted: $kind"}
+                  if((Get-FileHash -LiteralPath $outside).Hash -cne $digest){throw 'External sentinel changed'}
+                  Write-Host "Actual profile preflight rejects $config $kind before any tool invocation"
+                } finally {
+                  if($kind -eq 'Junction'){[IO.Directory]::Delete($link)}else{[IO.File]::Delete($link)}
+                }
+              }
+              & $test $profileRoot
+              if($LASTEXITCODE -ne 0){throw 'Profile did not recover after removing fixture links'}
+              # Repeat the actual preflight around a newly started same-SID mock process.
+              $active=Join-Path $fixture "active-$config"
+              $bin=Join-Path $active 'x64'
+              New-Item -ItemType Directory -Path $bin | Out-Null
+              $mock=Join-Path $bin 'WeaselServer.exe'
+              Copy-Item -LiteralPath $test -Destination $mock
+              & $test --gate $profileRoot $active
+              if($LASTEXITCODE -ne 0){throw 'Initial deploy preflight failed'}
+              $child=Start-Process -FilePath $mock -ArgumentList '--hold' -PassThru
+              try {
+                if($child.HasExited){throw 'Mock runtime exited early'}
+                & $test --gate $profileRoot $active
+                if($LASTEXITCODE -ne 3 -or $child.HasExited){throw 'Second preflight failed to reject a live runtime without stopping it'}
+                Write-Host "Actual $config second preflight rejects live same-SID exact-image mock runtime"
+              } finally {
+                if(-not $child.HasExited){$child.Kill();$child.WaitForExit()}
+                $child.Dispose()
+              }
+              & $test --gate $profileRoot $active
+              if($LASTEXITCODE -ne 0){throw 'Preflight did not recover after owned mock process exited'}
+            }
+          } finally {Remove-Item -LiteralPath $fixture -Recurse -Force}
+          $script=Join-Path (Get-Location) 'scripts/enable_installed_tip.ps1'
+          $tokens=$null;$errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Wrapper PowerShell parse failed'}
+          Write-Host 'Candidate PowerShell wrapper syntax and native builds PASS; no production installation or launch'
