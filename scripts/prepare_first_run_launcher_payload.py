@@ -22,7 +22,9 @@ WRAPPER = "scripts/enable_installed_tip.ps1"
 LAUNCHER = "HagemiIME-FirstRun.exe"
 SOURCES = ("native/first_run/first_run_main.cpp",
            "native/first_run/ordinary_runtime.hpp",
-           "native/first_run/CMakeLists.txt", WRAPPER)
+           "native/first_run/CMakeLists.txt",
+           "src/runtime_gate/windows_runtime_gate.hpp",
+           "src/runtime_gate/windows_runtime_control.hpp", WRAPPER)
 SYSTEM_DLLS = frozenset(("kernel32.dll", "kernelbase.dll", "ntdll.dll",
     "advapi32.dll", "bcrypt.dll", "ole32.dll", "oleaut32.dll", "shell32.dll",
     "shlwapi.dll", "user32.dll", "ucrtbase.dll", "combase.dll"))

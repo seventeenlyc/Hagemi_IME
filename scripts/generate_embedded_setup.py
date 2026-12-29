@@ -19,11 +19,19 @@ FIRST_RUN_MODULES = frozenset(
     )
 )
 
-def verified_profile(records: list[dict], first_run: bool) -> None:
+LAUNCHER_EXTRAS = FIRST_RUN_MODULES | frozenset((
+    "x64/first_run/enable_installed_tip.ps1", "x64/HagemiIME-FirstRun.exe",
+))
+
+def verified_profile(records: list[dict], first_run: bool, *, launcher_candidate: bool = False) -> None:
     paths = {r["target_path"] for r in records}
     if not set(payload.RENAMES.values()) <= paths or set(payload.RENAMES) & paths:
         raise ValueError("fixed registered DLL pair required")
-    if first_run:
+    if launcher_candidate:
+        if first_run or len(records) != 91 or not LAUNCHER_EXTRAS <= paths:
+            raise ValueError("exact hosted first-run launcher inventory required")
+        payload.check_payload_counts([r for r in records if r["target_path"] not in LAUNCHER_EXTRAS])
+    elif first_run:
         modules = {p for p in paths if p.startswith("x64/first_run/")}
         if len(records) != 89 or modules != FIRST_RUN_MODULES:
             raise ValueError("exact first-run four-module inventory required")
@@ -40,10 +48,15 @@ def quote_rc(path: Path) -> str:
         raise ValueError("unsafe RC filename")
     return '"' + value.replace('\\', '/') + '"'
 
-def emit(source: Path, destination: Path, *, first_run: bool = False) -> None:
-    expected = FIRST_RUN_MANIFEST if first_run else payload.REGISTERED_MANIFEST
+def emit(source: Path, destination: Path, *, first_run: bool = False,
+         launcher_manifest: str | None = None) -> None:
+    launcher_candidate = launcher_manifest is not None
+    if launcher_candidate and (first_run or not re.fullmatch(r"[0-9a-f]{64}", launcher_manifest)
+                               or launcher_manifest in {FIRST_RUN_MANIFEST, payload.REGISTERED_MANIFEST}):
+        raise ValueError("explicit independently produced hosted launcher manifest required")
+    expected = launcher_manifest if launcher_candidate else FIRST_RUN_MANIFEST if first_run else payload.REGISTERED_MANIFEST
     raw, records = payload.read_manifest(source, expected)
-    verified_profile(records, first_run)
+    verified_profile(records, first_run, launcher_candidate=launcher_candidate)
     if payload.digest(raw) != expected:
         raise ValueError("unexpected registered manifest")
     destination.mkdir(parents=False, exist_ok=False)
@@ -62,21 +75,26 @@ def emit(source: Path, destination: Path, *, first_run: bool = False) -> None:
         "namespace hagemi::setup_embedded::generated {",
         "struct Entry{unsigned id;std::string_view path;std::uint64_t size;std::string_view sha;};",
         f'inline constexpr std::string_view manifest_digest="{expected}";',
+        f"inline constexpr bool hosted_launcher_candidate={str(launcher_candidate).lower()};",
         f"inline constexpr unsigned manifest_id={MANIFEST_ID};",
         f"inline constexpr std::array<Entry,{len(records)}> entries{{{{",
         *rows, "}};", "}", "",
     ]
     (destination / "payload_resources.hpp").write_text("\n".join(header),encoding="ascii",newline="\n")
     (destination / "payload.rc").write_text("\n".join(resources)+"\n",encoding="utf-8",newline="\n")
-    print(f"Embedded setup resource table: {len(records)}/{89 if first_run else 85} plus manifest; digest {expected}")
+    print(f"Embedded setup resource table: {len(records)}/{91 if launcher_candidate else 89 if first_run else 85} plus manifest; digest {expected}")
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--verified-payload",type=Path,required=True)
     parser.add_argument("--output",type=Path,required=True)
-    parser.add_argument("--profile", choices=("historical", "first-run-candidate"), default="historical")
+    parser.add_argument("--profile", choices=("historical", "first-run-candidate", "hosted-launcher-candidate"), default="historical")
+    parser.add_argument("--expected-launcher-manifest")
     args=parser.parse_args()
-    emit(args.verified_payload,args.output,first_run=args.profile=="first-run-candidate")
+    if (args.profile == "hosted-launcher-candidate") != (args.expected_launcher_manifest is not None):
+        parser.error("hosted launcher mode requires a separately supplied exact manifest digest")
+    emit(args.verified_payload,args.output,first_run=args.profile=="first-run-candidate",
+         launcher_manifest=args.expected_launcher_manifest)
 
 if __name__ == "__main__":
     main()

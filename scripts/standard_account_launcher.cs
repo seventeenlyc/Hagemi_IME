@@ -26,6 +26,51 @@ public static class HagemiStandardLaunch {
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint exitCode);
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint exitCode);
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool CloseHandle(IntPtr handle);
+ [StructLayout(LayoutKind.Sequential)] struct BasicLimits {
+   public long processTime,jobTime; public uint flags;
+   public UIntPtr minWorkingSet,maxWorkingSet; public uint activeLimit;
+   public UIntPtr affinity; public uint priority,scheduling;
+ }
+ [StructLayout(LayoutKind.Sequential)] struct IoCounters {
+   public ulong readOps,writeOps,otherOps,readBytes,writeBytes,otherBytes;
+ }
+ [StructLayout(LayoutKind.Sequential)] struct ExtendedLimits {
+   public BasicLimits basic; public IoCounters io;
+   public UIntPtr processMemory,jobMemory,peakProcess,peakJob;
+ }
+ [StructLayout(LayoutKind.Sequential)] struct JobAccounting {
+   public long totalUser,totalKernel,periodUser,periodKernel;
+   public uint pageFaults,totalProcesses,activeProcesses,terminatedProcesses;
+ }
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+ static extern IntPtr CreateJobObjectW(IntPtr attrs,string name);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool SetInformationJobObject(IntPtr job,int kind,ref ExtendedLimits data,uint size);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool QueryInformationJobObject(IntPtr job,int kind,out JobAccounting data,uint size,IntPtr returned);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool TerminateJobObject(IntPtr job,uint code);
+ static IntPtr NewContainedJob(){
+   IntPtr job=CreateJobObjectW(IntPtr.Zero,null);
+   if(job==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error(),"Create owned job");
+   var limits=new ExtendedLimits();limits.basic.flags=0x2000; // KILL_ON_JOB_CLOSE
+   if(!SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(typeof(ExtendedLimits)))){
+     int e=Marshal.GetLastWin32Error();CloseHandle(job);throw new Win32Exception(e,"Configure owned job");
+   }
+   return job;
+ }
+ static bool DrainJob(IntPtr job){
+   if(!TerminateJobObject(job,1))return false;
+   for(int i=0;i<100;i++){
+     JobAccounting a;
+     if(!QueryInformationJobObject(job,1,out a,(uint)Marshal.SizeOf(typeof(JobAccounting)),IntPtr.Zero))return false;
+     if(a.activeProcesses==0)return true;
+     System.Threading.Thread.Sleep(100);
+   }
+   return false;
+ }
  [StructLayout(LayoutKind.Sequential)] struct FileInfoNative {
    public uint attributes;
    public System.Runtime.InteropServices.ComTypes.FILETIME created,accessed,written;
@@ -112,6 +157,12 @@ public static class HagemiStandardLaunch {
    }finally{CloseHandle(t);}
  }
  public static uint Run(string user,string domain,SecureString password,string app,string args,string cwd,string sid) {
+   return RunInternal(user,domain,password,app,args,cwd,sid,false);
+ }
+ public static uint RunContained(string user,string domain,SecureString password,string app,string args,string cwd,string sid) {
+   return RunInternal(user,domain,password,app,args,cwd,sid,true);
+ }
+ static uint RunInternal(string user,string domain,SecureString password,string app,string args,string cwd,string sid,bool contained) {
    ChildStopped=true;
    StartupInfo si=new StartupInfo();si.cb=Marshal.SizeOf(typeof(StartupInfo));
    ProcessInfo pi=new ProcessInfo();
@@ -123,23 +174,35 @@ public static class HagemiStandardLaunch {
        throw new Win32Exception(Marshal.GetLastWin32Error(),"CreateProcessWithLogonW");
      ChildStopped=false;
    }finally{Marshal.ZeroFreeGlobalAllocUnicode(secret);}
+   IntPtr job=IntPtr.Zero;bool assigned=false;
    try {
      Console.WriteLine("Created own suspended standard-account process.");
      try{VerifyToken(pi.process,sid);}
      catch(Exception e){throw new InvalidOperationException("Read-only child token verification failed: "+e.GetType().Name+": "+e.Message,e);}
      Console.WriteLine("Parent token readback: exact SID, no Administrators group, Medium IL and not elevated PASS");
+     if(contained){
+       job=NewContainedJob();
+       if(!AssignProcessToJobObject(job,pi.process))throw new Win32Exception(Marshal.GetLastWin32Error(),"Assign exact suspended fixture to owned job");
+       assigned=true;
+     }
      if(ResumeThread(pi.thread)==0xffffffff)throw new Win32Exception(Marshal.GetLastWin32Error());
-     uint wait=WaitForSingleObject(pi.process,120000);
+     uint wait=WaitForSingleObject(pi.process,contained?400000u:120000u);
      if(wait!=0)throw new InvalidOperationException("Standard user child did not exit normally within deadline: "+wait);
-     ChildStopped=true;
+     ChildStopped=!contained;
      uint exitCode;
      if(!GetExitCodeProcess(pi.process,out exitCode))throw new Win32Exception(Marshal.GetLastWin32Error());
      return exitCode;
    }finally {
-     if(!ChildStopped) {
+     if(assigned) {
+       // The contained scenario intentionally starts a resident service.
+       // Terminate only this exact fixture job, then verify all descendants exited.
+       try { ChildStopped=DrainJob(job)&&WaitForSingleObject(pi.process,5000)==0; }
+       finally { CloseHandle(job);job=IntPtr.Zero; }
+     } else if(!ChildStopped) {
        TerminateProcess(pi.process,1);
        ChildStopped=WaitForSingleObject(pi.process,5000)==0;
      }
+     if(job!=IntPtr.Zero)CloseHandle(job);
      CloseHandle(pi.thread);CloseHandle(pi.process);
    }
  }

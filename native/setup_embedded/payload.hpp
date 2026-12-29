@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <vector>
+#include <algorithm>
 #include <string_view>
 
 namespace hagemi::setup_embedded {
@@ -47,7 +48,15 @@ inline bool resource_matches(Resource r,std::uint64_t size,std::string_view sha)
 // inventory count from generated entries or a caller-supplied digest.
 inline constexpr std::string_view kHistoricalManifest="22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257";
 inline constexpr std::string_view kFirstRunCandidateManifest="0a164bde73159f73f14b14b343135afeef69c85235a8947190c6c95931abbbad";
-inline constexpr std::size_t kExpectedMemberCount=
+// Build-only explicit 91-member profile; no runtime argument can select it.
+// The digest is produced by the independently pinned same-source staging step.
+#if defined(HAGEMI_HOSTED_SETUP_TEST) && !defined(HAGEMI_OWNER_TRIAL_BUILD) && !defined(HAGEMI_TRIAL_HOSTED_TEST)
+inline constexpr bool kHostedLauncherCandidate=generated::hosted_launcher_candidate;
+#else
+static_assert(!generated::hosted_launcher_candidate,"Hosted-only launcher candidate rejected");
+inline constexpr bool kHostedLauncherCandidate=false;
+#endif
+inline constexpr std::size_t kExpectedMemberCount=kHostedLauncherCandidate?91:
     generated::manifest_digest==kHistoricalManifest?85:
     generated::manifest_digest==kFirstRunCandidateManifest?89:0;
 #if defined(HAGEMI_OWNER_TRIAL_BUILD)
@@ -61,6 +70,15 @@ inline std::optional<Manifest> validate_embedded(){
      !hagemi::installer_payload::detail::parse(generated::manifest_digest,expected))return std::nullopt;
   auto manifest=win_detail::authenticated_manifest(std::string_view(m.bytes,m.size),expected);
   if(!kExpectedMemberCount||!manifest||manifest->files.size()!=kExpectedMemberCount||manifest->files.size()!=generated::entries.size())return std::nullopt;
+  if(kHostedLauncherCandidate){
+    for(std::string_view name:{"x64/HagemiIME-FirstRun.exe",
+        "x64/first_run/enable_installed_tip.ps1","x64/first_run/initialize_rime_defaults.ps1",
+        "x64/first_run/ensure_user_tip.ps1","x64/first_run/enable_user_tip_targeted.ps1",
+        "x64/first_run/user_tip_targeted_windows.ps1","x64/HagemiIMEx64.dll","x86/HagemiIME.dll"}){
+      if(std::none_of(manifest->files.begin(),manifest->files.end(),
+          [name](const auto& f){return f.path==name;}))return std::nullopt;
+    }
+  }
   for(size_t k=0;k<manifest->files.size();++k){
     const auto& file=manifest->files[k];
     const auto& row=generated::entries[k];

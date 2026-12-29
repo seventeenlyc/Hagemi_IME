@@ -55,6 +55,29 @@ class Profiles(unittest.TestCase):
                 self.assertEqual(len((out/"payload.rc").read_text().splitlines()),90)
             with self.assertRaises(FileExistsError), patch.object(g,"FIRST_RUN_MANIFEST",g.payload.digest(raw)):
                 g.emit(source,out,first_run=True)
+    def test_hosted_launcher_profile(self):
+        g.verified_profile(build_records(g.LAUNCHER_EXTRAS), False, launcher_candidate=True)
+        for rows in (build_records(g.FIRST_RUN_MODULES),
+                     build_records(g.LAUNCHER_EXTRAS-{"x64/HagemiIME-FirstRun.exe"}|{"x64/wrong.exe"})):
+            with self.assertRaises(ValueError):
+                g.verified_profile(rows, False, launcher_candidate=True)
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/"source";root.mkdir()
+            rows=build_records(g.LAUNCHER_EXTRAS)
+            for row in rows:
+                p=root/row["target_path"];p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_bytes(row["target_path"].encode("ascii"))
+            raw=g.payload.serialize(rows);(root/"generation.manifest").write_bytes(raw)
+            out=Path(td)/"out"
+            with self.assertRaises(ValueError):
+                g.emit(root,out,launcher_manifest="0"*64)
+            self.assertFalse(out.exists())
+            g.emit(root,out,launcher_manifest=g.payload.digest(raw))
+            header=(out/"payload_resources.hpp").read_text()
+            self.assertIn("std::array<Entry,91>",header)
+            self.assertIn("hosted_launcher_candidate=true",header)
+            self.assertEqual(len((out/"payload.rc").read_text().splitlines()),92)
+
     def test_fixed_manifest_modes_are_distinct(self):
         self.assertNotEqual(g.FIRST_RUN_MANIFEST,g.payload.REGISTERED_MANIFEST)
         self.assertEqual(g.FIRST_RUN_MANIFEST,"0a164bde73159f73f14b14b343135afeef69c85235a8947190c6c95931abbbad")
