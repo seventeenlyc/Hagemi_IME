@@ -86,6 +86,12 @@ int wmain(int argc,wchar_t**){
       require(!store::publish(*lease,committed,DigestSnapshot{a,"-","-",a}),"malformed marker overwritten");
       require(!store::invalidate(*lease,a),"malformed marker deleted");
       require(DeleteFileW(marker.c_str())!=FALSE,"owned fixture marker cleanup");
+      const auto canonical=rr::encode({a});require(bool(canonical),"fixture marker bytes");
+      make_file(marker,L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)",*canonical);
+      require(store::read(*lease).state==rr::ReadState::blocked,"admin-only matching marker accepted");
+      require(!store::publish(*lease,committed,DigestSnapshot{a,"-","-",a}),"admin-only marker treated as ready");
+      require(!store::invalidate(*lease,a),"admin-only marker silently removed");
+      require(DeleteFileW(marker.c_str())!=FALSE,"owned admin-only marker cleanup");
     }
     fs::remove_all(owned);owned.clear();
     std::cout<<"Actual protected readiness store, held-read invalidation refusal, exact readback, hardlink/stale/malformed rejection PASS (synthetic digest observations)\n";

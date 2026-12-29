@@ -105,7 +105,8 @@ Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manif
     if(!retained)return Exit::blocked;
     if(*retained==digest){
       if(!terminal_done(*backend,*old.record,Phase::committed))return Exit::blocked;
-      return source_cleared(parent,*old.record,manifest)?Exit::ok:Exit::cleanup_pending;
+      if(!source_cleared(parent,*old.record,manifest))return Exit::cleanup_pending;
+      return backend->publish_runtime_ready(*old.record)?Exit::ok:Exit::blocked;
     }
     if(*retained!="-")return Exit::blocked; // no unproven prior version upgrade
     if(!source_cleared(parent,*old.record,manifest))return Exit::cleanup_pending;
@@ -138,6 +139,11 @@ Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manif
 #else
     if(!se::cleanup_owned(source,manifest))return Exit::cleanup_pending;
 #endif
+  }
+  if(result==Exit::ok||result==Exit::reverted){
+    const auto terminal=backend->read();
+    if(!terminal.record||terminal.record->nonce!=first.nonce||
+       !backend->publish_runtime_ready(*terminal.record))return Exit::blocked;
   }
   return result;
 }
@@ -212,14 +218,21 @@ Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& man
   if(!retained)return Exit::blocked;
   if(*retained=="-"){
     if(!terminal_done(*backend,*old.record,Phase::committed))return Exit::blocked;
-    return source_cleared(parent,*old.record,manifest)?Exit::ok:Exit::cleanup_pending;
+    if(!source_cleared(parent,*old.record,manifest))return Exit::cleanup_pending;
+    return backend->publish_runtime_ready(*old.record)?Exit::ok:Exit::blocked;
   }
   if(*retained!=digest)return Exit::blocked;
   if(!source_cleared(parent,*old.record,manifest))return Exit::cleanup_pending;
   const auto id=nonce();if(!id)return Exit::blocked;
   const Record remove{Operation::remove,Direction::forward,Phase::ready,0,*id,digest,"-"};
   if(backend->rollover(*old.record,remove)!=txn::TickResult::progressed)return Exit::blocked;
-  return finish_new_transaction(*backend,remove);
+  const auto result=finish_new_transaction(*backend,remove);
+  if(result==Exit::ok||result==Exit::reverted){
+    const auto terminal=backend->read();
+    if(!terminal.record||terminal.record->nonce!=remove.nonce||
+       !backend->publish_runtime_ready(*terminal.record))return Exit::blocked;
+  }
+  return result;
 }
 int invoke_fixed_setup(Action action){
   try{

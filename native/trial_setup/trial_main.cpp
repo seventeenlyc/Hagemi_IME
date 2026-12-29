@@ -1,6 +1,7 @@
 #include "../setup_embedded/setup_transaction.hpp"
 #include "../setup_embedded/payload.hpp"
 #include "../../src/installer_session/windows_program_files_parent.hpp"
+#include "../../src/installer_session/windows_runtime_ready_guard.hpp"
 #include "../HagemiProductIdentity.hpp"
 #include <windows.h>
 #include <shellapi.h>
@@ -124,10 +125,11 @@ Running inspect_server(const std::wstring& pipe,const fs::path& expected,DWORD r
 // deployer/server are started separately in an ordinary Windows session.
 int verify_running(){
   if(!ordinary()||!no_current_user_shadow())return 3;
-  auto parent=session::ProgramFilesParent::open();if(!parent)return 51;
-  const auto active=parent->path()/L"HagemiIME"/L"active";
-  auto proof=generation::VerifiedGeneration::open(active,se::generated::manifest_digest);
-  if(!proof)return 52;
+  auto ready=session::WindowsRuntimeReadyGuard::open();if(!ready)return 51;
+  const auto* active_path=ready->generation().held_root_path();
+  const auto* digest=ready->generation().held_manifest_digest();
+  if(!active_path||!digest||*digest!=se::generated::manifest_digest)return 52;
+  const auto active=*active_path;
   const auto server=active/L"x64"/L"WeaselServer.exe";
   auto name=pipe_name();if(!name)return 53;
   if(inspect_server(*name,server)!=Running::owned)return 54;

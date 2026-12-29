@@ -41,9 +41,36 @@ inline bool ordinary_medium() noexcept {
   Handle identity(duplicate);BOOL admin=TRUE;
   return CheckTokenMembership(identity.value,sid,&admin)&&!admin;
 }
+// The marker ACL is intentionally stricter than a general protected file.
+ // Exact explicit allow ACEs: System/admin full, Builtin Users read only.
+ // This rejects an otherwise protected but administrator-only marker.
+inline bool exact_marker_acl(HANDLE file) noexcept {
+  using namespace hagemi::installer_root::detail;
+  if(!protected_security(file,true))return false;
+  SecurityMemory descriptor;
+  PACL acl=nullptr;
+  if(GetSecurityInfo(file,SE_FILE_OBJECT,DACL_SECURITY_INFORMATION,nullptr,nullptr,
+      &acl,nullptr,&descriptor.value)!=ERROR_SUCCESS||!acl||acl->AceCount!=3)return false;
+  bool system=false,admins=false,users=false;
+  GENERIC_MAPPING mapping{FILE_GENERIC_READ,FILE_GENERIC_WRITE,FILE_GENERIC_EXECUTE,FILE_ALL_ACCESS};
+  for(DWORD i=0;i<acl->AceCount;++i){
+    void* raw=nullptr;
+    if(!GetAce(acl,i,&raw)||!raw)return false;
+    const auto* ace=static_cast<const ACCESS_ALLOWED_ACE*>(raw);
+    if(ace->Header.AceType!=ACCESS_ALLOWED_ACE_TYPE||ace->Header.AceFlags!=0)return false;
+    PSID sid=const_cast<DWORD*>(&ace->SidStart);
+    if(!IsValidSid(sid))return false;
+    DWORD mask=ace->Mask;MapGenericMask(&mask,&mapping);
+    if(IsWellKnownSid(sid,WinLocalSystemSid)&&!system&&mask==FILE_ALL_ACCESS)system=true;
+    else if(IsWellKnownSid(sid,WinBuiltinAdministratorsSid)&&!admins&&mask==FILE_ALL_ACCESS)admins=true;
+    else if(IsWellKnownSid(sid,WinBuiltinUsersSid)&&!users&&mask==FILE_GENERIC_READ)users=true;
+    else return false;
+  }
+  return system&&admins&&users;
+}
 inline std::optional<runtime_ready::Ready> read_ready(HANDLE file) {
   if(!file||file==INVALID_HANDLE_VALUE||GetFileType(file)!=FILE_TYPE_DISK||
-     !hagemi::installer_root::detail::protected_security(file,true))return std::nullopt;
+     !exact_marker_acl(file))return std::nullopt;
   BY_HANDLE_FILE_INFORMATION info{};
   if(!GetFileInformationByHandle(file,&info)||info.nNumberOfLinks!=1||
      (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))||
