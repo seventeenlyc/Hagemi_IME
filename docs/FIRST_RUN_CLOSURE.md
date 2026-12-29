@@ -31,3 +31,8 @@ A failed initial launcher exit remains a failed CI run. The hosted fixture
 records bounded read-only tree/config/build/pipe observations, and only if
 safe, runs a separate exact deployer diagnostic. This cannot pass the test
 or substitute for successful first-run execution.
+
+The readiness probe reads the authenticated peer PID and readiness reply
+through the same bounded, overlapped pipe connection. It avoids opening a
+throwaway connection that can occupy the legacy server while disconnecting;
+all original peer, live-service, resource-conflict and same-PID checks remain.

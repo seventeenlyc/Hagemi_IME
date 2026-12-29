@@ -18,16 +18,42 @@ namespace fs=std::filesystem;
 using first_run::Handle;
 constexpr std::string_view expected=HAGEMI_CANDIDATE_DIGEST;
 
+// Read the PID and readiness reply from one authenticated connection.
+// Do not open/close a throwaway pipe first: the single-instance legacy
+// server may still be completing the disconnected request.
 std::optional<DWORD> ready_pid(const std::wstring& pipe,const fs::path& image){
-  DWORD pid=0;
-  {
-    Handle c(CreateFileW(pipe.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
-          SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
-    if(!c.valid()||!GetNamedPipeServerProcessId(c.value,&pid)||!pid)return std::nullopt;
+  namespace control=gate::control_detail;
+  auto image_file=Handle(CreateFileW(image.c_str(),FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+  if(!image_file.valid()||!first_run::canonical_handle(image_file.value,image,false))return std::nullopt;
+  auto connection=Handle(CreateFileW(pipe.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+      FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
+  if(!connection.valid())return std::nullopt;
+  ULONG pid=0;
+  if(!GetNamedPipeServerProcessId(connection.value,&pid)||!pid)return std::nullopt;
+  auto process=control::verify_local_peer(pid,image);
+  if(!process.valid())return std::nullopt;
+  DWORD mode=PIPE_READMODE_MESSAGE;
+  if(!SetNamedPipeHandleState(connection.value,&mode,nullptr,nullptr))return std::nullopt;
+  auto io=std::make_unique<control::Transfer>();
+  if(!io->event.valid())return std::nullopt;
+  io->message[0]=gate::runtime_ready_command;
+  DWORD read=0;
+  if(!TransactNamedPipe(connection.value,io->message,sizeof(io->message),
+      &io->reply,sizeof(io->reply),&read,&io->operation)){
+    if(GetLastError()!=ERROR_IO_PENDING)return std::nullopt;
+    if(WaitForSingleObject(io->event.value,1000)!=WAIT_OBJECT_0){
+      CancelIoEx(connection.value,&io->operation);
+      if(WaitForSingleObject(io->event.value,1000)!=WAIT_OBJECT_0)(void)io.release();
+      return std::nullopt;
+    }
+    if(!GetOverlappedResult(connection.value,&io->operation,&read,FALSE))return std::nullopt;
   }
-  if(!first_run::actual_service_ready(pipe,pid,image))return std::nullopt;
+  if(read!=sizeof(DWORD)||io->reply!=gate::runtime_ready_reply||
+      WaitForSingleObject(process.value,0)!=WAIT_TIMEOUT)return std::nullopt;
   return pid;
 }
+
 int wmain(int argc,wchar_t** argv){
   if(argc!=2||!session::runtime_guard_detail::ordinary_medium()||
      !session::program_files_detail::native_amd64())return 2;
