@@ -23,4 +23,6 @@ documented Windows API against the real product registration.
   Windows runner account only. Physical keyboard, Win+Space presentation,
   user-token lifecycle and actual first-run integration require separate proof.
 
+The native International cmdlets are exercised in Windows PowerShell 5.1. The initial PowerShell 7 run reported a marshaling error before any fixture mutation; do not count it as an API result.
+
 The workflow never publishes assets or uses the owner's PC.

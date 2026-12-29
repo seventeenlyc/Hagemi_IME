@@ -41,5 +41,7 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/hagemi-tip-artifact
       - name: Actual target-only enable, fixture list and default verification
-        shell: pwsh
-        run: ./scripts/test_user_tip_native_api.ps1
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Expected Windows PowerShell 5.1 for International cmdlets' }
+          ./scripts/test_user_tip_native_api.ps1

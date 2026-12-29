@@ -1,14 +1,14 @@
 # Hosted fixture only; never call on an actual user's PC.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$PSNativeCommandUseErrorActionPreference=$false
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'seventeenlyc/Hagemi_IME') {
     throw 'Disposable hosted Windows fixture required'
 }
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ($root -cne (Resolve-Path $env:GITHUB_WORKSPACE).Path) { throw 'Wrong workspace' }
-if (-not [Environment]::Is64BitProcess) { throw 'x64 PowerShell required' }
+if (-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5) { throw 'x64 Windows PowerShell 5.1 required for International cmdlets' }
+Import-Module International -ErrorAction Stop
 . (Join-Path $root 'scripts/ensure_user_tip.ps1')
 $fixedTip=Get-HagemiProductTip
 $apiTip='0x'+$fixedTip
