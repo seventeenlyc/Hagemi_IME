@@ -1,0 +1,52 @@
+name: Owner launcher retention contract (read only)
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-090-OWNER-LAUNCHER-RETENTION"]
+    paths:
+      - ".github/workflows/owner-launcher-retention-ci.yml"
+      - ".github/workflows/retain_owner_launcher_trial.yml"
+      - ".github/workflows/owner-launcher-trial.yml"
+      - "scripts/retain_owner_launcher_trial.ps1"
+      - "tests/test_owner_launcher_retention.py"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/owner-launcher-retention-ci.yml"
+      - ".github/workflows/retain_owner_launcher_trial.yml"
+      - ".github/workflows/owner-launcher-trial.yml"
+      - "scripts/retain_owner_launcher_trial.ps1"
+      - "tests/test_owner_launcher_retention.py"
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact SHA-256-aware revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Check offline retention and acceptance-step equality
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/test_owner_launcher_retention.py
+          python -O tests/test_owner_launcher_retention.py
+      - name: Parse retention script only (no execution or release permissions)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath 'scripts/retain_owner_launcher_trial.ps1').Path,[ref]$tokens,[ref]$errors)
+          if($null -ne $errors -and $errors.Count -gt 0){throw ($errors -join '; ')}
+          Write-Host 'Retention PowerShell parser PASS; script not executed.'
