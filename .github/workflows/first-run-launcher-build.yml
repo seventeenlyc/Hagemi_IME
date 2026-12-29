@@ -5,6 +5,9 @@ on:
     paths:
       - "native/first_run/**"
       - "src/runtime_gate/**"
+      - "tests/test_windows_runtime_gate.cpp"
+      - "patches/weasel-shared-runtime-gate.patch"
+      - ".github/workflows/runtime-gate-primitive.yml"
       - "scripts/enable_installed_tip.ps1"
       - ".github/workflows/first-run-launcher-build.yml"
   pull_request:
@@ -12,6 +15,9 @@ on:
     paths:
       - "native/first_run/**"
       - "src/runtime_gate/**"
+      - "tests/test_windows_runtime_gate.cpp"
+      - "patches/weasel-shared-runtime-gate.patch"
+      - ".github/workflows/runtime-gate-primitive.yml"
       - "scripts/enable_installed_tip.ps1"
       - ".github/workflows/first-run-launcher-build.yml"
 permissions:

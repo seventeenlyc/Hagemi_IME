@@ -4,12 +4,18 @@ on:
     branches: ["ai/HAGEMI-IME-084A-RUNTIME-GATE", "ai/HAGEMI-IME-085-NATIVE-SEED-GATE", "ai/HAGEMI-IME-086-LEGACY-RUNTIME-GATE"]
     paths:
       - "src/runtime_gate/**"
+      - "native/first_run/**"
+      - "patches/weasel-shared-runtime-gate.patch"
+      - ".github/workflows/first-run-launcher-build.yml"
       - "tests/test_windows_runtime_gate.cpp"
       - ".github/workflows/runtime-gate-primitive.yml"
   pull_request:
     branches: [main]
     paths:
       - "src/runtime_gate/**"
+      - "native/first_run/**"
+      - "patches/weasel-shared-runtime-gate.patch"
+      - ".github/workflows/first-run-launcher-build.yml"
       - "tests/test_windows_runtime_gate.cpp"
       - ".github/workflows/runtime-gate-primitive.yml"
 permissions:
