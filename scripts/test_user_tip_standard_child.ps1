@@ -95,6 +95,54 @@ namespace HagemiTipFixture {
 }
 '@
 
+
+    # Read only fixed product keys in the disposable standard-user profile.
+    function Read-ProductTipNode([Microsoft.Win32.RegistryKey]$key,[string]$relative,[int]$depth,[System.Collections.Generic.List[object]]$rows) {
+        if($depth -gt 8 -or $rows.Count -ge 128){throw 'Product TIP evidence bounds exceeded'}
+        $names=@($key.GetValueNames() | Sort-Object)
+        $children=@($key.GetSubKeyNames() | Sort-Object)
+        if($names.Count -gt 32 -or $children.Count -gt 32){throw 'Product TIP node too large'}
+        $values=@(foreach($name in $names){
+            if($name.Length -gt 128 -or $name -notmatch '^[A-Za-z0-9_. (){}-]*$'){throw 'Unexpected product value name'}
+            $kind=$key.GetValueKind($name)
+            $data=$null
+            # Only DWORD data; no arbitrary strings or paths.
+            if($kind -eq [Microsoft.Win32.RegistryValueKind]::DWord){
+                $data=[int]$key.GetValue($name,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            }
+            [pscustomobject][ordered]@{Name=$name;Kind=[string]$kind;DWord=$data}
+        })
+        $rows.Add([pscustomobject][ordered]@{Path=$relative;Values=$values})
+        foreach($part in $children){
+            if($part.Length -gt 128 -or $part -notmatch '^[A-Za-z0-9_. (){}-]+$'){throw 'Unexpected product subkey name'}
+            $next=$key.OpenSubKey($part,$false)
+            if($null -eq $next){throw 'Product subkey changed during read'}
+            try{Read-ProductTipNode $next ($relative+'\'+$part) ($depth+1) $rows}
+            finally{$next.Dispose()}
+        }
+    }
+    function Get-CurrentProductTipEvidence([string]$stage) {
+        $clsid='{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
+        $snapshot=@(foreach($viewName in @('Registry64','Registry32')){
+            $view=[Microsoft.Win32.RegistryView]$viewName
+            $user=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,$view)
+            try{
+                $com=$user.OpenSubKey("Software\Classes\CLSID\$clsid",$false)
+                if($null -ne $com){$com.Dispose();throw "Current-user product COM shadow found in $viewName"}
+                $tip=$user.OpenSubKey("Software\Microsoft\CTF\TIP\$clsid",$false)
+                $present=$null -ne $tip
+                $rows=[System.Collections.Generic.List[object]]::new()
+                if($present){try{Read-ProductTipNode $tip '.' 0 $rows}finally{$tip.Dispose()}}
+                [pscustomobject][ordered]@{View=$viewName;ComShadow=$false;TipPresent=$present;Nodes=$rows.ToArray()}
+            }finally{$user.Dispose()}
+        })
+        $canonical=ConvertTo-Json -InputObject $snapshot -Depth 12 -Compress
+        if($canonical.Length -gt 12000){throw 'Product TIP evidence serialization exceeds bound'}
+        Write-Host ("PRODUCT_HKCU_TIP_SHAPE "+$stage+" "+$canonical)
+        return $canonical
+    }
+
+    $null=Get-CurrentProductTipEvidence 'INITIAL'
     $originalList=Get-WinUserLanguageList
     $original=Get-FullSnapshot
     if(ContainsProduct $original){throw 'Existing product in fresh fixture profile'}
@@ -112,6 +160,7 @@ namespace HagemiTipFixture {
         # Explicit setup of the disposable account only. Not a production write path.
         Set-WinUserLanguageList -LanguageList $fixture -Force
         $before=Get-FullSnapshot
+        $null=Get-CurrentProductTipEvidence 'BEFORE_APPEND'
         if(ContainsProduct $before){throw 'Fixture prep did not remove product'}
         $plan=New-UserTipPlan -Snapshot $before -RegistrationVerified $true
         if($plan.Status -cne 'AppendPlanned' -or $before.Languages.Count -lt 2){throw 'Unexpected standard fixture plan'}
@@ -137,20 +186,25 @@ namespace HagemiTipFixture {
             throw ('Targeted adapter first call failed: '+$result.Status)
         }
         $after=Get-FullSnapshot
+        $afterRegistry=Get-CurrentProductTipEvidence 'AFTER_APPEND'
         $again=Invoke-HagemiTargetedUserTip -Adapter $adapter
         if($again.Status -cne 'AlreadyPresent' -or -not $again.Success -or $again.NativeAttempted -or
            $adapter.Calls -ne 1 -or -not (EqualSnapshot (Get-FullSnapshot) $after)){
             throw 'Idempotent state did not hold'
         }
+        $repeatRegistry=Get-CurrentProductTipEvidence 'AFTER_IDEMPOTENT'
+        if(-not [string]::Equals($repeatRegistry,$afterRegistry,[StringComparison]::Ordinal)){throw 'Product metadata drift after idempotent call'}
         Write-Host 'Actual standard-user target-only append, complete list/default preserved, idempotence PASS'
     } finally {
         $errors=@()
         if($enableAttempt){
             try{if(-not [HagemiTipFixture.InputApi]::Change($apiTip,0x80)){throw 'Targeted remove failed'}}catch{$errors+=($_.Exception.Message)}
         }
+        try{$null=Get-CurrentProductTipEvidence 'AFTER_TARGETED_REMOVAL'}catch{$errors+=($_.Exception.Message)}
         try {
             if(-not (EqualSnapshot (Get-FullSnapshot) $original)){Set-WinUserLanguageList -LanguageList $originalList -Force}
             if(-not (EqualSnapshot (Get-FullSnapshot) $original)){throw 'Original test user state not restored'}
+            $null=Get-CurrentProductTipEvidence 'AFTER_LANGUAGE_RESTORE'
         }catch{$errors+=($_.Exception.Message)}
         if($errors.Count){throw ('Standard fixture cleanup failed: '+($errors -join '; '))}
     }
