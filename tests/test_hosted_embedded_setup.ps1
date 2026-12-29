@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory=$true)][string]$Setup,
   [Parameter(Mandatory=$true)][string]$Manifest,
-  [Parameter(Mandatory=$true)][ValidateSet('Debug','Release')][string]$Config
+  [Parameter(Mandatory=$true)][ValidateSet('Debug','Release')][string]$Config,
+  [ValidateSet('Historical','FirstRunCandidate')][string]$PayloadProfile='Historical'
 )
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -13,7 +14,11 @@ if(-not $admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 $program=[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
 $root=Join-Path $program 'HagemiIME'
 $active=Join-Path $root 'active'
-$knownDigest='22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257'
+$knownDigest=if($PayloadProfile -ceq 'FirstRunCandidate'){'0a164bde73159f73f14b14b343135afeef69c85235a8947190c6c95931abbbad'}else{'22834b3bd530bb6993f617a6052b96904f1b7d0e56056af12b82f81e0ef31257'}
+$memberCount=if($PayloadProfile -ceq 'FirstRunCandidate'){89}else{85}
+$completeCount=$memberCount+1
+$readyPath=Join-Path $root 'runtime-ready.v1'
+$fixedModules=@('initialize_rime_defaults.ps1','ensure_user_tip.ps1','enable_user_tip_targeted.ps1','user_tip_targeted_windows.ps1')
 $clsid='{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
 $profile='{3B9B8B30-8275-5BD1-93E0-4137ED124492}'
 $languages=@('0x00000404','0x00000804','0x00000c04','0x00001004','0x00001404')
@@ -85,14 +90,14 @@ function Assert-Sentinels {
     throw 'Unrelated product/user sentinel changed'
   }
 }
-function Assert-Payload {
+function Assert-Payload([bool]$Ready=$true) {
   if((Get-FileHash -LiteralPath (Join-Path $active 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $knownDigest){
     throw 'Installed manifest digest mismatch'
   }
   $lines=Get-Content -LiteralPath $Manifest
-  if($lines.Count -ne 86 -or $lines[0] -cne 'HAGEMI-GENERATION-1'){throw 'Reference manifest count/header'}
+  if($lines.Count -ne $completeCount -or $lines[0] -cne 'HAGEMI-GENERATION-1'){throw 'Reference manifest count/header'}
   $expected=@('generation.manifest')
-  foreach($line in $lines[1..85]){
+  foreach($line in $lines[1..$memberCount]){
     $parts=$line -split "`t"
     if($parts.Count -ne 3){throw 'Malformed manifest row'}
     $member=Join-Path $active $parts[2]
@@ -106,12 +111,18 @@ function Assert-Payload {
   $actual=@(Get-ChildItem -LiteralPath $active -Recurse -File -Force | ForEach-Object {
     $_.FullName.Substring($active.Length+1).Replace('\','/')
   })
-  if($actual.Count -ne 86 -or @(Compare-Object $expected $actual -CaseSensitive).Count -ne 0){
+  if($actual.Count -ne $completeCount -or @(Compare-Object $expected $actual -CaseSensitive).Count -ne 0){
     throw 'Installed member inventory mismatch'
+  }
+  if($Ready -and [IO.File]::ReadAllText($readyPath,[Text.Encoding]::ASCII) -cne ("HAGEMI-RUNTIME-READY-1"+"`n"+$knownDigest+"`n")){throw 'Installed runtime-readiness mismatch'}
+  if($PayloadProfile -ceq 'FirstRunCandidate'){
+    $installedModules=@(Get-ChildItem -LiteralPath (Join-Path $active 'x64/first_run') -File -Force).Name
+    if(@(Compare-Object $fixedModules $installedModules -CaseSensitive).Count -ne 0){throw 'First-run installed modules mismatch'}
   }
 }
 function Assert-Removed {
   Assert-Registration $false
+  if(Test-Path -LiteralPath $readyPath){throw 'Readiness marker remained after removal'}
   foreach($leaf in @('active','parked','staged','.incoming-copy')){
     if(Test-Path -LiteralPath (Join-Path $root $leaf)){throw "Generation residue: $leaf"}
   }
@@ -167,7 +178,7 @@ $unowned=Join-Path $program ('HagemiIME.Payload-'+$oldRecord[5])
 if(Test-Path -LiteralPath $unowned){throw 'Unexpected removal-nonce source preexists'}
 Copy-Item -LiteralPath (Split-Path $Manifest) -Destination $unowned -Recurse
 $unownedMembers=@(Get-ChildItem -LiteralPath $unowned -Recurse -File -Force)
-if($unownedMembers.Count -ne 86 -or (Get-FileHash -LiteralPath (Join-Path $unowned 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $knownDigest){throw 'Foreign fixture inventory'}
+if($unownedMembers.Count -ne $completeCount -or (Get-FileHash -LiteralPath (Join-Path $unowned 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $knownDigest){throw 'Foreign fixture inventory'}
 # Match the original protected source ownership and DACL, not just its names.
 $dirSecurity=[Security.AccessControl.DirectorySecurity]::new()
 $dirSecurity.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)')
@@ -184,7 +195,7 @@ foreach($member in $unownedMembers){
 }
 Invoke-Setup @('--install') 6
 Invoke-Setup @('--uninstall') 6
-if(@(Get-ChildItem -LiteralPath $unowned -Recurse -File -Force).Count -ne 86){throw 'Removal nonce source was deleted'}
+if(@(Get-ChildItem -LiteralPath $unowned -Recurse -File -Force).Count -ne $completeCount){throw 'Removal nonce source was deleted'}
 if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $removedJournal){throw 'Unowned source mutated removal journal'}
 # Remove only the test-owned clone and only after retention was established.
 Remove-Item -LiteralPath $unowned -Recurse
@@ -195,16 +206,19 @@ Write-Output 'Remove nonce cannot authorize cleanup despite matching source inve
 $env:HAGEMI_HOSTED_SETUP_HOLD_SOURCE='1'
 try{Invoke-Setup @('--install') 6}finally{Remove-Item Env:HAGEMI_HOSTED_SETUP_HOLD_SOURCE}
 Assert-Registration $true
-Assert-Payload
+Assert-Payload $false
+# The transaction has committed, but readiness must remain unpublished
+# until exact owned source cleanup succeeds.
+if(Test-Path -LiteralPath $readyPath){throw 'Cleanup-pending generation became ready'}
 $sourceDirs=@(Get-ChildItem -LiteralPath $program -Directory -Filter 'HagemiIME.Payload-*')
 if($sourceDirs.Count -ne 1){throw 'Expected one held payload source'}
 $source=$sourceDirs[0].FullName
 $pendingJournal=(Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash
 $members=@(Get-ChildItem -LiteralPath $source -Recurse -File -Force)
-if($members.Count -ne 86){throw 'Cleanup refusal deleted a member'}
+if($members.Count -ne $completeCount){throw 'Cleanup refusal deleted a member'}
 $hold=[IO.File]::Open($members[0].FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
 try{Invoke-Setup @('--install') 6}finally{$hold.Dispose()}
-if(@(Get-ChildItem -LiteralPath $source -Recurse -File -Force).Count -ne 86){throw 'Repeated cleanup refusal deleted a member'}
+if(@(Get-ChildItem -LiteralPath $source -Recurse -File -Force).Count -ne $completeCount){throw 'Repeated cleanup refusal deleted a member'}
 $extra=Join-Path $source 'fixture-extra.txt'
 [IO.File]::WriteAllText($extra,'preserve-extra')
 Invoke-Setup @('--install') 6
@@ -261,4 +275,4 @@ try{
 Assert-Registration $true
 Invoke-Setup @('--uninstall')
 Assert-Removed
-Write-Output "Hosted embedded setup $Config real 85/85 installed bytes, dual-view registration, idempotence, remove/reinstall, preserved journal and synthetic sentinels PASS; no service launch"
+Write-Output "Hosted embedded setup $Config real $memberCount/$memberCount installed bytes, dual-view registration, idempotence, remove/reinstall, preserved journal and synthetic sentinels PASS; no service launch"

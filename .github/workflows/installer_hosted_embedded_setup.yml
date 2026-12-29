@@ -1,7 +1,7 @@
 name: Hosted embedded setup actual install lifecycle
 on:
   push:
-    branches: ["ai/HAGEMI-IME-056-HOSTED-EMBEDDED-SETUP", "ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR"]
+    branches: ["ai/HAGEMI-IME-056-HOSTED-EMBEDDED-SETUP", "ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR", "ai/HAGEMI-IME-078-FIRST-RUN-INSTALLED-PAYLOAD"]
   pull_request:
     branches: [main]
     paths:
@@ -27,7 +27,7 @@ jobs:
   actual-hosted-preview:
     # One immutable, independently reviewed artifact, only for this task branch.
     # Its 30-day retention is not a permanent regression dependency; explicitly include the readiness coordinator regression task.
-    if: github.ref == 'refs/heads/ai/HAGEMI-IME-056-HOSTED-EMBEDDED-SETUP' || github.ref == 'refs/heads/ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'ai/HAGEMI-IME-056-HOSTED-EMBEDDED-SETUP' || github.head_ref == 'ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR'))
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-056-HOSTED-EMBEDDED-SETUP' || github.ref == 'refs/heads/ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR' || github.ref == 'refs/heads/ai/HAGEMI-IME-078-FIRST-RUN-INSTALLED-PAYLOAD' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'ai/HAGEMI-IME-056-HOSTED-EMBEDDED-SETUP' || github.head_ref == 'ai/HAGEMI-IME-075-RUNTIME-READY-COORDINATOR' || github.head_ref == 'ai/HAGEMI-IME-078-FIRST-RUN-INSTALLED-PAYLOAD'))
     runs-on: windows-2022
     timeout-minutes: 35
     permissions:
