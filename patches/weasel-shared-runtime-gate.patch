@@ -1,0 +1,981 @@
+diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
+--- a/RimeWithWeasel/RimeWithWeasel.cpp
++++ b/RimeWithWeasel/RimeWithWeasel.cpp
+@@ -19,10 +19,7 @@
+ 
+ static RimeApi* rime_api;
+ static bool HagemiFixtureMode() {
+-  wchar_t hosted[32]{};
+-  return GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",hosted,32)==1 && hosted[0]==L'1' &&
+-      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13 &&
+-      wcscmp(hosted,L"github-hosted")==0;
++  return hagemi::runtime_gate::Gate::hosted_smoke_root().has_value();
+ }
+ static void HagemiServerTrace(const char* stage) {
+   if (!HagemiFixtureMode()) return;
+@@ -69,12 +66,11 @@
+     }
+   }
+   m_pid = (m_pid << (31 - msbit));
+-  LOG(INFO) << "setting up Rime traits";
+-  _Setup();
+   LOG(INFO) << "RimeWithWeaselHandler constructed";
+ }
+ 
+ RimeWithWeaselHandler::~RimeWithWeaselHandler() {
++  Finalize();
+   m_show_notifications.clear();
+   m_session_status_map.clear();
+   m_app_options.clear();
+@@ -122,14 +118,27 @@
+ }
+ 
+ void RimeWithWeaselHandler::Initialize() {
+-  m_disabled = _IsDeployerRunning();
+-  if (m_disabled) {
++  std::lock_guard<std::recursive_mutex> runtime_lock(m_runtime_mutex);
++  if(m_rime_initialized)return;
++  m_disabled=true;
++  const auto path=hagemi::runtime_gate::legacy_profile();
++  auto gate=hagemi::runtime_gate::open_legacy_gate();
++  if(!path||!gate||!hagemi::installer_root::detail::equal_name(path->wstring(),WeaselUserDataPath().wstring())||gate->try_acquire(hagemi::runtime_gate::Role::service)!=
++       hagemi::runtime_gate::Result::acquired)return;
++  auto profile=hagemi::runtime_gate::open_owned_profile(*gate,*path,!m_profile_binding);
++  if(!profile)return;
++  if(m_profile_binding&&!m_profile_binding->matches(profile->identity)){
++    LOG(ERROR) << "Rime profile identity changed; restart required.";
+     return;
+   }
+-
++  if(!m_profile_binding)m_profile_binding=profile->identity;
++  m_runtime_gate=std::move(gate);
++  m_runtime_profile=std::move(profile);
++  if(!m_rime_setup){_Setup();m_rime_setup=true;}
+   LOG(INFO) << "Initializing la rime.";
+   LOG(INFO) << "calling rime_api->initialize";
+   rime_api->initialize(NULL);
++  m_rime_initialized=true;
+   LOG(INFO) << "starting Rime maintenance";
+   if (rime_api->start_maintenance(/*full_check = */ False)) {
+     m_disabled = true;
+@@ -166,19 +175,35 @@
+     _LoadAppOptions(&config, m_app_options);
+     rime_api->config_close(&config);
+   }
++  // A successful library initialize is void; prove that it can create and
++  // inspect an actual session before advertising ordinary service readiness.
++  const auto probe=rime_api->create_session();
++  if(!probe){Finalize();return;}
++  RIME_STRUCT(RimeStatus, probe_status);
++  const bool observed=rime_api->get_status(probe,&probe_status)!=False;
++  const bool usable=observed&&!probe_status.is_disabled;
++  if(observed)rime_api->free_status(&probe_status);
++  rime_api->destroy_session(probe);
++  if(!usable){Finalize();return;}
+   m_last_schema_id.clear();
++  m_disabled=false;
+   HagemiServerTrace("server Rime initialized");
+ }
+ 
+ void RimeWithWeaselHandler::Finalize() {
++  std::lock_guard<std::recursive_mutex> runtime_lock(m_runtime_mutex);
+   m_active_session = 0;
+   m_disabled = true;
+   m_session_status_map.clear();
+   LOG(INFO) << "Finalizing la rime.";
+-  rime_api->finalize();
++  if(m_rime_initialized){rime_api->finalize();m_rime_initialized=false;}
++  m_runtime_profile.reset();
++  m_runtime_gate.reset();
+ }
+ 
+ DWORD RimeWithWeaselHandler::FindSession(WeaselSessionId ipc_id) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return 0;
+   if (m_disabled)
+     return 0;
+   Bool found = rime_api->find_session(to_session_id(ipc_id));
+@@ -188,12 +213,9 @@
+ }
+ 
+ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
+-  if (m_disabled) {
+-    DLOG(INFO) << "Trying to resume service.";
+-    EndMaintenance();
+-    if (m_disabled)
+-      return 0;
+-  }
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return 0;
++  if(m_disabled)return 0; // server timer performs recovery, not a TSF call
+   RimeSessionId session_id = (RimeSessionId)rime_api->create_session();
+   if (HagemiFixtureMode()) {
+     if (!session_id) { HagemiServerTrace("server Rime session creation FAILED"); return 0; }
+@@ -248,6 +270,8 @@
+ }
+ 
+ DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return 0;
+   if (m_ui)
+     m_ui->Hide();
+   if (m_disabled)
+@@ -261,6 +285,9 @@
+ }
+ 
+ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return;
++  if(m_disabled)return;
+   RimeConfig config = {NULL};
+   if (rime_api->config_open("weasel", &config)) {
+     if (m_ui) {
+@@ -297,6 +324,8 @@
+ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
+                                             WeaselSessionId ipc_id,
+                                             EatLine eat) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return FALSE;
+   DLOG(INFO) << "Process key event: keycode = " << keyEvent.keycode
+              << ", mask = " << keyEvent.mask << ", ipc_id = " << ipc_id;
+   if (m_disabled)
+@@ -330,6 +359,8 @@
+ }
+ 
+ void RimeWithWeaselHandler::CommitComposition(WeaselSessionId ipc_id) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return;
+   DLOG(INFO) << "Commit composition: ipc_id = " << ipc_id;
+   if (m_disabled)
+     return;
+@@ -339,6 +370,8 @@
+ }
+ 
+ void RimeWithWeaselHandler::ClearComposition(WeaselSessionId ipc_id) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return;
+   DLOG(INFO) << "Clear composition: ipc_id = " << ipc_id;
+   if (m_disabled)
+     return;
+@@ -350,6 +383,8 @@
+ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
+     size_t index,
+     WeaselSessionId ipc_id) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return;
+   DLOG(INFO) << "select candidate on current page, ipc_id = " << ipc_id
+              << ", index = " << index;
+   if (m_disabled)
+@@ -361,6 +396,9 @@
+     size_t index,
+     WeaselSessionId ipc_id,
+     EatLine eat) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return false;
++  if(m_disabled)return false;
+   DLOG(INFO) << "highlight candidate on current page, ipc_id = " << ipc_id
+              << ", index = " << index;
+   bool res = rime_api->highlight_candidate_on_current_page(
+@@ -373,6 +411,9 @@
+ bool RimeWithWeaselHandler::ChangePage(bool backward,
+                                        WeaselSessionId ipc_id,
+                                        EatLine eat) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return false;
++  if(m_disabled)return false;
+   DLOG(INFO) << "change page, ipc_id = " << ipc_id
+              << (backward ? "backward" : "foreward");
+   bool res = rime_api->change_page(to_session_id(ipc_id), backward);
+@@ -382,6 +423,8 @@
+ }
+ 
+ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return;
+   DLOG(INFO) << "Focus in: ipc_id = " << ipc_id
+              << ", client_caps = " << client_caps;
+   if (m_disabled)
+@@ -391,6 +434,8 @@
+ }
+ 
+ void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return;
+   DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
+   if (m_ui)
+     m_ui->Hide();
+@@ -401,6 +446,8 @@
+ 
+ void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
+                                                 WeaselSessionId ipc_id) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return;
+   DLOG(INFO) << "Update input position: (" << rc.left << ", " << rc.top
+              << "), ipc_id = " << ipc_id
+              << ", m_active_session = " << m_active_session;
+@@ -513,12 +560,14 @@
+ }
+ 
+ void RimeWithWeaselHandler::StartMaintenance() {
++  std::lock_guard<std::recursive_mutex> runtime_lock(m_runtime_mutex);
+   m_session_status_map.clear();
+   Finalize();
+   _UpdateUI(0);
+ }
+ 
+ void RimeWithWeaselHandler::EndMaintenance() {
++  std::lock_guard<std::recursive_mutex> runtime_lock(m_runtime_mutex);
+   if (m_disabled) {
+     Initialize();
+     _UpdateUI(0);
+@@ -529,6 +578,9 @@
+ void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,
+                                       const std::string& opt,
+                                       bool val) {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return;
++  if(m_disabled)return;
+   // from no-session client, not actual typing session
+   if (!ipc_id) {
+     if (m_global_ascii_mode && opt == "ascii_mode") {
+@@ -546,16 +598,22 @@
+ }
+ 
+ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
++  std::lock_guard<std::recursive_mutex> runtime_lock(m_runtime_mutex);
+   _UpdateUICallback = cb;
+ }
+ 
+-bool RimeWithWeaselHandler::_IsDeployerRunning() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+-  bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
+-  if (hMutex) {
+-    CloseHandle(hMutex);
+-  }
+-  return deployer_detected;
++bool RimeWithWeaselHandler::RuntimeReady() {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock())return false;
++  return m_rime_initialized&&!m_disabled&&m_runtime_gate&&m_runtime_profile&&
++    m_runtime_gate->owns_resource_for(m_runtime_profile->path);
++}
++
++void RimeWithWeaselHandler::RecoverRuntime() {
++  std::unique_lock<std::recursive_mutex> runtime_lock(m_runtime_mutex,std::try_to_lock);
++  if(!runtime_lock.owns_lock()||!m_disabled)return;
++  Initialize();
++  if(!m_disabled)_UpdateUI(0);
+ }
+ 
+ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
+@@ -565,6 +623,14 @@
+ 
+   Status& weasel_status = m_ui->status();
+   Context weasel_context;
++  if(m_disabled){
++    weasel_status.disabled=true;
++    m_ui->Hide();
++    m_ui->Update(weasel_context,weasel_status);
++    if(_UpdateUICallback)_UpdateUICallback();
++    return;
++  }
++  weasel_status.disabled=false;
+ 
+   RimeSessionId session_id = to_session_id(ipc_id);
+ 
+diff --git a/RimeWithWeasel/WeaselUtility.cpp b/RimeWithWeasel/WeaselUtility.cpp
+--- a/RimeWithWeasel/WeaselUtility.cpp
++++ b/RimeWithWeasel/WeaselUtility.cpp
+@@ -2,44 +2,20 @@
+ #include <filesystem>
+ #include <string>
+ #include <WeaselUtility.h>
++#include "../hagemi/src/runtime_gate/windows_runtime_profile.hpp"
+ 
+ fs::path WeaselUserDataPath() {
+-  wchar_t hosted[32]{};
+-  if (GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",hosted,32)==1 && hosted[0]==L'1' &&
+-      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13 &&
+-      wcscmp(hosted,L"github-hosted")==0) {
+-    wchar_t exe[MAX_PATH]{};
+-    const DWORD n=GetModuleFileNameW(nullptr,exe,MAX_PATH);
+-    if(n && n<MAX_PATH)
+-      return fs::path(exe).parent_path()/L"hagemi-test-user";
+-  }
+-  WCHAR _path[MAX_PATH] = {0};
+-  const WCHAR KEY[] = HAGEMI_REG_INPUT_W;
+-  HKEY hKey;
+-  LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
+-  if (ret == ERROR_SUCCESS) {
+-    DWORD len = sizeof(_path);
+-    DWORD type = 0;
+-    DWORD data = 0;
+-    ret =
+-        RegQueryValueEx(hKey, L"RimeUserDir", NULL, &type, (LPBYTE)_path, &len);
+-    RegCloseKey(hKey);
+-    if (ret == ERROR_SUCCESS && type == REG_SZ && _path[0]) {
+-      return fs::path(_path);
+-    }
+-  }
+-  // default location
+-  ExpandEnvironmentStringsW(HAGEMI_USER_DIR_W, _path, _countof(_path));
+-  return fs::path(_path);
++  static const auto profile=hagemi::runtime_gate::legacy_profile();
++  return profile?*profile:fs::path{};
+ }
+ 
+ fs::path WeaselSharedDataPath() {
+   wchar_t _path[MAX_PATH] = {0};
+   GetModuleFileNameW(NULL, _path, _countof(_path));
+-  wchar_t hosted[32]{};
+-  if (GetEnvironmentVariableW(L"HAGEMI_SYNTHETIC_E2E",hosted,32)==1 && hosted[0]==L'1' &&
+-      GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13 && wcscmp(hosted,L"github-hosted")==0)
+-    return fs::path(_path).parent_path()/L"hagemi-test-shared";
++  if(hagemi::runtime_gate::hosted_smoke_requested()){
++    const auto root=hagemi::runtime_gate::Gate::hosted_smoke_root();
++    return root?root->parent_path()/L"hagemi-test-shared":fs::path{};
++  }
+   return fs::path(_path).remove_filename().append("data");
+ }
+ 
+diff --git a/WeaselDeployer/Configurator.cpp b/WeaselDeployer/Configurator.cpp
+--- a/WeaselDeployer/Configurator.cpp
++++ b/WeaselDeployer/Configurator.cpp
+@@ -65,6 +65,14 @@
+   CreateFileIfNotExist("weasel.custom.yaml");
+ }
+ 
++Configurator::~Configurator() {
++  if(initialized_) {
++    auto* rime=rime_get_api();
++    rime->join_maintenance_thread();
++    rime->finalize();
++  }
++}
++
+ void Configurator::Initialize() {
+   RIME_STRUCT(RimeTraits, weasel_traits);
+   std::string shared_dir = wtou8(WeaselSharedDataPath().wstring());
+@@ -84,6 +92,7 @@
+   rime_api->setup(&weasel_traits);
+   LOG(INFO) << "WeaselDeployer reporting.";
+   rime_api->deployer_initialize(NULL);
++  initialized_=true;
+ }
+ 
+ static bool configure_switcher(RimeLeversApi* api,
+@@ -148,69 +157,18 @@
+ }
+ 
+ int Configurator::UpdateWorkspace(bool report_errors) {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+-  if (!hMutex) {
+-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+-    return 1;
+-  }
+-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+-    LOG(WARNING) << "another deployer process is running; aborting operation.";
+-    CloseHandle(hMutex);
+-    if (report_errors) {
+-      // MessageBox(NULL,
+-      // L"正在執行另一項部署任務，方纔所做的修改將在輸入法再次啓動後生效。",
+-      // L"【小狼毫】", MB_OK | MB_ICONINFORMATION);
+-      MSG_BY_IDS(IDS_STR_DEPLOYING_RESTARTREQ, IDS_STR_WEASEL,
+-                 MB_OK | MB_ICONINFORMATION);
+-    }
+-    return 1;
+-  }
+-
+-  weasel::Client client;
+-  if (client.Connect()) {
+-    LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+-    client.StartMaintenance();
+-  }
+-
+   {
+     RimeApi* rime = rime_get_api();
+     // initialize default config, preset schemas
+-    rime->deploy();
++    if(!rime->deploy())return 1;
+     // initialize weasel config
+-    rime->deploy_config_file("weasel.yaml", "config_version");
++    if(!rime->deploy_config_file("weasel.yaml", "config_version"))return 1;
+   }
+ 
+-  CloseHandle(hMutex);  // should be closed before resuming service.
+-
+-  if (client.Connect()) {
+-    LOG(INFO) << "Resuming service.";
+-    client.EndMaintenance();
+-  }
+   return 0;
+ }
+ 
+ int Configurator::DictManagement() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+-  if (!hMutex) {
+-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+-    return 1;
+-  }
+-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+-    LOG(WARNING) << "another deployer process is running; aborting operation.";
+-    CloseHandle(hMutex);
+-    // MessageBox(NULL, L"正在執行另一項部署任務，請稍候再試。", L"【小狼毫】",
+-    // MB_OK | MB_ICONINFORMATION);
+-    MSG_BY_IDS(IDS_STR_DEPLOYING_WAIT, IDS_STR_WEASEL,
+-               MB_OK | MB_ICONINFORMATION);
+-    return 1;
+-  }
+-
+-  weasel::Client client;
+-  if (client.Connect()) {
+-    LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+-    client.StartMaintenance();
+-  }
+-
+   {
+     RimeApi* rime = rime_get_api();
+     if (RIME_API_AVAILABLE(rime, run_task)) {
+@@ -220,12 +178,6 @@
+     dlg.DoModal();
+   }
+ 
+-  CloseHandle(hMutex);  // should be closed before resuming service.
+-
+-  if (client.Connect()) {
+-    LOG(INFO) << "Resuming service.";
+-    client.EndMaintenance();
+-  }
+   return 0;
+ }
+ 
+@@ -253,23 +205,6 @@
+     return kDictCliUsageError;
+   }
+ 
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+-  if (!hMutex) {
+-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+-    return 1;
+-  }
+-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+-    LOG(WARNING) << "another deployer process is running; aborting operation.";
+-    CloseHandle(hMutex);
+-    return 1;
+-  }
+-
+-  weasel::Client client;
+-  if (client.Connect()) {
+-    LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+-    client.StartMaintenance();
+-  }
+-
+   RimeApi* rime = rime_get_api();
+   RimeLeversApi* api = GetLeversApi();
+   int result = 0;
+@@ -332,52 +267,18 @@
+     }
+   }
+ 
+-  CloseHandle(hMutex);  // should be closed before resuming service.
+-
+-  if (client.Connect()) {
+-    LOG(INFO) << "Resuming service.";
+-    client.EndMaintenance();
+-  }
+   return result;
+ }
+ 
+ int Configurator::SyncUserData() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_DEPLOY_MUTEX_W);
+-  if (!hMutex) {
+-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+-    return 1;
+-  }
+-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+-    LOG(WARNING) << "another deployer process is running; aborting operation.";
+-    CloseHandle(hMutex);
+-    // MessageBox(NULL, L"正在執行另一項部署任務，請稍候再試。", L"【小狼毫】",
+-    // MB_OK | MB_ICONINFORMATION);
+-    MSG_BY_IDS(IDS_STR_DEPLOYING_WAIT, IDS_STR_WEASEL,
+-               MB_OK | MB_ICONINFORMATION);
+-    return 1;
+-  }
+-
+-  weasel::Client client;
+-  if (client.Connect()) {
+-    LOG(INFO) << "Turning WeaselServer into maintenance mode.";
+-    client.StartMaintenance();
+-  }
+-
+   {
+     RimeApi* rime = rime_get_api();
+     if (!rime->sync_user_data()) {
+       LOG(ERROR) << "Error synching user data.";
+-      CloseHandle(hMutex);
+       return 1;
+     }
+     rime->join_maintenance_thread();
+   }
+ 
+-  CloseHandle(hMutex);  // should be closed before resuming service.
+-
+-  if (client.Connect()) {
+-    LOG(INFO) << "Resuming service.";
+-    client.EndMaintenance();
+-  }
+   return 0;
+ }
+diff --git a/WeaselDeployer/Configurator.h b/WeaselDeployer/Configurator.h
+--- a/WeaselDeployer/Configurator.h
++++ b/WeaselDeployer/Configurator.h
+@@ -8,6 +8,7 @@
+ class Configurator {
+  public:
+   explicit Configurator();
++  ~Configurator();
+ 
+   void Initialize();
+   int Run(bool installing);
+@@ -15,4 +16,6 @@
+   int DictManagement();
+   int DictManagement(const std::vector<std::wstring>& args);
+   int SyncUserData();
++ private:
++  bool initialized_=false;
+ };
+diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.cpp
+--- a/WeaselDeployer/WeaselDeployer.cpp
++++ b/WeaselDeployer/WeaselDeployer.cpp
+@@ -9,6 +9,9 @@
+ #include <ShellScalingApi.h>
+ #include <WeaselUI.h>
+ #include <cstdio>
++#include <WeaselIPC.h>
++#include "../hagemi/src/runtime_gate/windows_runtime_profile.hpp"
++#include "../hagemi/src/runtime_gate/windows_runtime_control.hpp"
+ 
+ CAppModule _Module;
+ 
+@@ -149,8 +152,63 @@
+   return result;
+ }
+ 
++namespace {
++namespace gate=hagemi::runtime_gate;
++class MaintenanceOwner {
++ public:
++  bool acquire() {
++    owner_=gate::Gate::open_current_user();
++    const auto path=gate::current_profile();
++    if(!owner_||!path||!hagemi::installer_root::detail::equal_name(path->wstring(),WeaselUserDataPath().wstring()))return false;
++    const auto deadline=GetTickCount64()+10000;
++    auto status=gate::Result::busy;
++    while(GetTickCount64()<deadline){
++      status=owner_->begin_maintenance_admission();
++      if(status==gate::Result::acquired)break;
++      if(status!=gate::Result::busy)return false;
++      Sleep(25);
++    }
++    if(status!=gate::Result::acquired)return false;
++    status=owner_->try_maintenance_resource();
++    if(status==gate::Result::busy){
++      // Only this exact session's verified server may be asked to quiesce.
++      // A different session owning the resource is never stopped.
++      const auto reply=gate::control_request(weasel::GetPipeName(),
++        gate::control_detail::sibling_image(L"WeaselServer.exe"),0,
++        WEASEL_IPC_START_MAINTENANCE,3000);
++      if(reply.status==gate::ControlStatus::responded&&reply.reply==gate::maintenance_ack_reply)
++        resume_=true;
++      else if(reply.status!=gate::ControlStatus::absent)return false;
++      do {
++        status=owner_->try_maintenance_resource();
++        if(status!=gate::Result::busy)break;
++        Sleep(25);
++      } while(GetTickCount64()<deadline);
++    }
++    if(status!=gate::Result::acquired)return false;
++    profile_=gate::open_owned_profile(*owner_,*path,true);
++    return profile_.has_value();
++  }
++  ~MaintenanceOwner(){
++    profile_.reset();
++    owner_.reset(); // reverse release before a server wants its own resource
++    if(resume_) {
++      (void)gate::control_request(weasel::GetPipeName(),
++        gate::control_detail::sibling_image(L"WeaselServer.exe"),0,
++        WEASEL_IPC_END_MAINTENANCE,3000);
++    }
++  }
++ private:
++  std::unique_ptr<gate::Gate> owner_;
++  std::optional<gate::HeldProfile> profile_;
++  bool resume_=false;
++};
++}
++
+ int wmain(int argc, wchar_t* argv[]) {
+   if (argc==2 && IsOption(argv[1],L"--hagemi-panel-smoke")) return HagemiPanelSmoke();
++  if(argc==2&&(IsOption(argv[1],L"/?")||IsOption(argv[1],L"/help")))return ShowHelp();
++  if(gate::hosted_smoke_requested())return ERROR_NOT_SUPPORTED;
+   if (!IsDictionaryCli(argc, argv)) {
+     // The GUI entry points are launched from the tray or Explorer. Detach
+     // from the inherited or newly created console so those paths stay silent.
+@@ -181,22 +239,12 @@
+   hRes = _Module.Init(NULL, hInstance);
+   ATLASSERT(SUCCEEDED(hRes));
+ 
+-  std::error_code directory_error;
+-  std::filesystem::create_directories(WeaselUserDataPath(), directory_error);
+-  if (directory_error) return 1;
+-
+-  int ret = 0;
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, HAGEMI_EXCLUSIVE_MUTEX_W);
+-  if (!hMutex) {
+-    ret = 1;
+-  } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
+-    ret = 1;
+-  } else {
+-    ret = Run(argc, argv);
+-  }
+-
+-  if (hMutex) {
+-    CloseHandle(hMutex);
++  int ret=1;
++  {
++    MaintenanceOwner maintenance;
++    if(maintenance.acquire())ret=Run(argc,argv);
++    else if(!IsDictionaryCli(argc,argv)&&!(argc==2&&IsOption(argv[1],L"/deploy")))
++      MessageBoxW(nullptr,L"输入法正在初始化或维护，请稍后重试。",L"Hagemi IME",MB_OK|MB_ICONINFORMATION);
+   }
+   _Module.Term();
+   ::CoUninitialize();
+diff --git a/WeaselIPC/PipeChannel.cpp b/WeaselIPC/PipeChannel.cpp
+--- a/WeaselIPC/PipeChannel.cpp
++++ b/WeaselIPC/PipeChannel.cpp
+@@ -39,12 +39,13 @@
+ }
+ 
+ HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
+-  HANDLE pipe = INVALID_HANDLE_VALUE;
+-  while (_Invalid(pipe = _TryConnect()))
+-    ::WaitNamedPipe(name, 500);
++  // A busy pipe is not a reason to park a TSF host's input thread.
++  // The next ordinary input/connect attempt can try again.
++  HANDLE pipe = _TryConnect();
++  if(_Invalid(pipe))return pipe;
+   DWORD mode = PIPE_READMODE_MESSAGE;
+   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {
+-    _ThrowLastError;
++    const DWORD error=GetLastError();CloseHandle(pipe);throw error;
+   }
+   return pipe;
+ }
+diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServerImpl.cpp
+--- a/WeaselIPCServer/WeaselServerImpl.cpp
++++ b/WeaselIPCServer/WeaselServerImpl.cpp
+@@ -4,6 +4,7 @@
+ #include <Windows.h>
+ #include <resource.h>
+ #include <WeaselUtility.h>
++#include "../hagemi/src/runtime_gate/windows_runtime_control.hpp"
+ 
+ namespace weasel {
+ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
+@@ -25,6 +26,7 @@
+ }  // namespace weasel
+ 
+ using namespace weasel;
++static_assert(WEASEL_IPC_HAGEMI_RUNTIME_READY==hagemi::runtime_gate::runtime_ready_command,"runtime control protocol");
+ 
+ extern CAppModule _Module;
+ 
+@@ -70,6 +72,13 @@
+                              BOOL& bHandled) {
+   // not neccessary...
+   ::SetWindowText(m_hWnd, WEASEL_IPC_WINDOW);
++  if(!SetTimer(0x4841,500,nullptr))return -1; // cannot promise crash recovery without timer
++  return 0;
++}
++
++LRESULT ServerImpl::OnRuntimeTimer(UINT, WPARAM wParam, LPARAM, BOOL& bHandled) {
++  if(wParam!=0x4841){bHandled=FALSE;return 0;}
++  if(m_pRequestHandler)m_pRequestHandler->RecoverRuntime();
+   return 0;
+ }
+ 
+@@ -85,6 +94,7 @@
+                               WPARAM wParam,
+                               LPARAM lParam,
+                               BOOL& bHandled) {
++  KillTimer(0x4841);
+   bHandled = FALSE;
+   return 1;
+ }
+@@ -190,6 +200,13 @@
+   // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
+   //
+   auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> void {
++    // Control never holds the normal input serialization lock while Rime
++    // is being finalized/restarted. Handler-owned mutex serializes resource
++    // transitions; ordinary handler entries try-lock and fail promptly.
++    if(msg.Msg==WEASEL_IPC_START_MAINTENANCE||msg.Msg==WEASEL_IPC_END_MAINTENANCE||
++       msg.Msg==WEASEL_IPC_HAGEMI_RUNTIME_READY){
++      HandlePipeMessage(msg,resp);return;
++    }
+     std::lock_guard guard(g_api_mutex);
+     HandlePipeMessage(msg, resp);
+   };
+@@ -313,17 +330,21 @@
+ DWORD ServerImpl::OnStartMaintenance(WEASEL_IPC_COMMAND uMsg,
+                                      DWORD wParam,
+                                      DWORD lParam) {
+-  if (m_pRequestHandler)
+-    m_pRequestHandler->StartMaintenance();
+-  return 0;
++  if(!m_pRequestHandler)return 0;
++  m_pRequestHandler->StartMaintenance();
++  return m_pRequestHandler->RuntimeReady()?0:hagemi::runtime_gate::maintenance_ack_reply;
+ }
+ 
+ DWORD ServerImpl::OnEndMaintenance(WEASEL_IPC_COMMAND uMsg,
+                                    DWORD wParam,
+                                    DWORD lParam) {
+-  if (m_pRequestHandler)
+-    m_pRequestHandler->EndMaintenance();
+-  return 0;
++  if(!m_pRequestHandler)return 0;
++  m_pRequestHandler->EndMaintenance();
++  return m_pRequestHandler->RuntimeReady()?hagemi::runtime_gate::runtime_ready_reply:0;
++}
++
++DWORD ServerImpl::OnRuntimeReady(WEASEL_IPC_COMMAND, DWORD, DWORD) {
++  return m_pRequestHandler&&m_pRequestHandler->RuntimeReady()?hagemi::runtime_gate::runtime_ready_reply:0;
+ }
+ 
+ DWORD ServerImpl::OnCommitComposition(WEASEL_IPC_COMMAND uMsg,
+@@ -407,6 +428,7 @@
+   PIPE_MSG_HANDLE(WEASEL_IPC_UPDATE_INPUT_POS, OnUpdateInputPosition)
+   PIPE_MSG_HANDLE(WEASEL_IPC_START_MAINTENANCE, OnStartMaintenance)
+   PIPE_MSG_HANDLE(WEASEL_IPC_END_MAINTENANCE, OnEndMaintenance)
++  PIPE_MSG_HANDLE(WEASEL_IPC_HAGEMI_RUNTIME_READY, OnRuntimeReady)
+   PIPE_MSG_HANDLE(WEASEL_IPC_COMMIT_COMPOSITION, OnCommitComposition)
+   PIPE_MSG_HANDLE(WEASEL_IPC_CLEAR_COMPOSITION, OnClearComposition);
+   PIPE_MSG_HANDLE(WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
+@@ -448,6 +470,23 @@
+     for (;;) {
+       Res msg;
+       _Receive(pipe, &msg, sizeof(msg));
++      // The remote tray command is not a local tray click. Never allow
++      // it to route around verified shutdown/maintenance control.
++      if(msg.Msg==WEASEL_IPC_TRAY_COMMAND&&LOWORD(msg.wParam)==ID_WEASELTRAY_QUIT){
++        DWORD rejected=0;_Send(pipe,rejected);continue;
++      }
++      // Control messages are accepted only from a verified local sibling.
++      // Do not treat the caller's command fields as proof of identity.
++      hagemi::runtime_gate::detail::Handle peer(INVALID_HANDLE_VALUE);
++      if(msg.Msg==WEASEL_IPC_START_MAINTENANCE||msg.Msg==WEASEL_IPC_END_MAINTENANCE||
++         msg.Msg==WEASEL_IPC_SHUTDOWN_SERVER){
++        ULONG pid=0;
++        const auto expected=hagemi::runtime_gate::control_detail::sibling_image(
++          msg.Msg==WEASEL_IPC_SHUTDOWN_SERVER?L"WeaselServer.exe":L"WeaselDeployer.exe");
++        if(GetNamedPipeClientProcessId(pipe,&pid)&&pid&&!expected.empty())
++          peer=hagemi::runtime_gate::control_detail::verify_local_peer(pid,expected);
++        if(!peer.valid()) {DWORD rejected=0;_Send(pipe,rejected);continue;}
++      }
+       handler(msg, [this, pipe](Msg resp) { _Send(pipe, resp); });
+     }
+   } catch (...) {
+diff --git a/WeaselIPCServer/WeaselServerImpl.h b/WeaselIPCServer/WeaselServerImpl.h
+--- a/WeaselIPCServer/WeaselServerImpl.h
++++ b/WeaselIPCServer/WeaselServerImpl.h
+@@ -21,6 +21,7 @@
+ 
+   BEGIN_MSG_MAP(WEASEL_IPC_WINDOW)
+   MESSAGE_HANDLER(WM_CREATE, OnCreate)
++  MESSAGE_HANDLER(WM_TIMER, OnRuntimeTimer)
+   MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+   MESSAGE_HANDLER(WM_CLOSE, OnClose)
+   MESSAGE_HANDLER(WM_QUERYENDSESSION, OnQueryEndSystemSession)
+@@ -36,6 +37,7 @@
+                         LPARAM lParam,
+                         BOOL& bHandled);
+   LRESULT OnCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
++  LRESULT OnRuntimeTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+   LRESULT OnClose(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+   LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+   LRESULT OnQueryEndSystemSession(UINT uMsg,
+@@ -64,6 +66,7 @@
+                               DWORD lParam);
+   DWORD OnStartMaintenance(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+   DWORD OnEndMaintenance(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
++  DWORD OnRuntimeReady(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+   DWORD OnCommitComposition(WEASEL_IPC_COMMAND uMsg,
+                             DWORD wParam,
+                             DWORD lParam);
+diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
+--- a/WeaselServer/WeaselServer.cpp
++++ b/WeaselServer/WeaselServer.cpp
+@@ -16,6 +16,7 @@
+ #include <memory>
+ #include <atlstr.h>
+ #include <shellapi.h>
++#include "../hagemi/src/runtime_gate/windows_runtime_control.hpp"
+ #pragma comment(lib, "Shell32.lib")
+ #pragma comment(lib, "Shcore.lib")
+ CAppModule _Module;
+@@ -75,9 +76,8 @@
+   ATLASSERT(SUCCEEDED(hRes));
+ 
+   if (!wcscmp(L"/userdir", lpstrCmdLine)) {
+-    std::error_code directory_error;
+-    fs::create_directories(WeaselUserDataPath(), directory_error);
+-    if (directory_error) return 1;
++    const auto profile=WeaselUserDataPath();
++    if(profile.empty()||!fs::is_directory(profile))return 1;
+     WeaselServerApp::explore(WeaselUserDataPath());
+     return 0;
+   }
+@@ -100,29 +100,15 @@
+ 
+   // command line option /q stops the running server
+   bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
+-  // restart if already running
+-  {
+-    weasel::Client client;
+-    if (client.Connect())  // try to connect to running server
+-    {
+-      client.ShutdownServer();
+-      if (quit)
+-        return 0;
+-      int retry = 0;
+-      while (client.Connect() && retry < 10) {
+-        client.ShutdownServer();
+-        retry++;
+-        Sleep(50);
+-      }
+-      if (retry >= 10)
+-        return 0;
+-    } else if (quit)
+-      return 0;
+-  }
+-
+-  std::error_code directory_error;
+-  fs::create_directories(WeaselUserDataPath(), directory_error);
+-  if (directory_error) return 1;
++  // A normal start never tears down an existing service. The server's
++  // per-session instance guard and profile lease arbitrate concurrent starts.
++  if(quit){
++    const auto reply=hagemi::runtime_gate::control_request(weasel::GetPipeName(),
++      hagemi::runtime_gate::control_detail::sibling_image(L"WeaselServer.exe"),
++      0,WEASEL_IPC_SHUTDOWN_SERVER,3000);
++    return reply.status==hagemi::runtime_gate::ControlStatus::responded||
++      reply.status==hagemi::runtime_gate::ControlStatus::absent?0:ERROR_BUSY;
++  }
+ 
+   int nRet = 0;
+   try {
+diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
+--- a/WeaselTSF/LanguageBar.cpp
++++ b/WeaselTSF/LanguageBar.cpp
+@@ -1,4 +1,5 @@
+ #include "stdafx.h"
++#include <shlobj.h>
+ #include <resource.h>
+ #include <thread>
+ #include <shellapi.h>
+@@ -19,7 +20,7 @@
+     mii.dwTypeData = NULL;
+     if (GetMenuItemInfo(hMenu, i, TRUE, &mii)) {
+       UINT id = mii.wID;
+-      if (id == ID_WEASELTRAY_RERUN_SERVICE || id == ID_WEASELTRAY_CHECKUPDATE)
++      if (id == ID_WEASELTRAY_RERUN_SERVICE || id == ID_WEASELTRAY_CHECKUPDATE || id == ID_WEASELTRAY_QUIT)
+         continue;
+       if (mii.fType == MFT_SEPARATOR)
+         pTfMenu->AddMenuItem(id, TF_LBMENUF_SEPARATOR, NULL, NULL, NULL, 0,
+@@ -206,6 +207,7 @@
+       }
+       DeleteMenu(popupMenu, ID_WEASELTRAY_RERUN_SERVICE, MF_BYCOMMAND);
+       DeleteMenu(popupMenu, ID_WEASELTRAY_CHECKUPDATE, MF_BYCOMMAND);
++    DeleteMenu(popupMenu, ID_WEASELTRAY_QUIT, MF_BYCOMMAND);
+       UINT wID = TrackPopupMenuEx(
+           popupMenu, TPM_NONOTIFY | TPM_RETURNCMD | TPM_HORPOSANIMATION, pt.x,
+           pt.y, hwnd, NULL);
+@@ -330,18 +332,19 @@
+     case ID_WEASELTRAY_RERUN_SERVICE:
+     case ID_WEASELTRAY_CHECKUPDATE:
+       return;  // preview: installed service restart and updates retired
++    case ID_WEASELTRAY_QUIT:
++      return;  // Exit belongs to the physical tray or verified service control.
+     case ID_WEASELTRAY_INSTALLDIR:
+       dir = GetHagemiInstallDir();
+       if (!dir.empty())
+         open(dir);
+       break;
+     case ID_WEASELTRAY_USERCONFIG:
+-      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, HAGEMI_REG_INPUT_W,
+-                                   L"RimeUserDir", dir)) ||
+-          dir.empty()) {
+-        WCHAR _path[MAX_PATH] = {0};
+-        ExpandEnvironmentStringsW(HAGEMI_USER_DIR_W, _path, _countof(_path));
+-        dir = std::wstring(_path);
++      {
++        PWSTR profile=nullptr;
++        if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData,0,nullptr,&profile))&&profile)
++          dir=(fs::path(profile)/L"HagemiIME"/L"Rime").wstring();
++        if(profile)CoTaskMemFree(profile);
+       }
+       if (!dir.empty() && fs::exists(dir))
+         open(dir);
+diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
+--- a/include/RimeWithWeasel.h
++++ b/include/RimeWithWeasel.h
+@@ -6,6 +6,7 @@
+ #include <mutex>
+ 
+ #include <rime_api.h>
++#include "../hagemi/src/runtime_gate/windows_runtime_profile.hpp"
+ 
+ struct CaseInsensitiveCompare {
+   bool operator()(const std::string& str1, const std::string& str2) const {
+@@ -68,12 +69,19 @@
+                          const std::string& opt,
+                          bool val);
+   virtual void UpdateColorTheme(BOOL darkMode);
++  virtual bool RuntimeReady();
++  virtual void RecoverRuntime();
+ 
+   void OnUpdateUI(std::function<void()> const& cb);
+ 
+  private:
+   void _Setup();
+-  bool _IsDeployerRunning();
++  std::recursive_mutex m_runtime_mutex;
++  std::unique_ptr<hagemi::runtime_gate::Gate> m_runtime_gate;
++  std::optional<hagemi::runtime_gate::HeldProfile> m_runtime_profile;
++  bool m_rime_initialized=false;
++  bool m_rime_setup=false;
++  std::optional<hagemi::runtime_gate::ProfileIdentity> m_profile_binding;
+   void _UpdateUI(WeaselSessionId ipc_id);
+   void _LoadSchemaSpecificSettings(WeaselSessionId ipc_id,
+                                    const std::string& schema_id);
+diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
+--- a/include/WeaselIPC.h
++++ b/include/WeaselIPC.h
+@@ -32,6 +32,7 @@
+   WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
+   WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
+   WEASEL_IPC_CHANGE_PAGE,
++  WEASEL_IPC_HAGEMI_RUNTIME_READY,
+   WEASEL_IPC_LAST_COMMAND
+ };
+ 
+@@ -83,6 +84,8 @@
+   virtual void UpdateInputPosition(RECT const& rc, DWORD session_id) {}
+   virtual void StartMaintenance() {}
+   virtual void EndMaintenance() {}
++  virtual bool RuntimeReady() { return false; }
++  virtual void RecoverRuntime() {}
+   virtual void SetOption(DWORD session_id, const std::string& opt, bool val) {}
+   virtual void UpdateColorTheme(BOOL darkMode) {}
+ };

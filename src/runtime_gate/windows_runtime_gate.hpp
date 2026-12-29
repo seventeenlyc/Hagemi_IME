@@ -6,11 +6,12 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <memory>
+#include <optional>
 #include <vector>
 #ifdef HAGEMI_RUNTIME_GATE_TEST_ONLY
 #include <cstdio>
 #endif
-#include "installer_root/windows_protected_root.hpp"
+#include "../installer_root/windows_protected_root.hpp"
 
 namespace hagemi::runtime_gate {
 // Cooperation within one Windows profile, not an isolation boundary against
@@ -80,6 +81,35 @@ class Gate final {
       return open_beneath(folder);
     }catch(...){if(raw)CoTaskMemFree(raw);return {};}
   }
+  // Compatibility for the existing hosted synthetic Weasel smoke.
+  // It can only address the fixed workspace output fixture, never the
+  // ordinary Windows profile or an installed generation. No caller path.
+  static std::optional<detail::Path> hosted_smoke_root() noexcept {
+    try{
+      const auto matches=[](const wchar_t* key,const wchar_t* expected){
+        wchar_t value[128]{};const DWORD n=GetEnvironmentVariableW(key,value,128);
+        return n&&n<128&&wcscmp(value,expected)==0;
+      };
+      if(!matches(L"HAGEMI_SYNTHETIC_E2E",L"1")||
+         !matches(L"GITHUB_ACTIONS",L"true")||
+         !matches(L"RUNNER_ENVIRONMENT",L"github-hosted")||
+         !matches(L"GITHUB_REPOSITORY",L"seventeenlyc/Hagemi_IME"))return std::nullopt;
+      wchar_t exe[32768]{},workspace[32768]{};
+      const DWORD e=GetModuleFileNameW(nullptr,exe,32768),
+        w=GetEnvironmentVariableW(L"GITHUB_WORKSPACE",workspace,32768);
+      if(!e||e>=32768||!w||w>=32768)return std::nullopt;
+      const detail::Path image(exe),base(workspace);
+      const auto output=base/L"vendor"/L"weasel"/L"output";
+      if(!detail::safe_absolute(output)||
+         !installer_root::detail::equal_name(image.wstring(),(output/L"WeaselServer.exe").wstring()))
+        return std::nullopt;
+      return output/L"hagemi-test-user";
+    }catch(...){return std::nullopt;}
+  }
+  static std::unique_ptr<Gate> open_hosted_smoke() noexcept {
+    try{const auto root=hosted_smoke_root();return root?open_beneath(*root):nullptr;}
+    catch(...){return {};}
+  }
 #ifdef HAGEMI_RUNTIME_GATE_TEST_ONLY
   // Explicit compile-time fixture, never an application entry parameter.
   static std::unique_ptr<Gate> open_isolated_fixture(const detail::Path& root) noexcept {
@@ -95,7 +125,7 @@ class Gate final {
     const bool writer=role==Role::maintenance;
     auto status=detail::lock_byte(file_.value,0,writer);
     if(status!=Result::acquired)return status;
-    admission_=true;
+    admission_=true;maintenance_admission_=writer;
     status=detail::lock_byte(file_.value,1,true);
     if(status!=Result::acquired){
       if(!release_admission())return Result::unavailable;
@@ -105,10 +135,33 @@ class Gate final {
     if(!writer&&!release_admission())return Result::unavailable;
     return Result::acquired;
   }
+  // Maintenance first closes admission and then asks only the verified
+  // service in this session to quiesce. While the resource is unavailable,
+  // no caller may touch Rime. Admission stays closed until explicit release,
+  // preventing a new service from racing the finalization/acquisition gap.
+  Result begin_maintenance_admission() noexcept {
+    if(!file_.valid()||admission_||resource_)return Result::unavailable;
+    const auto status=detail::lock_byte(file_.value,0,true);
+    if(status==Result::acquired){admission_=true;maintenance_admission_=true;}
+    return status;
+  }
+  Result try_maintenance_resource() noexcept {
+    if(!file_.valid()||!admission_||!maintenance_admission_||resource_)
+      return Result::unavailable;
+    const auto status=detail::lock_byte(file_.value,1,true);
+    if(status==Result::acquired)resource_=true;
+    return status;
+  }
+  // Existence of an admission lock alone never grants authority to write.
+  bool owns_resource_for(const detail::Path& rime) const noexcept {
+    try{return file_.valid()&&resource_&&
+      installer_root::detail::equal_name(rime.wstring(),(product_/L"Rime").wstring());}
+    catch(...){return false;}
+  }
   // A maintenance owner holds both bytes; bind native writes to the same
   // product profile whose lock file is held.
   bool owns_maintenance_for(const detail::Path& rime) const noexcept {
-    try{return file_.valid()&&admission_&&resource_&&
+    try{return file_.valid()&&admission_&&maintenance_admission_&&resource_&&
       installer_root::detail::equal_name(rime.wstring(),(product_/L"Rime").wstring());}
     catch(...){return false;}
   }
@@ -145,7 +198,7 @@ class Gate final {
     return result;
   }
   bool hold_dir(const detail::Path& path){
-    detail::Handle h(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+    detail::Handle h(CreateFileW(path.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
       nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
     if(!h.valid()){detail::fixture_diagnostic("open directory");return false;}
     if(!detail::canonical_handle(h.value,path,true)){detail::fixture_diagnostic("canonical directory");return false;}
@@ -154,18 +207,18 @@ class Gate final {
   bool release_admission() noexcept {
     if(admission_){
       if(!detail::unlock_byte(file_.value,0)){close();return false;}
-      admission_=false;
+      admission_=false;maintenance_admission_=false;
     }
     return true;
   }
   void close() noexcept {
     // CloseHandle releases residual OS locks even when explicit unlock fails.
-    file_=detail::Handle(INVALID_HANDLE_VALUE);resource_=false;admission_=false;
+    file_=detail::Handle(INVALID_HANDLE_VALUE);resource_=false;admission_=false;maintenance_admission_=false;
   }
   detail::Path product_;
   std::vector<detail::Handle> parents_;
   detail::Handle file_;
-  bool admission_=false,resource_=false;
+  bool admission_=false,resource_=false,maintenance_admission_=false;
 };
 } // namespace hagemi::runtime_gate
 #endif

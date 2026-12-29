@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include "runtime_gate/windows_runtime_gate.hpp"
+#include "runtime_gate/windows_runtime_profile.hpp"
 namespace gate=hagemi::runtime_gate;
 namespace fs=std::filesystem;
 using gate::detail::Handle;
@@ -68,7 +69,43 @@ int wmain(int argc,wchar_t** argv){
       check(maintenance->release(),"release maintenance");
       check(same->try_acquire(gate::Role::service)==gate::Result::acquired,"service lease");
       expect(root,L"maintenance",busy_code);expect(root,L"service",busy_code);
+      check(same->owns_resource_for(product/L"Rime"),"service owns correct profile");
+      check(!same->owns_maintenance_for(product/L"Rime"),"service cannot write seed");
+      check(!gate::open_owned_profile(*same,root/L"wrong",true),"wrong profile cannot be created");
+      check(!fs::exists(root/L"wrong"),"wrong profile no directory");
+      auto profile=gate::open_owned_profile(*same,product/L"Rime",true);
+      check(bool(profile),"actual service owns profile");
+      check(!RemoveDirectoryW(profile->path.c_str()),"cannot delete held profile");
+      const auto moved=product/L"Rime-original";
+      check(!MoveFileExW(profile->path.c_str(),moved.c_str(),0),"cannot rename held profile");
+      check(!MoveFileExW(product.c_str(),(root/L"HagemiIME-renamed").c_str(),0),"cannot rename held product ancestor");
+      const auto first=profile->identity;
+      profile.reset();
+      auto reopened=gate::open_owned_profile(*same,product/L"Rime",false);
+      check(bool(reopened)&&first.matches(reopened->identity),"same directory identity resumes");
+      auto wrong=first;wrong.path=root/L"another"/L"Rime";
+      check(!first.matches(wrong),"path redirect cannot resume");
+      reopened.reset();
+      check(MoveFileExW((product/L"Rime").c_str(),moved.c_str(),0)!=FALSE,"released profile can move");
+      auto replaced=gate::open_owned_profile(*same,product/L"Rime",true);
+      check(bool(replaced)&&!first.matches(replaced->identity),"same name replacement cannot resume");
+      replaced.reset();
+      check(RemoveDirectoryW((product/L"Rime").c_str())&&RemoveDirectoryW(moved.c_str()),"released directories deletable");
+      check(!same->owns_resource_for(root/L"unrelated"),"wrong profile denied");
+      auto waiter=gate::Gate::open_isolated_fixture(root);check(bool(waiter),"maintenance waiter");
+      check(waiter->begin_maintenance_admission()==gate::Result::acquired,"close admission while service runs");
+      check(!waiter->owns_resource_for(product/L"Rime"),"admission alone not resource");
+      check(waiter->try_maintenance_resource()==gate::Result::busy,"cannot write until service finalized");
+      expect(root,L"service",busy_code);expect(root,L"maintenance",busy_code);
       check(same->release(),"release service");
+      expect(root,L"service",busy_code); // closed-admission handoff gap
+      check(waiter->try_maintenance_resource()==gate::Result::acquired,"maintenance obtains resource after quiesce");
+      check(waiter->owns_maintenance_for(product/L"Rime"),"both locks and correct profile");
+      check(!waiter->owns_maintenance_for(root/L"unrelated"),"wrong maintenance profile denied");
+      expect(root,L"service",busy_code);
+      check(waiter->release(),"release maintenance admission and resource");
+      expect(root,L"service",0);
+      waiter.reset();
       // Emulate a startup paused after shared admission and before taking the
       // resource. Maintenance must not slip through that window.
       Handle admission(CreateFileW(lock.c_str(),GENERIC_READ|GENERIC_WRITE,

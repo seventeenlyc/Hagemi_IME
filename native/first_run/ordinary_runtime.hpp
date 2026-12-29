@@ -11,6 +11,7 @@
 #include <string_view>
 #include "../HagemiProductIdentity.hpp"
 #include "runtime_gate/windows_runtime_gate.hpp"
+#include "runtime_gate/windows_runtime_control.hpp"
 namespace first_run {
 using hagemi::installer_root::detail::Handle;
 using hagemi::installer_root::detail::canonical_handle;
@@ -18,7 +19,7 @@ using hagemi::installer_root::detail::safe_absolute;
 namespace fs=std::filesystem;
 struct UserTree {fs::path roaming,rime;std::vector<Handle> held;};
 inline bool hold_dir(UserTree& t,const fs::path& p){
-  Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
+  Handle h(CreateFileW(p.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
       FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
   if(!h.valid()||!canonical_handle(h.value,p,true))return false;
   t.held.emplace_back(std::move(h));return true;
@@ -222,8 +223,7 @@ inline bool seed_defaults_locked(UserTree& t,const hagemi::runtime_gate::Gate& o
 }
 inline bool deploy_after_seed(const fs::path& active,UserTree& t,const std::wstring& pipe){
   // No parent resource lease is held while waiting for Deployer. It must
-  // acquire its own resource in the subsequent legacy integration slice.
-  // Until all actual writers/services participate this remains compile-only.
+  // acquire its own resource. Never delegate the parent lock.
   return configs_present(t)&&deploy_preflight(active,t,pipe)&&
       run(active/L"x64"/L"WeaselDeployer.exe",L"/deploy",active/L"x64",65000)&&build_present(t);
 }
@@ -231,6 +231,11 @@ inline bool enable_tip(const fs::path& active){
   auto ps=system_powershell();if(!ps)return false;
   const auto runtime=active/L"x64",wrapper=runtime/L"first_run"/L"enable_installed_tip.ps1";
   return run(*ps,L"-NoLogo -NoProfile -NonInteractive -File \""+wrapper.wstring()+L"\"",runtime,60000);
+}
+inline bool actual_service_ready(const std::wstring& pipe,DWORD pid,const fs::path& image){
+  namespace gate=hagemi::runtime_gate;
+  const auto r=gate::control_request(pipe,image,pid,gate::runtime_ready_command,1000);
+  return r.status==gate::ControlStatus::responded&&r.reply==gate::runtime_ready_reply;
 }
 struct OwnedServer {Handle job,process;DWORD pid=0;};
 inline std::optional<OwnedServer> launch_server(const fs::path& active,const std::wstring& pipe){
@@ -247,11 +252,12 @@ inline std::optional<OwnedServer> launch_server(const fs::path& active,const std
   if(!AssignProcessToJobObject(job.value,process.value)||!same_user(process.value)||ResumeThread(thread.value)==DWORD(-1)){
     TerminateProcess(process.value,1);WaitForSingleObject(process.value,5000);return std::nullopt;
   }
-  for(unsigned i=0;i<160;++i){
+  const auto deadline=GetTickCount64()+40000;
+  while(GetTickCount64()<deadline){
     if(WaitForSingleObject(process.value,0)!=WAIT_TIMEOUT)return std::nullopt;
     const auto state=pipe_state(pipe,pi.dwProcessId,app);
     if(state==Pipe::foreign)return std::nullopt;
-    if(state==Pipe::owned)return OwnedServer{std::move(job),std::move(process),pi.dwProcessId};
+    if(state==Pipe::owned&&actual_service_ready(pipe,pi.dwProcessId,app))return OwnedServer{std::move(job),std::move(process),pi.dwProcessId};
     Sleep(250);
   }
   return std::nullopt;

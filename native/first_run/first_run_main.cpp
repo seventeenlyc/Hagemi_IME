@@ -137,7 +137,7 @@ int wmain(int argc,wchar_t** argv){
   if(state==first_run::Pipe::absent){
     started=first_run::launch_server(active,*name);if(!started)return 67;
   }else if(state!=first_run::Pipe::owned)return 68;
-  if(!verified()||!first_run::build_present(*t)||first_run::pipe_state(*name,started?started->pid:0,server)!=first_run::Pipe::owned)return 69;
+  if(!verified()||!first_run::build_present(*t)||!first_run::actual_service_ready(*name,started?started->pid:0,server))return 69;
   if(started&&!first_run::release_running(*started))return 70;
   // On failure writing this advisory marker, reuse the already-running exact
   // service on retry. The marker is never accepted as readiness authority.

@@ -25,6 +25,9 @@ subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(maintenance_pa
 subprocess.run(["git", "-C", str(vendor), "apply", str(maintenance_patch)], check=True)
 subprocess.run([sys.executable, str(root / "tests" / "verify_dict_maintenance_ui_patch.py"),
                 "--weasel-root", str(vendor), "--applied"], check=True)
+runtime_gate_patch = root / "patches" / "weasel-shared-runtime-gate.patch"
+subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(runtime_gate_patch)], check=True)
+subprocess.run(["git", "-C", str(vendor), "apply", str(runtime_gate_patch)], check=True)
 shutil.copyfile(root / "native" / "HagemiProductIdentity.hpp", vendor / "include" / "HagemiProductIdentity.hpp")
 check(root, vendor)
 shutil.copytree(root / "src", vendor / "hagemi" / "src")

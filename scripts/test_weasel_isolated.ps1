@@ -167,16 +167,17 @@ try {
     Require-Code $profileCode 'Native registered class and profile (x64 COM)'
     # Separate end-to-end stage. Only generated pinyin and local dictionary
     # entries are used; the server uses a dedicated disposable user directory.
-    $fixture = Join-Path $output 'hagemi-test-user'
+    $fixtureRoot = Join-Path $output 'hagemi-test-user'
+    $fixture = Join-Path $fixtureRoot 'HagemiIME\Rime'
     $fixtureShared = Join-Path $output 'hagemi-test-shared'
     $serverPath = Join-Path $output 'WeaselServer.exe'
-    if ((Test-Path $fixture) -or (Test-Path $fixtureShared) -or (Get-Process WeaselServer -ErrorAction SilentlyContinue)) {
+    if ((Test-Path $fixtureRoot) -or (Test-Path $fixtureShared) -or (Get-Process WeaselServer -ErrorAction SilentlyContinue)) {
         throw 'Existing E2E fixture or server; refusing to alter it.'
     }
     foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {
         if (Test-Path (Join-Path $output $name)) { throw 'Existing E2E trace' }
     }
-    New-Item -ItemType Directory -Path $fixture,$fixtureShared | Out-Null
+    New-Item -ItemType Directory -Path $fixture,$fixtureShared -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $output 'data\weasel.yaml') -Destination (Join-Path $fixtureShared 'weasel.yaml')
     @'
 config_version: '1'
@@ -245,6 +246,25 @@ patch:
             Start-Sleep -Milliseconds 250
         }
         if (!$ready) { throw 'Synthetic local server never reached Rime readiness' }
+        # The real server, not a lock fixture executable, must hold Byte 1
+        # throughout Rime use and must no longer own the admission byte.
+        $gatePath = Join-Path $fixtureRoot 'HagemiIME\.hagemi-runtime-gate-v1.lock'
+        $lockProbe = [IO.File]::Open($gatePath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::ReadWrite)
+        try {
+            if ($lockProbe.Length -ne 0) { throw 'Runtime gate is not zero-byte' }
+            $lockProbe.Lock(0,1)
+            try {
+                $resourceBusy = $false
+                try { $lockProbe.Lock(1,1); $lockProbe.Unlock(1,1) }
+                catch [IO.IOException] {
+                    if (($_.Exception.HResult -band 0xffff) -ne 33) { throw }
+                    $resourceBusy = $true
+                }
+                if (!$resourceBusy) { throw 'Real Rime service did not retain resource lease' }
+            } finally { $lockProbe.Unlock(0,1) }
+        } finally { $lockProbe.Dispose() }
+        Write-Host 'Actual synthetic Rime service retains resource lease, admission released PASS'
+
         $e2eResult = Run-Bounded $testHost @('--e2e-smoke') 45
         Require-Code $e2eResult 'Synthetic actual TSF/Rime/Worker/D2D data path'
         # Fresh process/text store: do not conflate password cancellation
@@ -274,6 +294,11 @@ patch:
         $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
         $env:HAGEMI_SYNTHETIC_E2E = '0'
     }
+    $gatePath = Join-Path $fixtureRoot 'HagemiIME\.hagemi-runtime-gate-v1.lock'
+    $releasedProbe = [IO.File]::Open($gatePath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::ReadWrite)
+    try { $releasedProbe.Lock(0,2); $releasedProbe.Unlock(0,2) }
+    finally { $releasedProbe.Dispose() }
+    Write-Host 'Actual synthetic Rime service exit released both gate slots PASS'
 } finally {
     # Always attempt both reversals if registration was attempted, even on a
     # test failure. Never remove unrelated registry paths.
