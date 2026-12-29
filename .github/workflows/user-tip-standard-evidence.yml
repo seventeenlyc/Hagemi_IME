@@ -1,10 +1,11 @@
 name: Hosted standard user TIP evidence
 on:
   push:
-    branches: ["ai/HAGEMI-IME-069-USER-TIP-STANDARD", "ai/HAGEMI-IME-070-TARGETED-USER-TIP", "ai/HAGEMI-IME-076-USER-TIP-REGISTRY-EVIDENCE"]
+    branches: ["ai/HAGEMI-IME-069-USER-TIP-STANDARD", "ai/HAGEMI-IME-070-TARGETED-USER-TIP", "ai/HAGEMI-IME-076-USER-TIP-REGISTRY-EVIDENCE", "ai/HAGEMI-IME-079-STANDARD-RUNTIME-GUARD"]
     paths:
       - "scripts/ensure_user_tip.ps1"
       - "scripts/test_user_tip_standard_user.ps1"
+      - "scripts/standard_account_launcher.cs"
       - "scripts/test_user_tip_standard_child.ps1"
       - "scripts/user_tip_standard_fixture.ps1"
       - "scripts/enable_user_tip_targeted.ps1"
@@ -15,6 +16,7 @@ on:
     paths:
       - "scripts/ensure_user_tip.ps1"
       - "scripts/test_user_tip_standard_user.ps1"
+      - "scripts/standard_account_launcher.cs"
       - "scripts/test_user_tip_standard_child.ps1"
       - "scripts/user_tip_standard_fixture.ps1"
       - "scripts/enable_user_tip_targeted.ps1"
