@@ -807,7 +807,7 @@ diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
        if (mii.fType == MFT_SEPARATOR)
          pTfMenu->AddMenuItem(id, TF_LBMENUF_SEPARATOR, NULL, NULL, NULL, 0,
                               NULL);
-@@ -34,14 +36,37 @@
+@@ -34,14 +36,39 @@
    }
  }
  
@@ -833,27 +833,29 @@ diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
 +  const auto last = path.find_last_of(L"\\");
 +  if (last == std::wstring::npos || last <= 2) return {};
 +  const auto dll = path.substr(last + 1);
-+  if (_wcsicmp(dll.c_str(), L"weaselx64.dll") != 0 &&
-+      _wcsicmp(dll.c_str(), L"weasel.dll") != 0)
-+    return {};
++  const bool product_x64 = _wcsicmp(dll.c_str(), L"HagemiIMEx64.dll") == 0;
++  const bool product_x86 = _wcsicmp(dll.c_str(), L"HagemiIME.dll") == 0;
++  const bool preview = _wcsicmp(dll.c_str(), L"weaselx64.dll") == 0 ||
++                       _wcsicmp(dll.c_str(), L"weasel.dll") == 0;
++  if (!product_x64 && !product_x86 && !preview) return {};
 +  const auto dir = path.substr(0, last);
 +  const auto previous = dir.find_last_of(L"\\");
-+  if (previous == std::wstring::npos) return dir;
++  if (previous == std::wstring::npos) return {};
 +  const auto arch = dir.substr(previous + 1);
 +  const auto parent = dir.substr(0, previous);
 +  const auto outer = parent.find_last_of(L"\\");
 +  if (outer != std::wstring::npos &&
-+      _wcsicmp(parent.substr(outer + 1).c_str(), L"active") == 0 &&
-+      ((_wcsicmp(arch.c_str(), L"x64") == 0 &&
-+        _wcsicmp(dll.c_str(), L"weaselx64.dll") == 0) ||
-+       (_wcsicmp(arch.c_str(), L"x86") == 0 &&
-+        _wcsicmp(dll.c_str(), L"weasel.dll") == 0)))
-+    return parent;
-+  return dir;  // Flat development preview.
++      _wcsicmp(parent.substr(outer + 1).c_str(), L"active") == 0) {
++    if ((_wcsicmp(arch.c_str(), L"x64") == 0 && product_x64) ||
++        (_wcsicmp(arch.c_str(), L"x86") == 0 && product_x86))
++      return parent;
++    return {};  // Do not confuse a preview or mismatched architecture with installation.
++  }
++  return preview ? dir : std::wstring{};  // Flat development preview only.
  }
  
  static bool open(const std::wstring& path) {
-@@ -105,7 +130,7 @@
+@@ -105,7 +132,7 @@
    pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
                     TF_LBI_STYLE_SHOWNINTRAY;
    pInfo->ulSort = 1;
@@ -862,7 +864,7 @@ diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
    return S_OK;
  }
  
-@@ -171,12 +196,19 @@
+@@ -171,12 +198,19 @@
        } else {
          menu = LoadMenuW(g_hInst, MAKEINTRESOURCE(IDR_MENU_POPUP));
        }
@@ -883,7 +885,7 @@ diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
      }
    }
    return S_OK;
-@@ -221,7 +253,7 @@
+@@ -221,7 +255,7 @@
  }
  
  STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
@@ -892,7 +894,17 @@ diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
    return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
  }
  
-@@ -296,25 +328,19 @@
+@@ -287,34 +321,26 @@
+ }
+ 
+ std::wstring WeaselTSF::_GetRootDir() {
+-  std::wstring dir{};
+-  RegGetStringValue(HKEY_LOCAL_MACHINE, GetWeaselRegName(), L"WeaselRoot", dir);
+-  return dir;
++  return GetHagemiInstallDir();
+ }
+ 
+ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
    std::wstring dir{};
    switch (wID) {
      case ID_WEASELTRAY_RERUN_SERVICE:
