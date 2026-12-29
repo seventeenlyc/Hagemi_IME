@@ -47,11 +47,12 @@ int wmain(int argc,wchar_t** argv) {
   try {
     if (argc!=2) return 64;
     std::wstring verb=argv[1];
-    bool active_layout=false;
+    bool active_layout=false,first_run=false;
 #ifdef HAGEMI_REGISTRATION_FIXTURE
     // Only the hosted, disposable fixture can exercise the active slot.
     // No arbitrary path or production registration activation is accepted.
-    if(verb==L"observe-active"){active_layout=true;verb=L"status";}
+    if(verb==L"observe-first-run"){active_layout=true;first_run=true;verb=L"status";}
+    else if(verb==L"observe-active"){active_layout=true;verb=L"status";}
     else if(verb==L"register-active"){active_layout=true;verb=L"register";}
     else if(verb==L"unregister-active"){active_layout=true;verb=L"unregister";}
 #endif
@@ -80,6 +81,14 @@ int wmain(int argc,wchar_t** argv) {
     if (FAILED(hr)) return 65;
     struct Uninitialize { ~Uninitialize(){CoUninitialize();} } uninit;
     if(active_layout) root/=L"active";
+    if(first_run){
+      using FirstRun=WindowsRegistrationObserver::FirstRunRegistration;
+      const auto state=WindowsRegistrationObserver(root).inspect_first_run();
+      const char* result=state==FirstRun::registered_disabled?"registered_disabled":
+          state==FirstRun::registered_no_override?"registered_no_override":"unknown";
+      std::cout<<result<<'\n';
+      return state==FirstRun::unknown?66:0;
+    }
     if (verb==L"status") {
       // Legacy status retains its original full DLL preflight. The new
       // fixture observation is explicitly registry-only, including absence

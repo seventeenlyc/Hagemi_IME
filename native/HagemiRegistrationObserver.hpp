@@ -125,20 +125,80 @@ class WindowsRegistrationObserver {
     const auto model=value(server.h,L"ThreadingModel",ok);
     return ok&&model==L"Apartment"?Ownership::owned:Ownership::unknown;
   }
+  // Ordinary first-run registration proof is deliberately not a Snapshot:
+  // it cannot be substituted for the strict privileged observer's result.
+  enum class FirstRunRegistration { unknown, registered_no_override, registered_disabled };
+  FirstRunRegistration inspect_first_run() noexcept {
+    try {
+      const auto before=current_user_tip();
+      if(before==UserTip::unknown||owner(Arch::x64)!=Ownership::owned||
+         owner(Arch::x86)!=Ownership::owned||machine_profile()!=Profile::owned||
+         owner(Arch::x64)!=Ownership::owned||owner(Arch::x86)!=Ownership::owned||
+         current_user_tip()!=before)return FirstRunRegistration::unknown;
+      return before==UserTip::disabled?FirstRunRegistration::registered_disabled:
+          FirstRunRegistration::registered_no_override;
+    }catch(...){return FirstRunRegistration::unknown;}
+  }
+
   Profile profile() {
-    bool present64=false, present86=false;
-    for (auto hive: {HKEY_LOCAL_MACHINE,HKEY_CURRENT_USER}) for (auto a:{Arch::x64,Arch::x86}) {
-      Key k;
-      const auto rc=RegOpenKeyExW(hive,tip_.c_str(),0,KEY_READ|view(a),&k.h);
-      if (rc==ERROR_SUCCESS) {
-        // DllUnregisterServer removes the whole product TIP subtree. A
-        // user shadow or an unexpected language/profile must halt that path.
-        if (hive==HKEY_CURRENT_USER) {
+    // Privileged registration/unregistration remains strict: ANY product
+    // HKCU TIP key halts the transaction, even a legitimate disabled leaf.
+    for(auto a:{Arch::x64,Arch::x86}){
+      Key shadow;
+      const LONG rc=RegOpenKeyExW(HKEY_CURRENT_USER,tip_.c_str(),0,KEY_READ|view(a),&shadow.h);
+      if(!missing(rc)){
 #ifdef HAGEMI_REGISTRATION_FIXTURE
-          std::cerr<<"fixture rejected current-user TIP tree in view "<<(a==Arch::x64?"64":"32")<<'\n';
+        if(rc==ERROR_SUCCESS)std::cerr<<"fixture rejected current-user TIP tree in view "<<(a==Arch::x64?"64":"32")<<'\n';
 #endif
-          return Profile::unknown;
-        }
+        return Profile::unknown;
+      }
+    }
+    return machine_profile();
+  }
+
+ private:
+  enum class UserTip { absent, disabled, unknown };
+  static bool exact_value_count(HKEY key,DWORD expected) noexcept {
+    DWORD values=0;
+    return RegQueryInfoKeyW(key,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,
+        &values,nullptr,nullptr,nullptr,nullptr)==ERROR_SUCCESS&&values==expected;
+  }
+  static bool exactly_disabled(HKEY key) noexcept {
+    DWORD data=1,type=0,bytes=sizeof(data);
+    return exact_value_count(key,1)&&
+      RegQueryValueExW(key,L"Enable",nullptr,&type,reinterpret_cast<BYTE*>(&data),&bytes)==ERROR_SUCCESS&&
+      type==REG_DWORD&&bytes==sizeof(data)&&data==0&&exact_value_count(key,1);
+  }
+  UserTip user_tip_view(Arch a) {
+    Key root;
+    const LONG rc=RegOpenKeyExW(HKEY_CURRENT_USER,tip_.c_str(),0,KEY_READ|view(a),&root.h);
+    if(missing(rc))return UserTip::absent;
+    if(rc!=ERROR_SUCCESS||!exact_value_count(root.h,0)||
+       !exact_subkeys(root.h,std::array<std::wstring,1>{L"LanguageProfile"}))return UserTip::unknown;
+    Key languages;
+    if(RegOpenKeyExW(root.h,L"LanguageProfile",0,KEY_READ|view(a),&languages.h)!=ERROR_SUCCESS||
+       !exact_value_count(languages.h,0)||
+       !exact_subkeys(languages.h,std::array<std::wstring,1>{L"0x00000804"}))return UserTip::unknown;
+    Key language;
+    const auto profile_id=guid_text(hagemi::identity::kProfile);
+    if(RegOpenKeyExW(languages.h,L"0x00000804",0,KEY_READ|view(a),&language.h)!=ERROR_SUCCESS||
+       !exact_value_count(language.h,0)||
+       !exact_subkeys(language.h,std::array<std::wstring,1>{profile_id}))return UserTip::unknown;
+    Key leaf;
+    if(RegOpenKeyExW(language.h,profile_id.c_str(),0,KEY_READ|view(a),&leaf.h)!=ERROR_SUCCESS||
+       !exact_subkeys(leaf.h,std::array<std::wstring,0>{})||!exactly_disabled(leaf.h))return UserTip::unknown;
+    return UserTip::disabled;
+  }
+  UserTip current_user_tip() {
+    const auto a=user_tip_view(Arch::x64),b=user_tip_view(Arch::x86);
+    return a==b?a:UserTip::unknown;
+  }
+  Profile machine_profile() {
+    bool present64=false, present86=false;
+    for (auto a:{Arch::x64,Arch::x86}) {
+      Key k;
+      const auto rc=RegOpenKeyExW(HKEY_LOCAL_MACHINE,tip_.c_str(),0,KEY_READ|view(a),&k.h);
+      if (rc==ERROR_SUCCESS) {
         Key languages;
         const LONG lr=RegOpenKeyExW(k.h,L"LanguageProfile",0,KEY_READ|view(a),&languages.h);
         if (lr!=ERROR_SUCCESS || !exact_subkeys(languages.h,supported_languages))
@@ -193,7 +253,6 @@ class WindowsRegistrationObserver {
     return Profile::unknown;
   }
 
- private:
   fs::path root_;
   std::wstring cls_,tip_;
 };
