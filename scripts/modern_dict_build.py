@@ -266,6 +266,13 @@ def load_and_validate_manifest(
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise DictBuildError(f"invalid manifest JSON: {exc}") from exc
 
+    # JSON escape syntax can decode isolated UTF-16 surrogates. Reject
+    # them before validating or emitting any files.
+    try:
+        json.dumps(data, ensure_ascii=False).encode("utf-8", errors="strict")
+    except UnicodeError as exc:
+        raise DictBuildError("manifest contains invalid Unicode") from exc
+
     if not isinstance(data, dict) or set(data) != {"schema_version", "sources"}:
         raise DictBuildError("manifest root must be a JSON object")
     if type(data.get("schema_version")) is not int or data["schema_version"] != SCHEMA_VERSION:
@@ -476,22 +483,6 @@ def build_modern_dict(
         yaml_lines.append(f"{item['word']}\t{item['pinyin']}\t{item['weight']}")
     yaml_bytes = ("\n".join(yaml_lines) + "\n").encode("utf-8")
 
-    output_dir = output_dir.absolute()
-    # Never overwrite an existing directory or file. Only a fresh direct
-    # child of an existing, validated directory is supported. This is an
-    # offline tool for a private, non-concurrently-mutated working directory.
-    safe_parent = _check_safe_directory(output_dir.parent)
-    if output_dir.name in ("", ".", ".."):
-        raise DictBuildError("invalid output directory")
-    if safe_parent.resolve().is_relative_to(safe_input_root.resolve()):
-        raise DictBuildError("output directory must be outside the input root")
-    output_dir = safe_parent / output_dir.name
-    output_dir.mkdir(exist_ok=False)
-    _check_safe_directory(output_dir)
-    dict_out = output_dir / CANDIDATE_DICT_FILENAME
-    with dict_out.open("xb") as stream:
-        stream.write(yaml_bytes)
-
     report = {
         "schema_version": SCHEMA_VERSION,
         "status": "pass",
@@ -509,6 +500,22 @@ def build_modern_dict(
         "sources": sorted(manifest["sources"], key=lambda s: s["source_id"]),
     }
     report_bytes = (json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    output_dir = output_dir.absolute()
+    # Never overwrite an existing directory or file. Only a fresh direct
+    # child of an existing, validated directory is supported. This is an
+    # offline tool for a private, non-concurrently-mutated working directory.
+    safe_parent = _check_safe_directory(output_dir.parent)
+    if output_dir.name in ("", ".", ".."):
+        raise DictBuildError("invalid output directory")
+    if safe_parent.resolve().is_relative_to(safe_input_root.resolve()):
+        raise DictBuildError("output directory must be outside the input root")
+    output_dir = safe_parent / output_dir.name
+    output_dir.mkdir(exist_ok=False)
+    _check_safe_directory(output_dir)
+    dict_out = output_dir / CANDIDATE_DICT_FILENAME
+    with dict_out.open("xb") as stream:
+        stream.write(yaml_bytes)
+
     with (output_dir / REPORT_FILENAME).open("xb") as stream:
         stream.write(report_bytes)
     return report

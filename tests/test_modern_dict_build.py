@@ -278,11 +278,27 @@ class ModernDictBuildTests(unittest.TestCase):
         self.assertFalse((self.tmp/"new").exists())
 
     def test_11_invalid_pinyin_and_syllable_count(self):
-        for text in ["测试\tzzzzzz shi\t1\n", "中国\tzhong\t1\n"]:
+        bsha, bsz = _write_source(self.inputs, "base.tsv", "你好\tni hao\t1000\n".encode())
+        base = _source_entry("b", "base.tsv", bsha, bsz, role="base", category="base_common")
+        for text, reason in [("测试\tzzzzzz shi\t1\n", "invalid toneless full pinyin"),
+                             ("中国\tzhong\t1\n", "one syllable per character")]:
             sha, sz = _write_source(self.inputs, "a.tsv", text.encode())
-            man = self._write_manifest({"schema_version": 1, "sources": [_source_entry("s1","a.tsv",sha,sz)]})
-            with self.assertRaises(mdb.DictBuildError):
+            man = self._write_manifest({"schema_version": 1, "sources": [base, _source_entry("s1","a.tsv",sha,sz)]})
+            with self.assertRaisesRegex(mdb.DictBuildError, reason):
                 mdb.build_modern_dict(manifest_path=man, input_root=self.inputs, output_dir=self.tmp/"out", allow_synthetic=True)
+        self.assertFalse((self.tmp/"out").exists())
+
+    def test_12_surrogate_metadata_no_partial_output(self):
+        bsha, bsz = _write_source(self.inputs, "base.tsv", "你好\tni hao\t1000\n".encode())
+        csha, csz = _write_source(self.inputs, "cand.tsv", "云原生\tyun yuan sheng\t100\n".encode())
+        base = _source_entry("b", "base.tsv", bsha, bsz, role="base", category="base_common")
+        cand = _source_entry("c", "cand.tsv", csha, csz)
+        cand["upstream_caveats"] = chr(0xD800)
+        manifest = self.tmp/"manifest.json"
+        manifest.write_text(json.dumps({"schema_version":1,"sources":[base,cand]}, ensure_ascii=True),encoding="utf-8")
+        with self.assertRaisesRegex(mdb.DictBuildError, "invalid Unicode"):
+            mdb.build_modern_dict(manifest_path=manifest,input_root=self.inputs,output_dir=self.tmp/"out",allow_synthetic=True)
+        self.assertFalse((self.tmp/"out").exists())
 
 
 if __name__ == "__main__":
