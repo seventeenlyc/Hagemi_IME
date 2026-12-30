@@ -4,12 +4,18 @@ on:
     paths:
       - scripts/modern_dict_build.py
       - tests/test_modern_dict_build.py
+      - tests/test_modern_curated_seed.py
+      - data/dicts/curated/**
+      - docs/MODERN_CURATED_SEED.md
       - docs/MODERN_DICT_BUILD.md
       - .github/workflows/modern-dict-build-ci.yml
   pull_request:
     paths:
       - scripts/modern_dict_build.py
       - tests/test_modern_dict_build.py
+      - tests/test_modern_curated_seed.py
+      - data/dicts/curated/**
+      - docs/MODERN_CURATED_SEED.md
       - docs/MODERN_DICT_BUILD.md
       - .github/workflows/modern-dict-build-ci.yml
 permissions:
@@ -42,3 +48,5 @@ jobs:
           set -euo pipefail
           python -m unittest discover -s tests -p test_modern_dict_build.py -v
           python -O -m unittest discover -s tests -p test_modern_dict_build.py -v
+          python -m unittest discover -s tests -p test_modern_curated_seed.py -v
+          python -O -m unittest discover -s tests -p test_modern_curated_seed.py -v
