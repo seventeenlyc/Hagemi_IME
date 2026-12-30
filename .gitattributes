@@ -20,3 +20,6 @@ tests/modern_dict_baseline/synthetic_cases.tsv -text
 data/dicts/curated/modern_general.tsv -text
 data/dicts/curated/modern_tech.tsv -text
 docs/MODERN_CURATED_SEED.md -text
+
+# Pre-registered separate holdout.
+tests/modern_dict_baseline/holdout.tsv -text

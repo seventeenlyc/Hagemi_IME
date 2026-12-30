@@ -343,6 +343,26 @@ jobs:
           path: ${{ runner.temp }}/hagemi-rime-baseline-evidence/
           if-no-files-found: error
           retention-days: 7
+      - name: Same-native Rime independent pack A/B (hosted-only)
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          HAGEMI_BASELINE_HOSTED: "1"
+        run: |
+          python tests/modern_dict_baseline/test_ab.py
+          if ($LASTEXITCODE -ne 0) { throw 'A/B contract failed' }
+          python -O tests/modern_dict_baseline/test_ab.py
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized A/B contract failed' }
+          python tests/modern_dict_baseline/run_ab.py
+          if ($LASTEXITCODE -ne 0) { throw 'Actual Rime A/B evidence failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.environment == 'github-hosted'
+        with:
+          name: hagemi-rime-ab-${{ github.sha }}
+          path: ${{ runner.temp }}/hagemi-rime-ab-evidence/
+          if-no-files-found: error
+          retention-days: 7
       - name: Synthetic native D2D same-window shelf smoke
         if: runner.environment == 'github-hosted'
         shell: pwsh
