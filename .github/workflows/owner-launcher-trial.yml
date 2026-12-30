@@ -1,7 +1,7 @@
 name: Hosted owner launcher 91-member trial acceptance (no distribution)
 on:
   push:
-    branches: ["ai/HAGEMI-IME-089-OWNER-LAUNCHER-TRIAL", "ai/HAGEMI-IME-098-OWNER-LOCKED-DLL"]
+    branches: ["ai/HAGEMI-IME-089-OWNER-LAUNCHER-TRIAL"]
     paths:
       - ".github/workflows/owner-launcher-trial.yml"
       - "scripts/prepare_first_run_launcher_payload.py"
@@ -33,7 +33,7 @@ permissions:
   actions: read
 jobs:
   closure:
-    if: github.ref == 'refs/heads/ai/HAGEMI-IME-089-OWNER-LAUNCHER-TRIAL' || github.ref == 'refs/heads/ai/HAGEMI-IME-098-OWNER-LOCKED-DLL' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'ai/HAGEMI-IME-089-OWNER-LAUNCHER-TRIAL' || github.head_ref == 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL'))
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-089-OWNER-LAUNCHER-TRIAL' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-089-OWNER-LAUNCHER-TRIAL')
     runs-on: windows-2022
     timeout-minutes: 40
     env:
@@ -191,32 +191,7 @@ jobs:
           if($report.candidate_manifest_sha256 -cne $built.manifest_sha256 -or
              (Get-FileHash -LiteralPath (Join-Path $env:RUNNER_TEMP 'hagemi-089-bootstrap/Release/HagemiIME-HostedBootstrap.exe')).Hash.ToLowerInvariant() -cne $built.setup_sha256 -or
              (Get-FileHash -LiteralPath (Join-Path $env:RUNNER_TEMP 'hagemi-087-probe/Release/HagemiIME-FirstRun-Closure-Probe.exe')).Hash.ToLowerInvariant() -cne $built.probe_sha256){throw 'Test generation or binary changed'}
-          $lockedRegression=$env:GITHUB_REF_NAME -ceq 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL' -or $env:GITHUB_HEAD_REF -ceq 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL'
-          ./scripts/test_standard_first_run_closure.ps1 -ManifestDigest $built.manifest_sha256 -OwnerLauncherTrial -ExpectedSetupDigest $built.setup_sha256 -LockedDllRegression:$lockedRegression
-          if($lockedRegression){
-            $locked=Get-Content -LiteralPath (Join-Path $root 'locked-dll.json') -Raw | ConvertFrom-Json
-            if($locked.scope -cne 'hosted_owner_91_locked_dll_read_handles' -or $locked.review_commit -cne $env:GITHUB_SHA -or
-               $locked.manifest_sha256 -cne $built.manifest_sha256 -or $locked.setup_sha256 -cne $built.setup_sha256 -or
-               $locked.cases.Count -ne 2 -or $locked.cases[0].architecture -cne 'x64' -or $locked.cases[1].architecture -cne 'x86' -or
-               $locked.removal_after_release -ne $true -or $locked.all_generation_slots_absent -ne $true -or
-               $locked.both_registry_views_absent -ne $true -or $locked.synthetic_userdb_preserved -ne $true -or
-               $locked.production_release_ready -ne $false -or $locked.loaded_image_section_verified -ne $false -or $locked.reboot_verified -ne $false){throw 'Locked DLL report mismatch'}
-            foreach($flag in @('removal_after_release','all_generation_slots_absent','both_registry_views_absent','synthetic_userdb_preserved','production_release_ready','loaded_image_section_verified','reboot_verified')){
-              if($locked.$flag -isnot [bool]){throw 'Locked DLL report boolean type mismatch'}
-            }
-            $manifestRows=@(Get-Content -LiteralPath (Join-Path $root 'generation.manifest'))
-            foreach($case in $locked.cases){
-              $name=if($case.architecture -ceq 'x64'){'x64/HagemiIMEx64.dll'}else{'x86/HagemiIME.dll'}
-              $row=@($manifestRows | Where-Object {($_ -split "`t").Count -eq 3 -and ($_ -split "`t")[2] -ceq $name})
-              if($row.Count -ne 1 -or ($row[0] -split "`t")[0] -cne $case.dll_sha256){throw 'Locked DLL case not bound to staged member'}
-              foreach($flag in @('reverted','all_91_members_unchanged','readiness_unchanged','registration_restored')){
-                if($case.$flag -isnot [bool]){throw 'Locked DLL case boolean type mismatch'}
-              }
-              if($case.exit_code -ne 5 -or $case.reverted -ne $true -or $case.all_91_members_unchanged -ne $true -or
-                 $case.readiness_unchanged -ne $true -or $case.registration_restored -ne $true -or
-                 $case.dll_sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'Locked DLL case evidence mismatch'}
-            }
-          }
+          ./scripts/test_standard_first_run_closure.ps1 -ManifestDigest $built.manifest_sha256 -OwnerLauncherTrial -ExpectedSetupDigest $built.setup_sha256
           if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'Exact standard closure failed'}
           $evidence=[ordered]@{scope='hosted_owner_launcher_acceptance';owner_gui_cancel_install=$true;uninstall_fixed_cli=$true;uac_prompt_verified=$false;binary_distributed=$false;commit=$report.commit;manifest_sha256=$built.manifest_sha256;installer_executed=$true;first_run_executed=$true;fresh_and_existing_profiles=$true;simultaneous_tip_service=$true;actual_deployer_recovery=$true;physical_desktop_verified=$false;production_release_ready=$false;public_release_allowed=$false}
           [IO.File]::WriteAllText((Join-Path $root 'closure.json'),($evidence|ConvertTo-Json -Compress)+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))

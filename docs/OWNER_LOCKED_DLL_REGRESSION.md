@@ -1,8 +1,9 @@
 # Owner 91-member locked DLL hosted regression
 
 This dedicated branch extends the previous actual 91-member owner launcher
-acceptance, without changing the runtime payload, owner binary source or
-release retention script. The GitHub-hosted runner uses the exact prior
+acceptance with a separate read-only hosted workflow, leaving the original
+owner acceptance workflow byte-identical to the retention contract. No
+runtime payload, owner binary source or release retention script changes. The GitHub-hosted runner uses the exact prior
 same-source ZIP and builds the reviewed ordinary-user launcher and owner
 bootstrap with the original provenance checks and no binary distribution.
 
