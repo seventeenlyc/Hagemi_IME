@@ -17,6 +17,10 @@ class ABTests(unittest.TestCase):
         rows = ab.load_curated(ab.REPO / "data/dicts/curated")
         self.assertEqual(len(rows), 225)
         self.assertEqual(len({w for w, _, _ in rows}), 225)
+        pairs = {(w, p.replace(" ", "")) for w, p, _ in rows}
+        counts = [sum((c["expected_word"], c["pinyin"]) in pairs for c in ab.load_fixed_cases(ab.HERE / name, sha))
+                  for name, sha in ab.FIXTURES.items()]
+        self.assertEqual(counts, [10, 4])
         raw, included = ab.create_pack(rows, {rows[0][0]})
         self.assertEqual(len(included), 224)
         self.assertNotIn(rows[0][0], included)
@@ -35,8 +39,11 @@ class ABTests(unittest.TestCase):
         logs = b"CONTROL deploy_success=1 zh_hans_conversion=1\n"
         positive = logs + b"rebuilding pack 'hagemi_modern_experimental'\nloaded pack: hagemi_modern_experimental\n"
         self.assertEqual(ab.log_evidence(positive, True), logs)
+        self.assertEqual(ab.log_evidence(positive.replace(b"\n", b"\r\n"), True), logs)
         self.assertEqual(ab.log_evidence(logs, False), logs)
-        for bad in (logs, positive + b"failed to build pack: hagemi_modern_experimental",
+        for bad in (logs, positive.replace(b"loaded pack: hagemi_modern_experimental", b"loaded pack: hagemi_modern_experimental_extra"),
+                    positive.replace(b"rebuilding pack 'hagemi_modern_experimental'", b"rebuilding pack 'hagemi_modern_experimental' trailing"),
+                    positive + b"failed to build pack: hagemi_modern_experimental",
                     positive + b"dropping entry 'invalid'", positive + b"invalid syllable in dictionary entry"):
             with self.assertRaises(ValueError):
                 ab.log_evidence(bad, True)
@@ -45,20 +52,22 @@ class ABTests(unittest.TestCase):
 
     def test_per_suite_regression_and_miss(self):
         cases = [
-            dict(id="cl_01",category="common_legacy",expected_word="甲"),
-            dict(id="hm_01",category="tech_modern",expected_word="乙"),
-            dict(id="cu_001",category="curated",expected_word="丙"),
-            dict(id="cu_002",category="curated",expected_word="丁")]
+            dict(id="cl_01",category="common_legacy",expected_word="甲",pinyin="jia"),
+            dict(id="hm_01",category="tech_modern",expected_word="乙",pinyin="yi"),
+            dict(id="cu_001",category="curated",expected_word="丙",pinyin="bing"),
+            dict(id="cu_002",category="curated",expected_word="丁",pinyin="ding")]
         b = [dict(rank="1",top1="甲"),dict(rank="0",top1="他"),dict(rank="0",top1="他"),dict(rank="1",top1="丁")]
         a = [dict(rank="2",top1="他"),dict(rank="1",top1="乙"),dict(rank="5",top1="他"),dict(rank="0",top1="他")]
-        rows, groups, reg = ab.compare(cases,b,a,{"乙","丙"})
+        rows, groups, overlaps, reg = ab.compare(cases,b,a,{"乙","丙"},{("乙","yi"),("丙","bing")})
         self.assertEqual(reg,["cl_01"])
+        self.assertEqual(overlaps["holdout/exact_pair_overlap"]["improved"],1)
+        self.assertEqual(overlaps["original/no_exact_pair_overlap"]["regressed"],1)
         self.assertEqual(groups["holdout/tech_modern"]["improved"],1)
         self.assertEqual(groups["curated/packed"]["pack_top10"],1)
         self.assertEqual(groups["curated/exact_text_skipped"]["regressed"],1)
         self.assertEqual(len(rows),4)
         with self.assertRaises(ValueError):
-            ab.compare(cases,b,a[:-1],set())
+            ab.compare(cases,b,a[:-1],set(),set())
 
 
 if __name__ == "__main__":

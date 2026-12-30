@@ -109,11 +109,12 @@ def cases_bytes(rows):
 
 def log_evidence(raw, packed):
     require(len(raw) <= 16 * 1024 * 1024, "A/B diagnostics exceed bound")
-    diagnostics = raw.decode("utf-8", errors="replace")
-    loaded = "loaded pack: " + PACK in diagnostics
+    diagnostics = "\n".join(raw.decode("utf-8", errors="replace").splitlines())
+    loaded = re.search(r"loaded pack: " + re.escape(PACK) + r"[^\S\r\n]*$", diagnostics, re.MULTILINE) is not None
     require(loaded == packed, "Experimental pack loading contradicts arm")
     if packed:
-        require("rebuilding pack '" + PACK + "'" in diagnostics,
+        require(re.search(r"rebuilding pack '" + re.escape(PACK) + r"'[^\S\r\n]*$",
+                          diagnostics, re.MULTILINE) is not None,
                 "Fresh experimental pack compilation missing")
         for error in ("failed to build pack: " + PACK, "dropping entry '",
                       "invalid syllable in dictionary entry"):
@@ -158,9 +159,10 @@ def run_arm(temp, native, binary, source_inventory, dll_hash, cases, packed, pac
     return data, report
 
 
-def compare(cases, before, after, included):
+def compare(cases, before, after, included, candidate_pairs):
     result = []
     groups = {}
+    overlap_groups = {}
     legacy_regressions = []
     for case, a, b in zip(cases, before, after):
         x, y = int(a["rank"]), int(b["rank"])
@@ -168,23 +170,29 @@ def compare(cases, before, after, included):
             "original" if case["id"].startswith(("cl_", "tm_", "pp_")) else "holdout")
         key = group + "/" + case["category"] if group != "curated" else (
             "curated/packed" if case["expected_word"] in included else "curated/exact_text_skipped")
+        overlap = (case["expected_word"], case["pinyin"]) in candidate_pairs
         row = dict(id=case["id"], suite=group, category=case["category"],
                    expected_word=case["expected_word"], baseline_rank=x, packed_rank=y,
-                   baseline_top1=a["top1"], packed_top1=b["top1"], pack_contains_text=case["expected_word"] in included)
+                   baseline_top1=a["top1"], packed_top1=b["top1"], pack_contains_text=case["expected_word"] in included,
+                   curated_exact_pair=overlap)
         result.append(row)
-        count = groups.setdefault(key, dict(total=0, base_top1=0, pack_top1=0, base_top10=0,
-                                            pack_top10=0, improved=0, regressed=0))
-        count["total"] += 1
-        count["base_top1"] += x == 1
-        count["pack_top1"] += y == 1
-        count["base_top10"] += x > 0
-        count["pack_top10"] += y > 0
-        count["improved"] += (y or 11) < (x or 11)
-        count["regressed"] += (y or 11) > (x or 11)
+        def accumulate(collection, name):
+            count = collection.setdefault(name, dict(total=0, base_top1=0, pack_top1=0, base_top10=0,
+                                                     pack_top10=0, improved=0, regressed=0))
+            count["total"] += 1
+            count["base_top1"] += x == 1
+            count["pack_top1"] += y == 1
+            count["base_top10"] += x > 0
+            count["pack_top10"] += y > 0
+            count["improved"] += (y or 11) < (x or 11)
+            count["regressed"] += (y or 11) > (x or 11)
+        accumulate(groups, key)
+        if group != "curated":
+            accumulate(overlap_groups, group + "/" + ("exact_pair_overlap" if overlap else "no_exact_pair_overlap"))
         if group != "curated" and case["category"] in ("common_legacy", "polyphone") and (y or 11) > (x or 11):
             legacy_regressions.append(case["id"])
     require(len(result) == len(cases) == len(before) == len(after), "Incomplete comparison")
-    return result, groups, legacy_regressions
+    return result, groups, overlap_groups, legacy_regressions
 
 
 def main():
@@ -214,7 +222,8 @@ def main():
     after, pack_report = run_arm(temp, native, binary, source, dll_hash, cases, True, pack_raw)
     require(base_report["main_table"] == pack_report["main_table"], "Base table bytes changed")
     require(inventory(native / "data") == source and digest(dll) == dll_hash, "Native inputs changed")
-    rows, groups, regressions = compare(cases, before, after, included)
+    candidate_pairs = {(w, p.replace(" ", "")) for w, p, _ in candidates}
+    rows, groups, overlap_groups, regressions = compare(cases, before, after, included, candidate_pairs)
     # CI proves an honest experiment, not production quality. A negative ranking result is reported, not hidden.
     report = dict(git_commit=os.environ["GITHUB_SHA"], curated_commit=CANDIDATE_REV,
                   candidates={k: v[0] for k, v in CANDIDATES.items()}, fixed_cases=FIXTURES,
@@ -222,7 +231,7 @@ def main():
                   rime_dll_sha256=dll_hash, pack_source_sha256=sha(pack_raw), pack_source_bytes=len(pack_raw),
                   candidate_count=len(candidates), packed_count=len(included),
                   skipped_count=len(candidates)-len(included), baseline=base_report, experiment=pack_report,
-                  groups=groups, legacy_regressions=regressions, production_ready=False,
+                  groups=groups, fixed_suite_overlap=overlap_groups, legacy_regressions=regressions, production_ready=False,
                   caveat="Artificial priorities; exact text filter only; no personal profile, rollback, or license validation.")
     out = temp / "hagemi-rime-ab-evidence"
     out.mkdir()

@@ -10,7 +10,12 @@ release changes. Baseline is the fixed Luna Pinyin schema, not pinyin_simp.
   verified 68-element input inventory. Both use conversion control, 10-candidate
   paging, and disabled learning. Report original 45, pre-registered holdout 45
   (fixed before candidate delivery), and all 225 targeted curated cases
-  separately. The targeted cases are not a holdout.
+  separately. The holdout was fixed at 16:40 Beijing time on 2026-12-30,
+  before the contributor's first delivery (team coordination record). Independent
+  selection does not establish unseen vocabulary: 10/45 original and 4/45
+  holdout exact word+pinyin pairs overlap the supplied candidates. Both fixed
+  suites report overlapped and non-overlapped groups explicitly. The targeted
+  cases are not a holdout or generalization evidence.
 - The experiment adds one independent translator/packs table to the copied
   source, with preset vocabulary disabled. Skip exact word text already in
   Luna or essay.txt, not just matching readings. Main source is untouched.
