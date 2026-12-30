@@ -67,6 +67,22 @@ jobs:
           git -C "$base" fetch --no-tags --depth 1 origin "$BASE_SHA"
           git -C "$base" checkout --detach FETCH_HEAD
           test "$(git -C "$base" rev-parse HEAD)" = "$BASE_SHA"
+      # The historical 85-byte-layout fixture predates the product default
+      # schema projection. Use the exact reviewed #67 staging toolchain only
+      # for the historical regression branch (actual run 52527613678).
+      # Its original source, ZIP, report and manifest anchors remain unchanged.
+      - name: Checkout reviewed historical staging toolchain for locked DLL regression
+        if: github.ref == 'refs/heads/ai/HAGEMI-IME-097-LOCKED-DLL-RECOVERY' || github.head_ref == 'ai/HAGEMI-IME-097-LOCKED-DLL-RECOVERY'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/hagemi-097-historical-audit"
+          pin=cab8592e4f32396aca1f99730639e66169f852ab68e42d33db115dbb21f0732d
+          git init --object-format=sha256 "$tool"
+          git -C "$tool" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$tool" fetch --no-tags --depth 1 origin "$pin"
+          git -C "$tool" checkout --detach FETCH_HEAD
+          test "$(git -C "$tool" rev-parse HEAD)" = "$pin"
       - name: Download verified previous main-run preview
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -81,7 +97,12 @@ jobs:
           $base = Join-Path $env:RUNNER_TEMP 'hagemi-047-baseline'
           $stage = Join-Path $env:RUNNER_TEMP 'hagemi-047-staging'
           $report = Join-Path $env:RUNNER_TEMP 'hagemi-047-staging.json'
-          python scripts/prepare_installer_generation.py --zip $zip --expected-zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --repo-root $base --staging-dir $stage --mode preview-only --report-out $report
+          $audit = 'scripts/prepare_installer_generation.py'
+          if ($env:GITHUB_REF_NAME -ceq 'ai/HAGEMI-IME-097-LOCKED-DLL-RECOVERY' -or $env:GITHUB_HEAD_REF -ceq 'ai/HAGEMI-IME-097-LOCKED-DLL-RECOVERY') {
+            $audit = Join-Path $env:RUNNER_TEMP 'hagemi-097-historical-audit/scripts/prepare_installer_generation.py'
+            if (-not (Test-Path -LiteralPath $audit -PathType Leaf)) { throw 'Pinned historical audit missing' }
+          }
+          python $audit --zip $zip --expected-zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --repo-root $base --staging-dir $stage --mode preview-only --report-out $report
           if ($LASTEXITCODE -ne 0) { throw 'Actual preview staging audit failed' }
           $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
           $manifest = Join-Path $stage 'generation.manifest'

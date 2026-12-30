@@ -17,7 +17,11 @@ the hosted/owner trial transaction entry, not the production release gate.
   digest can authorize cleanup. New install refuses uncleared slots
   before extracting another source.
 - Real hosted regression uses exact historical 85-member preview bytes,
-  both Debug and Release. An independent PowerShell process holds the
+  both Debug and Release. The fixture uses the independently reviewed #67
+  historical staging tools (commit cab8592e4f32396aca1f99730639e66169f852ab68e42d33db115dbb21f0732d,
+  actual CI run 52527613678), retaining the original immutable ZIP, manifest,
+  source and all audit report checks. It does not relax the current default
+  schema projection gate for newer payloads. An independent PowerShell process holds the
   actual installed x64 TSF DLL without delete sharing; verify safe
   refusal/reversion or pending, intact payload and original/user sentinels,
   then release and retry. Hosted-only injection holds the exact parked

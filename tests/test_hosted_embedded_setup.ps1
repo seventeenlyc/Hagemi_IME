@@ -28,16 +28,23 @@ $weaselRoot=Join-Path $program 'Rime'
 $weaselMarker=Join-Path $weaselRoot 'weasel-0.18.0/fixture-keep.txt'
 $userRoot=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)) 'HagemiIME'
 $userMarker=Join-Path $userRoot 'Rime/fixture-keep.txt'
-function Invoke-Setup([string[]]$SetupArgs,[int[]]$Expected=@(0),[switch]$PassThru){
+function Invoke-Setup([string[]]$SetupArgs,[int[]]$Expected=@(0),[switch]$PassThru,[string]$RequiredDiagnostic){
   $start=[Diagnostics.ProcessStartInfo]::new()
   $start.FileName=(Resolve-Path -LiteralPath $Setup).Path
   $start.WorkingDirectory=Split-Path $start.FileName
   $start.UseShellExecute=$false
+  $start.RedirectStandardOutput=$true
   foreach($arg in $SetupArgs){[void]$start.ArgumentList.Add($arg)}
   $process=[Diagnostics.Process]::Start($start)
   try{
+    $outputTask=$process.StandardOutput.ReadToEndAsync()
     if(-not $process.WaitForExit(180000)){
       $process.Kill();$process.WaitForExit();throw "Owned hosted setup timed out: $SetupArgs"
+    }
+    $output=$outputTask.GetAwaiter().GetResult()
+    if($output){Write-Host $output.TrimEnd()}
+    if($RequiredDiagnostic -and @($output -split '\r?\n' | Where-Object {$_ -ceq $RequiredDiagnostic}).Count -ne 1){
+      throw 'Required native fault diagnostic was not emitted exactly once'
     }
     if($process.ExitCode -notin $Expected){throw "Setup $SetupArgs exit $($process.ExitCode) expected $Expected"}
     if($PassThru){return $process.ExitCode}
@@ -169,6 +176,7 @@ Assert-Payload
 # Real installed DLL held by this independent PowerShell process. No process
 # is stopped. The old image must stay whole, either untouched/reverted or
 # retired with a durable committed cleanup record. Then release and retry.
+$beforeRemove=Get-Content -LiteralPath (Join-Path $root 'journal.v1')
 $dll=Join-Path $active 'x64/HagemiIMEx64.dll'
 $hold=[IO.File]::Open($dll,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
 try{
@@ -184,6 +192,16 @@ try{
       throw 'Blocked preflight changed durable journal'
     }
   }
+  if($exit -in @(5,6)){
+    $afterRemove=Get-Content -LiteralPath (Join-Path $root 'journal.v1')
+    $direction=if($exit -eq 5){'b'}else{'f'}
+    $phase=if($exit -eq 5){'b'}else{'c'}
+    $completed=if($exit -eq 5){'0'}else{'2'}
+    if($afterRemove.Count -ne 8 -or $afterRemove[1] -cne 'r' -or $afterRemove[2] -cne $direction -or
+       $afterRemove[3] -cne $phase -or $afterRemove[4] -cne $completed -or
+       $afterRemove[5] -cnotmatch '^[0-9a-f]{32}$' -or $afterRemove[5] -ceq $beforeRemove[5] -or
+       $afterRemove[6] -cne $knownDigest -or $afterRemove[7] -cne '-'){throw 'Locked active remove terminal evidence mismatch'}
+  }
   Assert-Sentinels
 }finally{$hold.Dispose()}
 Invoke-Setup @('--uninstall')
@@ -194,7 +212,7 @@ Write-Output "Actual installed x64 DLL sharing conflict exit=$exit; exact image 
 Invoke-Setup @('--install')
 Assert-Payload
 $env:HAGEMI_HOSTED_SETUP_HOLD_RETIRED_DLL='1'
-try{Invoke-Setup @('--uninstall') 6}finally{Remove-Item Env:HAGEMI_HOSTED_SETUP_HOLD_RETIRED_DLL}
+try{Invoke-Setup @('--uninstall') 6 -RequiredDiagnostic 'Hosted fixture holds authentic retired x64 DLL without delete sharing'}finally{Remove-Item Env:HAGEMI_HOSTED_SETUP_HOLD_RETIRED_DLL}
 Assert-Registration $false
 $parked=Join-Path $root 'parked'
 Assert-Payload $false $parked
