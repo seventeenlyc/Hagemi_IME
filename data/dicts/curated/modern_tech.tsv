@@ -1,0 +1,135 @@
+人工智能	ren gong zhi neng	95
+机器学习	ji qi xue xi	92
+深度学习	shen du xue xi	91	true
+神经网络	shen jing wang luo	88
+自然语言	zi ran yu yan	85
+计算机视觉	ji suan ji shi jue	84
+大语言模型	da yu yan mo xing	92	true
+多模态模型	duo mo tai mo xing	86	true
+生成式智能	sheng cheng shi zhi neng	80
+智能体	zhi neng ti	88
+推理加速	tui li jia su	82
+模型微调	mo xing wei tiao	87	true
+模型量化	mo xing liang hua	84	true
+模型蒸馏	mo xing zheng liu	81	true
+参数规模	can shu gui mo	83	true
+超参数	chao can shu	82	true
+上下文窗口	shang xia wen chuang kou	84
+提示词工程	ti shi ci gong cheng	85
+检索增强	jian suo zeng qiang	83
+向量数据库	xiang liang shu ju ku	86	true
+知识图谱	zhi shi tu pu	82
+嵌入向量	qian ru xiang liang	79
+注意力机制	zhu yi li ji zhi	81
+预训练权重	yu xun lian quan zhong	78	true
+损失函数	sun shi han shu	80	true
+梯度下降	ti du xia jiang	80	true
+反向传播	fan xiang chuan bo	79
+过拟合	guo ni he	77
+欠拟合	qian ni he	75
+强化学习	qiang hua xue xi	82
+幻觉检测	huan jue jian ce	76
+端到端训练	duan dao duan xun lian	78
+云原生	yun yuan sheng	90
+云计算	yun ji suan	92
+边缘计算	bian yuan ji suan	84
+容器化	rong qi hua	86
+容器编排	rong qi bian pai	83
+微服务	wei fu wu	88
+无服务器	wu fu wu qi	81
+负载均衡	fu zai jun heng	86
+服务网格	fu wu wang ge	79
+弹性伸缩	tan xing shen suo	80
+高可用	gao ke yong	85
+容灾备份	rong zai bei fen	83
+灰度发布	hui du fa bu	84	true
+蓝绿部署	lan lv bu shu	80
+滚动更新	gun dong geng xin	81
+持续集成	chi xu ji cheng	86
+持续交付	chi xu jiao fu	85
+自动化测试	zi dong hua ce shi	87
+单元测试	dan yuan ce shi	88
+集成测试	ji cheng ce shi	85
+回归测试	hui gui ce shi	84
+压力测试	ya li ce shi	83
+性能剖析	xing neng pou xi	78
+可观测性	ke guan ce xing	82
+链路追踪	lian lu zhui zong	81
+日志聚合	ri zhi ju he	80
+告警阈值	gao jing yu zhi	79
+零信任架构	ling xin ren jia gou	80
+端到端加密	duan dao duan jia mi	83
+访问控制	fang wen kong zhi	84
+最小权限	zui xiao quan xian	82
+安全审计	an quan shen ji	81
+漏洞扫描	lou dong sao miao	80
+代码审查	dai ma shen cha	86
+静态分析	jing tai fen xi	82
+动态调试	dong tai tiao shi	81	true
+断点调试	duan dian tiao shi	83	true
+内存泄漏	nei cun xie lou	84
+空指针异常	kong zhi zhen yi chang	80
+并发编程	bing fa bian cheng	84	true
+异步编程	yi bu bian cheng	85
+线程安全	xian cheng an quan	83
+死锁检测	si suo jian ce	78
+消息队列	xiao xi dui lie	86
+缓存穿透	huan cun chuan tou	79
+缓存雪崩	huan cun xue beng	77
+分布式事务	fen bu shi shi wu	82
+分布式锁	fen bu shi suo	81
+数据分片	shu ju fen pian	80	true
+读写分离	du xie fen li	81
+主从复制	zhu cong fu zhi	79
+增量同步	zeng liang tong bu	82
+幂等性	mi deng xing	80
+版本控制	ban ben kong zhi	86
+分支合并	fen zhi he bing	84
+冲突解决	chong tu jie jue	83	true
+依赖锁定	yi lai suo ding	81
+构建流水线	gou jian liu shui xian	82
+命令行工具	ming ling hang gong ju	84	true
+环境变量	huan jing bian liang	85
+配置文件	pei zhi wen jian	86
+脚本执行	jiao ben zhi xing	82	true
+序列化	xu lie hua	81
+反序列化	fan xu lie hua	79
+接口文档	jie kou wen dang	85
+前端框架	qian duan kuang jia	84
+后端服务	hou duan fu wu	85
+全栈开发	quan zhan kai fa	84	true
+跨平台应用	kua ping tai ying yong	82
+响应式布局	xiang ying shi bu ju	80
+深色模式	shen se mo shi	84	true
+离线优先	li xian you xian	79
+热更新	re geng xin	81
+推送通知	tui song tong zhi	82
+本地缓存	ben di huan cun	83
+权限申请	quan xian shen qing	80
+应用商店	ying yong shang dian	84
+版本回滚	ban ben hui gun	83
+数据包	shu ju bao	82	true
+网络延迟	wang luo yan chi	84
+带宽上限	dai kuan shang xian	79
+域名解析	yu ming jie xi	83	true
+反向代理	fan xiang dai li	84
+长连接	chang lian jie	82	true
+短连接	duan lian jie	79
+区块链	qu kuai lian	80
+量子计算	liang zi ji suan	79
+自动驾驶	zi dong jia shi	83
+物联网	wu lian wang	82
+数字孪生	shu zi luan sheng	78	true
+低代码平台	di dai ma ping tai	79
+开源协议	kai yuan xie yi	82
+哈希校验	ha xi jiao yan	83
+签名验签	qian ming yan qian	78
+二进制文件	er jin zhi wen jian	81
+编码转换	bian ma zhuan huan	80
+数据脱敏	shu ju tuo min	81	true
+压缩归档	ya suo gui dang	79
+并行计算	bing xing ji suan	80	true
+调参优化	tiao can you hua	82	true
+发版清单	fa ban qing dan	80	true
+重构模块	chong gou mo kuai	82	true
+模块化设计	mo kuai hua she ji	81	true

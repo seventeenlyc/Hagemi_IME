@@ -15,3 +15,8 @@ tests/fixtures/rime-prelude-f841557-default.yaml -text
 
 # Fixed synthetic baseline is a byte-pinned LF TSV.
 tests/modern_dict_baseline/synthetic_cases.tsv -text
+
+# Preserve exact independently curated candidate and review bytes.
+data/dicts/curated/modern_general.tsv -text
+data/dicts/curated/modern_tech.tsv -text
+docs/MODERN_CURATED_SEED.md -text
