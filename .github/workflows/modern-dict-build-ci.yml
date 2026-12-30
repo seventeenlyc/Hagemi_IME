@@ -1,0 +1,30 @@
+name: Modern dictionary build contracts
+on:
+  push:
+    paths:
+      - scripts/modern_dict_build.py
+      - tests/test_modern_dict_build.py
+      - docs/MODERN_DICT_BUILD.md
+      - .github/workflows/modern-dict-build-ci.yml
+  pull_request:
+    paths:
+      - scripts/modern_dict_build.py
+      - tests/test_modern_dict_build.py
+      - docs/MODERN_DICT_BUILD.md
+      - .github/workflows/modern-dict-build-ci.yml
+permissions:
+  contents: read
+jobs:
+  synthetic-contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Test offline synthetic contracts
+        run: |
+          python -m unittest discover -s tests -p test_modern_dict_build.py -v
+          python -O -m unittest discover -s tests -p test_modern_dict_build.py -v
