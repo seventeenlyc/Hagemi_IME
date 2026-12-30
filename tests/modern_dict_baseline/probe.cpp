@@ -123,7 +123,7 @@ bool IsValidTonelessPinyin(const std::string& s) {
   return true;
 }
 
-std::vector<ProbeCase> LoadCases(const fs::path& cases_path) {
+std::vector<ProbeCase> LoadCases(const fs::path& cases_path, bool ab) {
   RequirePlainExisting(cases_path, false);
   std::error_code ec;
   const auto fsize = fs::file_size(cases_path, ec);
@@ -185,7 +185,8 @@ std::vector<ProbeCase> LoadCases(const fs::path& cases_path) {
     for (const auto& col : cols) {
       ValidUtf8Field(col);
     }
-    if (cols[1] != "common_legacy" && cols[1] != "tech_modern" && cols[1] != "polyphone")
+    if (cols[1] != "common_legacy" && cols[1] != "tech_modern" && cols[1] != "polyphone" &&
+        !(ab && cols[1] == "curated"))
       throw std::runtime_error("Unexpected category.");
     if (!std::all_of(cols[0].begin(), cols[0].end(), [](unsigned char c) {
           return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; }))
@@ -200,8 +201,11 @@ std::vector<ProbeCase> LoadCases(const fs::path& cases_path) {
   }
   std::map<std::string, int> counts;
   for (const auto& c : cases) ++counts[c.category];
-  if (counts.size() != 3 || counts["common_legacy"] < 15 ||
-      counts["tech_modern"] < 15 || counts["polyphone"] < 15)
+  if ((!ab && (counts.size() != 3 || counts["common_legacy"] < 15 ||
+               counts["tech_modern"] < 15 || counts["polyphone"] < 15)) ||
+      (ab && (counts.size() != 4 || counts["common_legacy"] != 30 ||
+              counts["tech_modern"] != 30 || counts["polyphone"] != 30 ||
+              counts["curated"] != 225)))
     throw std::runtime_error("Incomplete evaluation strata.");
   return cases;
 }
@@ -305,7 +309,9 @@ std::string ChinaControl(RimeApi* api, bool simplified) {
 int wmain(int argc, wchar_t* argv[]) {
   try {
     if (_setmode(_fileno(stdout), _O_BINARY) == -1) throw std::runtime_error("Cannot set binary output.");
-    if (argc != 2) throw std::runtime_error("Expected one hosted fixture root.");
+    const bool ab = argc == 3 && (std::wstring(argv[2]) == L"--ab-base" || std::wstring(argv[2]) == L"--ab-pack");
+    if (argc != 2 && !ab) throw std::runtime_error("Expected a hosted fixture root and optional explicit A/B arm.");
+    const bool packed = ab && std::wstring(argv[2]) == L"--ab-pack";
     const fs::path root(argv[1]);
     RequireFixtureRoot(root);
     const auto shared_dir = root / L"shared";
@@ -314,7 +320,10 @@ int wmain(int argc, wchar_t* argv[]) {
     RequirePlainExisting(shared_dir, true);
     for (const auto& entry : fs::recursive_directory_iterator(shared_dir))
       RequirePlainExisting(entry.path(), entry.is_directory());
-    const std::vector<ProbeCase> cases = LoadCases(cases_path);
+    const auto pack_source = shared_dir / L"hagemi_modern_experimental.dict.yaml";
+    if (packed) RequirePlainExisting(pack_source, false);
+    else if (fs::exists(pack_source)) throw std::runtime_error("Unexpected experimental source in baseline.");
+    const std::vector<ProbeCase> cases = LoadCases(cases_path, ab);
     if (fs::exists(user_dir) || !fs::create_directory(user_dir)) throw std::runtime_error("User fixture must be fresh.");
     RequirePlainExisting(user_dir, true);
     // Force a fixed menu size and disable user dictionary learning explicitly.
@@ -324,7 +333,8 @@ int wmain(int argc, wchar_t* argv[]) {
     };
     write_patch(L"default.custom.yaml", "patch:\n  menu/page_size: 10\n");
     write_patch(L"luna_pinyin.custom.yaml",
-                "patch:\n  translator/enable_user_dict: false\n  switches/@2/reset: 1\n");
+                packed ? "patch:\n  translator/enable_user_dict: false\n  switches/@2/reset: 1\n  translator/packs: [hagemi_modern_experimental]\n" :
+                         "patch:\n  translator/enable_user_dict: false\n  switches/@2/reset: 1\n");
     const auto seed_bytes = ComputeDirBytes(user_dir);
 
     RimeApi* rime = rime_get_api();
@@ -342,7 +352,8 @@ int wmain(int argc, wchar_t* argv[]) {
     traits.distribution_code_name = "hagemi_probe";
     traits.distribution_version = "0.1.0";
     traits.app_name = "rime.hagemi_baseline_probe";
-    traits.min_log_level = 2;
+    traits.min_log_level = ab ? 0 : 2;
+    if (ab) traits.log_dir = "";  // Capture the actual load evidence in stderr, not default host log files.
 
     TestDeployEvidence();
     DeployEvidence deploy_evidence;
@@ -364,6 +375,13 @@ int wmain(int argc, wchar_t* argv[]) {
         fs::file_size(user_dir / L"build/luna_pinyin.table.bin") == 0 ||
         fs::file_size(user_dir / L"build/luna_pinyin.prism.bin") == 0)
       throw std::runtime_error("Missing deployed Luna dictionary products.");
+    const auto pack_table = user_dir / L"build/hagemi_modern_experimental.table.bin";
+    if (packed) {
+      RequirePlainExisting(pack_table, false);
+      if (fs::file_size(pack_table) == 0) throw std::runtime_error("Empty experimental pack.");
+    } else if (fs::exists(pack_table)) {
+      throw std::runtime_error("Unexpected experimental table in baseline.");
+    }
     const auto deployed_bytes = ComputeDirBytes(user_dir);
     if (deployed_bytes < seed_bytes) throw std::runtime_error("Deployment footprint underflow.");
     const auto generated_bytes = deployed_bytes - seed_bytes;
