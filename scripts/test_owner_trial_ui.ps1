@@ -12,7 +12,10 @@ if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted
   throw 'Explicit disposable hosted UI test only'
 }
 if($CuratedOwnerTrial -and $OwnerLauncherTrial){throw 'Explicit mutually exclusive owner GUI modes'}
-if($CuratedOwnerTrial -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL'){throw 'Dedicated curated owner branch required'}
+if($CuratedOwnerTrial -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL'){
+    . (Join-Path $PSScriptRoot 'curated_owner_retention_gate.ps1')
+    if(-not (Test-CuratedOwnerRetentionDispatch)){throw 'Dedicated curated owner branch or exact approved retention required'}
+}
 $ownerMode=$OwnerLauncherTrial -or $CuratedOwnerTrial
 if($ownerMode){
   if(-not $ExpectedManifest -or -not $ExpectedSetupDigest){throw 'Owner launcher exact manifest and binary digest required'}
@@ -117,7 +120,7 @@ function Test-OwnedCommittedInstall {
   $journal=Join-Path $root 'journal.v1'
   try{
     $record=@(Get-Content -LiteralPath $journal -ErrorAction Stop)
-    return ($record.Count -eq 8 -and $record[1] -ceq 'i' -and $record[2] -ceq 'f' -and $record[3] -ceq 'c' -and
+    return ($record.Count -eq 8 -and $record[0] -ceq 'HAGEMI-INSTALL-JOURNAL-1' -and $record[4] -ceq '2' -and $record[1] -ceq 'i' -and $record[2] -ceq 'f' -and $record[3] -ceq 'c' -and
       $record[5] -cmatch '^[0-9a-f]{32}$' -and $record[6] -ceq '-' -and
       $record[7] -ceq $manifestDigest)
   }catch{return $false}

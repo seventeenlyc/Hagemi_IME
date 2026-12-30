@@ -30,7 +30,7 @@ def main():
                     e.get("RUNNER_ENVIRONMENT") == "github-hosted" and
                     e.get("GITHUB_REPOSITORY") == "seventeenlyc/Hagemi_IME" and
                     (curated.NATIVE_BRANCH in (e.get("GITHUB_HEAD_REF"), e.get("GITHUB_REF_NAME")) or
-                     curated.OWNER_BRANCH in (e.get("GITHUB_HEAD_REF"), e.get("GITHUB_REF_NAME"))),
+                     curated.OWNER_BRANCH in (e.get("GITHUB_HEAD_REF"), e.get("GITHUB_REF_NAME")) or curated.owner_retention_dispatch(e)),
                     "Exact dedicated hosted branch required")
     temp = Path(e["RUNNER_TEMP"]).absolute()
     ips._safe_root(temp)
