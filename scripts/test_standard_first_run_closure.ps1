@@ -9,7 +9,10 @@ if(-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5)
 if($CuratedHosted -and ($OwnerLauncherTrial -or $CuratedOwnerTrial -or $LockedDllRegression -or $ExpectedSetupDigest)){throw 'Curated hosted fixture is separate'}
 if($CuratedHosted -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-102-CURATED-NATIVE-CLOSURE' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-102-CURATED-NATIVE-CLOSURE'){throw 'Dedicated curated hosted branch required'}
 if($CuratedOwnerTrial -and ($OwnerLauncherTrial -or $LockedDllRegression -or -not $ExpectedSetupDigest)){throw 'Curated owner fixture requires its own exact digest and mode'}
-if($CuratedOwnerTrial -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL'){throw 'Dedicated curated owner branch required'}
+if($CuratedOwnerTrial -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL'){
+    . (Join-Path $PSScriptRoot 'curated_owner_retention_gate.ps1')
+    if(-not (Test-CuratedOwnerRetentionDispatch)){throw 'Dedicated curated owner branch or exact approved retention required'}
+}
 $ownerMode=$OwnerLauncherTrial -or $CuratedOwnerTrial
 $curatedMode=$CuratedHosted -or $CuratedOwnerTrial
 $memberCount=91

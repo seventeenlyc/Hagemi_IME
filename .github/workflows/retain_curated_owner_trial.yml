@@ -1,0 +1,228 @@
+name: Owner-approved private curated 92-member trial
+on:
+  workflow_dispatch:
+    inputs:
+      owner_private_draft:
+        description: "Explicit owner approval: retain private DRAFT only (not public publication)"
+        required: true
+        type: boolean
+        default: false
+      expected_main:
+        description: "Exact reviewed main commit for this owner trial"
+        required: true
+        type: string
+# Serialize all retention attempts for this repository. A second run cannot race
+# the first through the duplicate release preflight.
+concurrency:
+  group: hagemi-owner-launcher-retention
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  closure:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'seventeenlyc/Hagemi_IME' && github.actor == 'seventeenlyc' && github.actor_id == '233707199' && github.triggering_actor == 'seventeenlyc' && inputs.owner_private_draft == true && inputs.expected_main == github.sha
+    permissions:
+      contents: write
+      actions: read
+    runs-on: windows-2022
+    timeout-minutes: 55
+    env:
+      BASE_SHA: b7e5eeaae721dbf85fc045feedec6fe3d499d24a18d538d3c87ed52585252f90
+      PREVIEW_SHA256: 7ee9c19e06bb908fcbe190eebe9a9f8de38a4ba1fdff9c25a19e01723d84fe58
+      OWNER_PRIVATE_DRAFT: ${{ inputs.owner_private_draft }}
+      OWNER_EXPECTED_MAIN: ${{ inputs.expected_main }}
+    steps:
+      - name: Checkout exact review code and two exact same-source runtime and canonical trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          test "${#PREVIEW_SHA256}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          runtime="$RUNNER_TEMP/hagemi-087-runtime"
+          git init --object-format=sha256 "$runtime"
+          git -C "$runtime" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$runtime" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          test "$(git -C "$runtime" rev-parse HEAD)" = "$BASE_SHA"
+          source="$RUNNER_TEMP/hagemi-087-canonical"
+          git init --object-format=sha256 "$source"
+          git -C "$source" config core.autocrlf false
+          git -C "$source" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$source" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$source" checkout --detach FETCH_HEAD
+          test "$(git -C "$source" rev-parse HEAD)" = "$BASE_SHA"
+          test -z "$(git -C "$source" status --porcelain --untracked-files=all)"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Parse closure scripts in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($path in @('scripts/test_standard_first_run_closure.ps1','scripts/test_first_run_closure_child.ps1','scripts/test_owner_trial_ui.ps1')){
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
+            if($errors.Count){throw ($errors | Out-String)}
+          }
+      - name: Pure transformation and embedded profile regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/test_prepare_first_run_payload.py
+          python -O tests/test_prepare_first_run_payload.py
+          python tests/test_prepare_first_run_launcher_payload.py
+          python -O tests/test_prepare_first_run_launcher_payload.py
+          python tests/test_embedded_payload_profile.py
+          python -O tests/test_embedded_payload_profile.py
+          python tests/test_owner_launcher_retention.py
+          python -O tests/test_owner_launcher_retention.py
+          python tests/test_prepare_curated_launcher_payload.py
+          python -O tests/test_prepare_curated_launcher_payload.py
+          python tests/test_curated_native_profile.py
+          python -O tests/test_curated_native_profile.py
+      - name: Download exact main preview from independently verified hosted run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: preview-b7e5eeaae721dbf85fc045feedec6fe3d499d24a18d538d3c87ed52585252f90
+          run-id: 52840291447
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-087-archive
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Build exact same-source launcher and independently verify actual 91-member staging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=Join-Path $env:RUNNER_TEMP 'hagemi-087-canonical'
+          $runtime=Join-Path $env:RUNNER_TEMP 'hagemi-087-runtime'
+          $build=Join-Path $env:RUNNER_TEMP 'hagemi-087-launcher'
+          $zip=Join-Path $env:RUNNER_TEMP 'hagemi-087-archive/HagemiIME-preview-b7e5eeaae721-windows-x86-x64.zip'
+          if((Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant() -cne $env:PREVIEW_SHA256){throw 'Pinned runtime ZIP mismatch'}
+          cmake -S (Join-Path $source 'native/first_run') -B $build -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON -DHAGEMI_FIRST_RUN_HOSTED_TESTS=OFF
+          if($LASTEXITCODE -ne 0){throw 'Launcher configure failed'}
+          cmake --build $build --config Release --target hagemi_first_run --parallel 2
+          if($LASTEXITCODE -ne 0){throw 'Launcher compilation failed'}
+          $exe=Join-Path $build 'Release/HagemiIME-FirstRun.exe'
+          if(Test-Path -LiteralPath (Join-Path $build 'Release/first_run_profile_tree_test.exe')){throw 'Test fixture unexpectedly built'}
+          if((git -C $source rev-parse HEAD) -cne $env:BASE_SHA -or $LASTEXITCODE -ne 0){throw 'Source changed'}
+          $st=git -C $source status --porcelain --untracked-files=all
+          if($LASTEXITCODE -ne 0 -or $st){throw 'Canonical source not clean'}
+          $exeDigest=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $out=Join-Path $env:RUNNER_TEMP 'hagemi-087-payload'
+          $result=python scripts/prepare_first_run_launcher_payload.py --zip $zip --zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --runtime-repo $runtime --source-repo $source --launcher $exe --launcher-sha256 $exeDigest --destination $out
+          if($LASTEXITCODE -ne 0){throw 'Actual candidate staging failed'}
+          $report=$result | ConvertFrom-Json
+          $manifest=Join-Path $out 'generation.manifest'
+          $digest=(Get-FileHash -LiteralPath $manifest).Hash.ToLowerInvariant()
+          if($report.scope -cne 'first_run_launcher_candidate_staging_only' -or $report.commit -cne $env:BASE_SHA -or
+             $report.runtime_zip_sha256 -cne $env:PREVIEW_SHA256 -or $report.asset_count -ne 91 -or $report.runtime_asset_count -ne 85 -or
+             $report.first_run_modules.Count -ne 5 -or $report.launcher.sha256 -cne $exeDigest -or $report.launcher.pe.arch -cne 'x64' -or
+             $report.candidate_manifest_sha256 -cne $digest -or $report.production_release_ready -isnot [bool] -or $report.production_release_ready -or
+             $report.public_release_allowed -isnot [bool] -or $report.public_release_allowed -or
+             $report.installer_executed -isnot [bool] -or $report.installer_executed -or
+             $report.first_run_executed -isnot [bool] -or $report.first_run_executed){throw 'Actual candidate provenance mismatch'}
+          foreach($m in $report.first_run_modules){
+            if((Get-FileHash -LiteralPath (Join-Path $source $m.source_path)).Hash.ToLowerInvariant() -cne $m.sha256 -or
+               (Get-FileHash -LiteralPath (Join-Path $out $m.target_path)).Hash.ToLowerInvariant() -cne $m.sha256){throw 'Candidate module readback mismatch'}
+          }
+          if((Get-FileHash -LiteralPath (Join-Path $out $report.launcher.target_path)).Hash.ToLowerInvariant() -cne $exeDigest -or
+             @(Get-ChildItem -LiteralPath $out -File -Recurse -Force).Count -ne 92){throw 'Candidate inventory readback mismatch'}
+          Copy-Item -LiteralPath $manifest -Destination (Join-Path $root 'generation.manifest')
+          [IO.File]::WriteAllText((Join-Path $root 'staging.json'),$result+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+          Write-Host "Actual 91/91 same-generation staged payload digest $digest; launcher $exeDigest"
+      - name: Download independent exact 69-data projection evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: hagemi-rime-curated-projection-8be047c68738ac2f3e041c2c4dc9b28fa77303f3052af9f21051e618246248b9
+          run-id: 52841056542
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-101-projection
+      - name: Stage 92-member curated candidate without installer build or execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence'
+          $old=Get-Content -LiteralPath (Join-Path $root 'staging.json') -Raw | ConvertFrom-Json
+          $result=python scripts/prepare_curated_launcher_payload.py
+          if($LASTEXITCODE -ne 0){throw 'Curated candidate staging failed'}
+          $report=$result | ConvertFrom-Json
+          $out=Join-Path $env:RUNNER_TEMP 'hagemi-101-curated-payload'
+          if($report.scope -cne 'hosted_curated_launcher_payload_staging_only' -or $report.review_commit -cne $env:GITHUB_SHA -or
+             $report.baseline_manifest_sha256 -cne $old.candidate_manifest_sha256 -or
+             $report.runtime_source_commit -cne $env:BASE_SHA -or $report.runtime_zip_sha256 -cne $env:PREVIEW_SHA256 -or
+             $report.projection_sha256 -cne 'a87428bf8f07c231f06a1be3536d82866bf518766837271e36efbf959da6351e' -or
+             $report.asset_count -ne 92 -or $report.data_count -ne 69 -or $report.unchanged_member_count -ne 90 -or
+             @(Get-ChildItem -LiteralPath $out -File -Recurse -Force).Count -ne 93 -or
+             (Get-FileHash -LiteralPath (Join-Path $out 'generation.manifest')).Hash.ToLowerInvariant() -cne $report.candidate_manifest_sha256){throw 'Curated candidate evidence mismatch'}
+          foreach($flag in @('installer_created','installer_executed','first_run_executed','production_release_ready','public_release_allowed')){
+            if($report.$flag -isnot [bool] -or $report.$flag){throw 'Candidate scope mismatch'}
+          }
+          Write-Host "Actual curated 92/92 staged; 90 unchanged, 1 schema replaced and 1 pack added; digest $($report.candidate_manifest_sha256)"
+      - name: Build exact curated owner launcher, bootstrap and closure probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=Join-Path $env:RUNNER_TEMP 'hagemi-102-canonical'
+          git init --object-format=sha256 $source
+          if($LASTEXITCODE -ne 0){throw 'Source init failed'}
+          git -C $source config core.autocrlf false
+          git -C $source remote add origin "https://github.com/$env:GITHUB_REPOSITORY.git"
+          git -C $source fetch --no-tags --depth 1 origin $env:GITHUB_SHA
+          if($LASTEXITCODE -ne 0){throw 'Source fetch failed'}
+          git -C $source checkout --detach FETCH_HEAD
+          if($LASTEXITCODE -ne 0 -or (git -C $source rev-parse HEAD) -cne $env:GITHUB_SHA){throw 'Source checkout mismatch'}
+          $build=Join-Path $env:RUNNER_TEMP 'hagemi-102-launcher'
+          cmake -S (Join-Path $source 'native/first_run') -B $build -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON -DHAGEMI_CURATED_FIRST_RUN=ON -DHAGEMI_FIRST_RUN_HOSTED_TESTS=OFF
+          if($LASTEXITCODE -ne 0){throw 'Curated launcher configure failed'}
+          cmake --build $build --config Release --target hagemi_first_run --parallel 2
+          if($LASTEXITCODE -ne 0){throw 'Curated launcher build failed'}
+          $env:CURATED_LAUNCHER_SHA256=(Get-FileHash -LiteralPath (Join-Path $build 'Release/HagemiIME-FirstRun.exe')).Hash.ToLowerInvariant()
+          $staged=python scripts/stage_curated_native_payload.py | ConvertFrom-Json
+          if($LASTEXITCODE -ne 0 -or $staged.member_count -ne 92 -or $staged.unchanged_from_92 -ne 91 -or $staged.launcher.sha256 -cne $env:CURATED_LAUNCHER_SHA256){throw 'Native stage failed'}
+          $stage=Join-Path $env:RUNNER_TEMP 'hagemi-102-native-payload'
+          $digest=(Get-FileHash -LiteralPath (Join-Path $stage 'generation.manifest')).Hash.ToLowerInvariant()
+          if($digest -cne $staged.manifest_sha256){throw 'Native manifest mismatch'}
+          $res=Join-Path $env:RUNNER_TEMP 'hagemi-102-resources'
+          python scripts/generate_embedded_setup.py --verified-payload $stage --output $res --profile curated-owner-candidate --expected-curated-owner-manifest $digest
+          if($LASTEXITCODE -ne 0){throw 'Curated resource generation failed'}
+          $setup=Join-Path $env:RUNNER_TEMP 'hagemi-103-bootstrap'
+          cmake -S native/trial_bootstrap -B $setup -A x64 -DHAGEMI_TRIAL_HOSTED_TEST=ON -DHAGEMI_OWNER_TRIAL_BUILD=ON -DHAGEMI_CURATED_OWNER_TRIAL_BUILD=ON "-DHAGEMI_CURATED_OWNER_MANIFEST=$digest" "-DHAGEMI_EMBEDDED_RESOURCE_DIR=$res"
+          if($LASTEXITCODE -ne 0){throw 'Curated setup configure failed'}
+          cmake --build $setup --config Release --target HagemiIME-HostedBootstrap --parallel 2
+          if($LASTEXITCODE -ne 0){throw 'Curated setup build failed'}
+          $probe=Join-Path $env:RUNNER_TEMP 'hagemi-087-probe'
+          cmake -S native/first_run_closure_probe -B $probe -A x64 -DHAGEMI_HOSTED_FIRST_RUN_CLOSURE=ON -DHAGEMI_CURATED_FIRST_RUN=ON "-DHAGEMI_CANDIDATE_DIGEST=$digest"
+          if($LASTEXITCODE -ne 0){throw 'Curated closure probe configure failed'}
+          cmake --build $probe --config Release --target closure_probe --parallel 2
+          if($LASTEXITCODE -ne 0){throw 'Curated closure probe build failed'}
+          $exe=Join-Path $setup 'Release/HagemiIME-HostedBootstrap.exe'
+          $probeExe=Join-Path $probe 'Release/HagemiIME-FirstRun-Closure-Probe.exe'
+          $built=[ordered]@{manifest_sha256=$digest;setup_sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant();probe_sha256=(Get-FileHash -LiteralPath $probeExe).Hash.ToLowerInvariant();launcher_sha256=$env:CURATED_LAUNCHER_SHA256}
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence'
+          [IO.File]::WriteAllText((Join-Path $root 'native-build.json'),($built|ConvertTo-Json -Compress)+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+      - name: Actual curated owner GUI Cancel and Install, ordinary first-run and removal
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence'
+          $built=Get-Content -LiteralPath (Join-Path $root 'native-build.json') -Raw | ConvertFrom-Json
+          $exe=Join-Path $env:RUNNER_TEMP 'hagemi-103-bootstrap/Release/HagemiIME-HostedBootstrap.exe'
+          $probe=Join-Path $env:RUNNER_TEMP 'hagemi-087-probe/Release/HagemiIME-FirstRun-Closure-Probe.exe'
+          if((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne $built.setup_sha256 -or (Get-FileHash -LiteralPath $probe).Hash.ToLowerInvariant() -cne $built.probe_sha256){throw 'Native fixture digest mismatch'}
+          ./scripts/test_standard_first_run_closure.ps1 -ManifestDigest $built.manifest_sha256 -CuratedOwnerTrial -ExpectedSetupDigest $built.setup_sha256
+          if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'Curated closure failed'}
+          $result=[ordered]@{scope='hosted_curated_owner_trial_acceptance';owner_gui_cancel_install=$true;uac_prompt_verified=$false;binary_distributed=$false;review_commit=$env:GITHUB_SHA;manifest_sha256=$built.manifest_sha256;setup_sha256=$built.setup_sha256;member_count=92;installer_executed=$true;fresh_and_existing_profiles=$true;compiled_pack_present=$true;simultaneous_tip_service=$true;actual_deployer_recovery=$true;uninstalled=$true;physical_desktop_verified=$false;production_release_ready=$false;public_release_allowed=$false}
+          [IO.File]::WriteAllText((Join-Path $root 'native-closure.json'),($result|ConvertTo-Json -Compress)+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+      - name: Retain same-run accepted curated owner trial as a draft only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & ./scripts/retain_curated_owner_trial.ps1

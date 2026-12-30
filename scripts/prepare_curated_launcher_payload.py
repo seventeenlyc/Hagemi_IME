@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -28,6 +29,19 @@ PACK = "x64/data/" + modern.SOURCE
 BRANCH = "ai/HAGEMI-IME-101-CURATED-LAUNCHER-PAYLOAD"
 NATIVE_BRANCH = "ai/HAGEMI-IME-102-CURATED-NATIVE-CLOSURE"
 OWNER_BRANCH = "ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL"
+
+
+def owner_retention_dispatch(env):
+    """Main-only, exact owner-requested retention; never a generic branch bypass."""
+    return (env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
+            env.get("GITHUB_REF") == "refs/heads/main" and
+            env.get("GITHUB_WORKFLOW_REF") == "seventeenlyc/Hagemi_IME/.github/workflows/retain_curated_owner_trial.yml@refs/heads/main" and
+            env.get("GITHUB_REPOSITORY") == "seventeenlyc/Hagemi_IME" and
+            env.get("GITHUB_ACTOR") == env.get("GITHUB_TRIGGERING_ACTOR") == "seventeenlyc" and
+            env.get("GITHUB_ACTOR_ID") == "233707199" and
+            env.get("OWNER_PRIVATE_DRAFT") == "true" and
+            bool(re.fullmatch(r"[0-9a-f]{64}", env.get("GITHUB_SHA", ""))) and
+            env.get("OWNER_EXPECTED_MAIN") == env.get("GITHUB_SHA"))
 
 
 def require(ok, why):
@@ -97,7 +111,7 @@ def stage() -> dict:
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
             os.environ.get("GITHUB_REPOSITORY") == "seventeenlyc/Hagemi_IME" and
-            (os.environ.get("GITHUB_HEAD_REF") in {BRANCH, NATIVE_BRANCH, OWNER_BRANCH} or os.environ.get("GITHUB_REF_NAME") in {BRANCH, NATIVE_BRANCH, OWNER_BRANCH}),
+            (os.environ.get("GITHUB_HEAD_REF") in {BRANCH, NATIVE_BRANCH, OWNER_BRANCH} or os.environ.get("GITHUB_REF_NAME") in {BRANCH, NATIVE_BRANCH, OWNER_BRANCH} or owner_retention_dispatch(os.environ)),
             "Exact hosted candidate branch required")
     temp = Path(os.environ["RUNNER_TEMP"]).absolute()
     ips._safe_root(temp)
