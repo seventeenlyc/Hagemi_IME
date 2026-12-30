@@ -56,13 +56,27 @@ class CuratedNative(unittest.TestCase):
             with patch.object(g,"CURATED_PINS",{k:data[k] for k in g.CURATED_PINS}):
                 for opts in (dict(launcher_manifest=digest),dict(owner_launcher_manifest=digest),
                              dict(curated_manifest="0"*64),dict(curated_manifest=digest,first_run=True),
-                             dict(curated_manifest=digest,owner_launcher_manifest=digest)):
+                             dict(curated_manifest=digest,owner_launcher_manifest=digest),
+                             dict(curated_owner_manifest=digest,curated_manifest=digest),
+                             dict(curated_owner_manifest=digest,owner_launcher_manifest=digest),
+                             dict(curated_owner_manifest=digest,launcher_manifest=digest),
+                             dict(curated_owner_manifest=digest,first_run=True),
+                             dict(curated_owner_manifest='0'*64)):
                     with self.assertRaises(ValueError):
                         g.emit(source,dest,**opts)
                     self.assertFalse(dest.exists())
                 g.emit(source,dest,curated_manifest=digest)
+                owner=Path(td)/'owner'
+                g.emit(source,owner,curated_owner_manifest=digest)
+                owner_header=(owner/'payload_resources.hpp').read_text()
+                self.assertIn('curated_owner_candidate=true',owner_header)
+                self.assertNotIn('curated_hosted_candidate',owner_header)
+                self.assertIn('owner_launcher_candidate=false',owner_header)
+                self.assertIn('std::array<Entry,92>',owner_header)
+                self.assertEqual(len((owner/'payload.rc').read_text().splitlines()),93)
             header=(dest/"payload_resources.hpp").read_text()
             self.assertIn("curated_hosted_candidate=true",header)
+            self.assertNotIn("curated_owner_candidate",header)
             self.assertIn("hosted_launcher_candidate=false",header)
             self.assertIn("owner_launcher_candidate=false",header)
             self.assertIn("std::array<Entry,92>",header)

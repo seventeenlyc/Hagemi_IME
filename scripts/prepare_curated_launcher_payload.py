@@ -27,6 +27,7 @@ SCHEMA = "x64/data/" + modern.SCHEMA
 PACK = "x64/data/" + modern.SOURCE
 BRANCH = "ai/HAGEMI-IME-101-CURATED-LAUNCHER-PAYLOAD"
 NATIVE_BRANCH = "ai/HAGEMI-IME-102-CURATED-NATIVE-CLOSURE"
+OWNER_BRANCH = "ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL"
 
 
 def require(ok, why):
@@ -96,7 +97,7 @@ def stage() -> dict:
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
             os.environ.get("GITHUB_REPOSITORY") == "seventeenlyc/Hagemi_IME" and
-            (os.environ.get("GITHUB_HEAD_REF") in {BRANCH, NATIVE_BRANCH} or os.environ.get("GITHUB_REF_NAME") in {BRANCH, NATIVE_BRANCH}),
+            (os.environ.get("GITHUB_HEAD_REF") in {BRANCH, NATIVE_BRANCH, OWNER_BRANCH} or os.environ.get("GITHUB_REF_NAME") in {BRANCH, NATIVE_BRANCH, OWNER_BRANCH}),
             "Exact hosted candidate branch required")
     temp = Path(os.environ["RUNNER_TEMP"]).absolute()
     ips._safe_root(temp)

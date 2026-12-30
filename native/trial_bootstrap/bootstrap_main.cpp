@@ -63,6 +63,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
     MessageBoxW(nullptr,
 #ifdef HAGEMI_OWNER_LAUNCHER_TRIAL_BUILD
         L"安装完成。请先关闭本安装器，再按 Win+R 输入 %ProgramFiles%\\HagemiIME\\active\\x64\\HagemiIME-FirstRun.exe。不要以管理员权限运行。"
+#elif defined(HAGEMI_CURATED_OWNER_TRIAL_BUILD)
+        L"现代词库试用包安装完成。请先关闭本安装器，再按 Win+R 输入 %ProgramFiles%\\HagemiIME\\active\\x64\\HagemiIME-FirstRun.exe。不要以管理员权限运行。"
 #else
         L"安装完成。请先关闭本安装器，然后通过普通用户会话启动输入服务；不要以管理员权限启动输入法。"
 #endif
