@@ -318,6 +318,31 @@ jobs:
           path: ${{ runner.temp }}/hagemi-static-data-report.json
           if-no-files-found: error
           retention-days: 7
+      - name: Real Rime offline synthetic dictionary baseline (hosted-only)
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          HAGEMI_BASELINE_HOSTED: "1"
+        run: |
+          $native = (Resolve-Path vendor/weasel).Path
+          cmake -S tests/modern_dict_baseline -B build-rime-baseline -G "Visual Studio 17 2022" -A x64 "-DLIBRIME_INCLUDE_DIR=$native/include" "-DLIBRIME_LIBRARY=$native/lib64/rime.lib"
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline configure failed' }
+          cmake --build build-rime-baseline --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline compile failed' }
+          python tests/modern_dict_baseline/test_report.py
+          if ($LASTEXITCODE -ne 0) { throw 'Report negative tests failed' }
+          python -O tests/modern_dict_baseline/test_report.py
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized report negative tests failed' }
+          python tests/modern_dict_baseline/run_hosted.py
+          if ($LASTEXITCODE -ne 0) { throw 'Actual Rime baseline failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.environment == 'github-hosted'
+        with:
+          name: hagemi-rime-baseline-${{ github.sha }}
+          path: ${{ runner.temp }}/hagemi-rime-baseline-evidence/
+          if-no-files-found: error
+          retention-days: 7
       - name: Synthetic native D2D same-window shelf smoke
         if: runner.environment == 'github-hosted'
         shell: pwsh
