@@ -3,6 +3,7 @@
 #include "../../src/installer_generation/windows_generation_import.hpp"
 #include "../../src/installer_generation/windows_generation_cleanup.hpp"
 #include "payload_resources.hpp"
+#include "../../src/installer_generation/curated_profile.hpp"
 #include <windows.h>
 #include <bcrypt.h>
 #include <vector>
@@ -73,7 +74,20 @@ inline constexpr bool kOwnerLauncherCandidate=true;
 static_assert(!generated::owner_launcher_candidate,"Owner launcher resource requires explicit owner launcher build");
 inline constexpr bool kOwnerLauncherCandidate=false;
 #endif
-inline constexpr std::size_t kExpectedMemberCount=(kHostedLauncherCandidate||kOwnerLauncherCandidate)?91:
+#if defined(HAGEMI_CURATED_HOSTED_SETUP)
+#if !defined(HAGEMI_HOSTED_SETUP_TEST) || defined(HAGEMI_OWNER_TRIAL_BUILD) || defined(HAGEMI_TRIAL_HOSTED_TEST) || !defined(HAGEMI_CURATED_MANIFEST)
+#error Curated hosted setup must be a separate explicit hosted fixture
+#endif
+static_assert(generated::curated_hosted_candidate && !kHostedLauncherCandidate && !kOwnerLauncherCandidate,
+              "Curated hosted resources required");
+static_assert(generated::manifest_digest==HAGEMI_CURATED_MANIFEST && generated::entries.size()==92,
+              "Curated resource digest/count mismatch");
+inline constexpr bool kCuratedHostedCandidate=true;
+#else
+static_assert(generated::entries.size()!=92,"Curated resources require an explicit hosted build");
+inline constexpr bool kCuratedHostedCandidate=false;
+#endif
+inline constexpr std::size_t kExpectedMemberCount=kCuratedHostedCandidate?curated_profile::count:(kHostedLauncherCandidate||kOwnerLauncherCandidate)?91:
     generated::manifest_digest==kHistoricalManifest?85:
     generated::manifest_digest==kFirstRunCandidateManifest?89:0;
 #if defined(HAGEMI_OWNER_TRIAL_BUILD) && !defined(HAGEMI_OWNER_LAUNCHER_TRIAL_BUILD)
@@ -87,7 +101,8 @@ inline std::optional<Manifest> validate_embedded(){
      !hagemi::installer_payload::detail::parse(generated::manifest_digest,expected))return std::nullopt;
   auto manifest=win_detail::authenticated_manifest(std::string_view(m.bytes,m.size),expected);
   if(!kExpectedMemberCount||!manifest||manifest->files.size()!=kExpectedMemberCount||manifest->files.size()!=generated::entries.size())return std::nullopt;
-  if(kHostedLauncherCandidate||kOwnerLauncherCandidate){
+  if(kCuratedHostedCandidate&&!curated_profile::exact_dictionary(manifest->files))return std::nullopt;
+  if(kHostedLauncherCandidate||kOwnerLauncherCandidate||kCuratedHostedCandidate){
     for(std::string_view name:{"x64/HagemiIME-FirstRun.exe",
         "x64/first_run/enable_installed_tip.ps1","x64/first_run/initialize_rime_defaults.ps1",
         "x64/first_run/ensure_user_tip.ps1","x64/first_run/enable_user_tip_targeted.ps1",

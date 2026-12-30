@@ -1,11 +1,15 @@
 # Hosted-only exact same-generation installation and ordinary account scenario.
 param([Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestDigest,
-      [switch]$OwnerLauncherTrial,[switch]$LockedDllRegression,[ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest)
+      [switch]$OwnerLauncherTrial,[switch]$LockedDllRegression,[switch]$CuratedHosted,[ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'seventeenlyc/Hagemi_IME'){throw 'Disposable hosted runner required'}
 if(-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5){throw 'x64 PowerShell 5.1 required'}
+if($CuratedHosted -and ($OwnerLauncherTrial -or $LockedDllRegression -or $ExpectedSetupDigest)){throw 'Curated hosted fixture is separate'}
+if($CuratedHosted -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-102-CURATED-NATIVE-CLOSURE' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-102-CURATED-NATIVE-CLOSURE'){throw 'Dedicated curated hosted branch required'}
+$memberCount=91
+if($CuratedHosted){$memberCount=92}
 if($LockedDllRegression -and -not $OwnerLauncherTrial){throw 'Locked DLL regression requires exact owner trial mode'}
 if($LockedDllRegression -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL'){throw 'Locked DLL regression requires dedicated hosted review branch'}
 Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction Stop
@@ -107,6 +111,7 @@ function Exercise([string]$scenario){
         $fa.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]'Read,Write',[Security.AccessControl.AccessControlType]::Allow))
         Set-Acl -LiteralPath $failure -AclObject $fa
         $arguments='"'+$ps+'" -NoLogo -NoProfile -NonInteractive -File "'+$script+'" -Scenario '+$scenario
+        if($CuratedHosted){$arguments+=' -CuratedHosted'}
         $childStarted=$true
         $rc=[HagemiStandardLaunch]::RunContained($name,$env:COMPUTERNAME,$pw,$ps,$arguments,$work,$sid.Value)
         if(-not [HagemiStandardLaunch]::ChildStopped){throw 'Contained scenario descendants not confirmed exited'}
@@ -114,7 +119,7 @@ function Exercise([string]$scenario){
             $err=[HagemiStandardLaunch]::ReadEvidence($failure)
             throw "Actual standard first-run scenario $scenario failed exit $rc; $err"
         }
-        Write-Host "Actual standard ${scenario}: protected 91 generation, production candidate launcher, exact seed/config bytes, simultaneous fixed TIP and verified ready service, same-PID retry, changed compiled configuration, negative control and actual deployer recovery PASS"
+        Write-Host "Actual standard ${scenario}: protected $memberCount generation, exact candidate launcher, exact seed/config bytes, simultaneous fixed TIP and verified ready service, same-PID retry, changed compiled configuration, negative control and actual deployer recovery PASS"
         Write-Host "Actual own contained job descendants exited before uninstall PASS"
     }finally{
         $errors=@()
@@ -263,6 +268,7 @@ $sentinelHash=$null
 $installed=$false
 try{
     Setup '--verify-payload'
+    if($CuratedHosted){Assert-OwnerRegistrationAbsent}
     if($OwnerLauncherTrial){
         Assert-OwnerRegistrationAbsent
         $gui=Join-Path $PSScriptRoot 'test_owner_trial_ui.ps1'
@@ -275,7 +281,10 @@ try{
         Assert-OwnerSetupDigest
     }else{Setup '--install';$installed=$true}
     if((Get-FileHash -LiteralPath (Join-Path $active 'generation.manifest')).Hash.ToLowerInvariant() -cne $ManifestDigest){throw 'Installed exact generation mismatch'}
-    if(@(Get-ChildItem -LiteralPath $active -File -Recurse -Force).Count -ne 92){throw 'Installed member count mismatch'}
+    if(@(Get-ChildItem -LiteralPath $active -File -Recurse -Force).Count -ne ($memberCount+1)){throw 'Installed member count mismatch'}
+    if($CuratedHosted){
+        if((Get-FileHash -LiteralPath (Join-Path $active 'x64/data/luna_pinyin.schema.yaml')).Hash.ToLowerInvariant() -cne 'bffe5927ffe6eb295ada3833c6bea74136c5f2ce8428a1d655658f69fc9ee2f0' -or (Get-FileHash -LiteralPath (Join-Path $active 'x64/data/hagemi_modern_curated.dict.yaml')).Hash.ToLowerInvariant() -cne 'e5963640d819465237f63344caff1a9c56435ccb39bd45cdcb1d366624452f72'){throw 'Installed curated data mismatch'}
+    }
     $before=(Get-FileHash -LiteralPath $marker).Hash
     foreach($scenario in @('fresh','existing')){Exercise $scenario}
     if((Get-FileHash -LiteralPath $marker).Hash -cne $before){throw 'Ordinary account changed protected marker'}
@@ -303,7 +312,7 @@ try{
     Setup '--uninstall';$installed=$false
     if((Test-Path -LiteralPath $active) -or (Test-Path -LiteralPath $marker)){throw 'Uninstall left active generation or readiness marker'}
     Assert-OwnerSetupDigest
-    if($OwnerLauncherTrial){Assert-OwnerRegistrationAbsent;Write-Host 'Actual owner uninstall left both HKLM/HKCU registration views absent PASS'}
+    if($OwnerLauncherTrial -or $CuratedHosted){Assert-OwnerRegistrationAbsent;Write-Host 'Actual uninstall left both HKLM/HKCU registration views absent PASS'}
     if($LockedDllRegression){
         foreach($leaf in @('parked','staged','.incoming-copy')){
             if(Test-Path -LiteralPath (Join-Path $product $leaf)){throw 'Locked test generation residue'}
@@ -318,7 +327,7 @@ try{
         [IO.File]::WriteAllText($out,($report|ConvertTo-Json -Depth 6 -Compress)+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
         Write-Host 'Actual owner 91 x86/x64 locked DLL rollback, release then removal, synthetic userdb preserved PASS'
     }
-    Write-Host 'Actual exact 91 generation installed, verified ordinary accounts and removed PASS' 
+    Write-Host "Actual exact $memberCount generation installed, verified ordinary accounts and removed PASS" 
 }finally{
     if($installed){
         if(-not [HagemiStandardLaunch]::ChildStopped){throw 'Owned descendants unconfirmed; refuse uninstall'}
