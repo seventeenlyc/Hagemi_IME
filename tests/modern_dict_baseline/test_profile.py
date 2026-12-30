@@ -1,9 +1,12 @@
 import unittest
+import contextlib
+import io
+import json
 import os
 import tempfile
 import time
 from pathlib import Path
-from run_profile import enable_schema, parse_phase, require_stale_pack, write_schema_revision, PACK
+from run_profile import enable_schema, parse_phase, require_stale_pack, write_schema_revision, print_report, PACK
 
 
 class ProfileContracts(unittest.TestCase):
@@ -37,6 +40,17 @@ class ProfileContracts(unittest.TestCase):
             self.assertEqual(source.read_bytes(), b"after")
             self.assertGreater(int(source.stat().st_mtime), past)
             self.assertEqual(compiled.read_bytes(), b"compiled")
+
+    def test_cp1252_report_output(self):
+        report = {"target": "时节", "modern": "智能体", "rank": 1}
+        raw = io.BytesIO()
+        with io.TextIOWrapper(raw, encoding="cp1252", errors="strict") as output:
+            with contextlib.redirect_stdout(output):
+                print_report(report)
+            output.flush()
+            encoded = raw.getvalue()
+            self.assertTrue(encoded.isascii())
+            self.assertEqual(json.loads(encoded.decode("ascii")), report)
 
     def test_stale_table(self):
         expected = (1024, "a" * 64)

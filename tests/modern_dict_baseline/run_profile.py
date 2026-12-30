@@ -99,6 +99,12 @@ def require_rejection(root, binary, args, diagnostic):
             "Expected exact probe entry rejection")
 
 
+def print_report(report):
+    # GitHub Windows Runner's redirected stdout may be CP1252. Keep the
+    # UTF-8 artifact unchanged and emit ASCII-safe, round-trippable JSON.
+    print(json.dumps(report, ensure_ascii=True))
+
+
 def main():
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("HAGEMI_PROFILE_HOSTED") == "1", "Hosted test only")
@@ -192,7 +198,7 @@ def main():
     out = temp / "hagemi-rime-profile-evidence"
     out.mkdir()
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(report, ensure_ascii=False))
+    print_report(report)
 
 
 if __name__ == "__main__":
