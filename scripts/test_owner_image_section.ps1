@@ -183,7 +183,14 @@ function Require-Journal([int]$Code,[string]$PreviousNonce) {
         if($j[2] -cne 'f' -or $j[3] -cne 'c' -or $j[4] -cne '2'){throw 'Image pending journal mismatch'}
         Assert-LockedPayload -Parked
         Assert-OwnerRegistrationAbsent
-    }else {throw "Unexpected image occupation exit=$Code"}
+    }else {
+        Write-Host "Image unexpected journal direction=$($j[2]) phase=$($j[3]) completed=$($j[4])"
+        foreach($slot in @('active','parked')){
+            $path=Join-Path $product $slot
+            if(Test-Path -LiteralPath $path){Write-Host "Image diagnostic slot=$slot files=$(@(Get-ChildItem -LiteralPath $path -Recurse -File -Force).Count)"}
+        }
+        throw "Unexpected image occupation exit=$Code"
+    }
     return $j[5]
 }
 Assert-OwnerRegistrationAbsent
@@ -206,6 +213,15 @@ try{
     $nonce=Require-Journal $code $old[5]
     if($nonce -ceq $old[5]){throw 'Image removal journal nonce not advanced'}
     $journalHash=(Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
+    if($code -eq 6){
+        Setup '--install' 4
+        [HagemiImageSection]::Verify($view)
+        if((Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $journalHash){throw 'Pending install changed removal journal'}
+        Assert-LockedPayload -Parked
+        Assert-OwnerRegistrationAbsent
+        if(@(Get-ChildItem -LiteralPath $program -Directory -Filter 'HagemiIME.Payload-*').Count){throw 'Pending install extracted source'}
+        Write-Host 'Actual mapped pending install refused without residue PASS'
+    }
     $retry=Setup '--uninstall' -1
     [HagemiImageSection]::Verify($view)
     Write-Host "Actual image-section mapped retry exit=$retry"
