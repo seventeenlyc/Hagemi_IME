@@ -70,13 +70,55 @@ inline bool exact_names(const fs::path& root,const Manifest& manifest){
   }
   return seen.size()==manifest.members.size();
 }
-inline bool dispose(Item& member){
-  FILE_DISPOSITION_INFO request{TRUE};
-  if(!SetFileInformationByHandle(member.handle.value,FileDispositionInfo,&request,sizeof(request)))return false;
-  // The kernel deletes this exact previously authenticated member on close.
+inline bool set_disposition(Item& member,bool remove) noexcept {
+  FILE_DISPOSITION_INFO request{static_cast<BOOLEAN>(remove)};
+  return SetFileInformationByHandle(member.handle.value,FileDispositionInfo,&request,sizeof(request))!=FALSE;
+}
+inline bool not_delete_pending(const Item& member) noexcept {
+  FILE_STANDARD_INFO info{};
+  return GetFileInformationByHandleEx(member.handle.value,FileStandardInfo,&info,sizeof(info))&&
+         !info.DeletePending;
+}
+inline bool close_marked(Item& member) noexcept {
   member.handle=Handle(INVALID_HANDLE_VALUE);
   const auto attrs=GetFileAttributesW(member.path.c_str());
   return attrs==INVALID_FILE_ATTRIBUTES&&GetLastError()==ERROR_FILE_NOT_FOUND;
+}
+enum class FileBatchOutcome { refused, removed, ambiguous };
+
+// Opening a DELETE handle is not sufficient: SEC_IMAGE may still reject the
+// disposition call itself. Mark all verified file handles before closing any
+// of them. If marking fails, clear every earlier mark while the handles are
+// still owned. Never describe an unconfirmed cancellation as safe retry.
+// This is not a crash-atomic filesystem transaction; a process interruption
+// or failure after irreversible close still retains the fail-closed policy.
+inline FileBatchOutcome dispose_files(std::vector<Item>& files) noexcept {
+  std::size_t marked=0;
+  for(;marked<files.size();++marked){
+    if(!set_disposition(files[marked],true)){
+      bool cleared=true;
+      // A failed call is not proof of a clear disposition. Inspect all
+      // handles below and cancel prior successful marks in reverse order.
+      for(auto n=marked;n>0;--n)
+        if(!set_disposition(files[n-1],false))cleared=false;
+      if(!not_delete_pending(files[marked])&&!set_disposition(files[marked],false))cleared=false;
+      for(const auto& item:files)
+        if(!not_delete_pending(item))cleared=false;
+      return cleared?FileBatchOutcome::refused:FileBatchOutcome::ambiguous;
+    }
+  }
+  // All file dispositions accepted. Close/verify each; preserve any
+  // still-held remainder (including manifest last) on a subsequent failure.
+  for(std::size_t i=0;i<files.size();++i){
+    if(close_marked(files[i]))continue;
+    for(auto n=files.size();n>i+1;--n)
+      (void)set_disposition(files[n-1],false);
+    return FileBatchOutcome::ambiguous;
+  }
+  return FileBatchOutcome::removed;
+}
+inline bool dispose(Item& member){
+  return set_disposition(member,true)&&close_marked(member);
 }
 }
 enum class CleanupOutcome { refused, cleaned, ambiguous };
@@ -86,9 +128,9 @@ enum class CleanupOutcome { refused, cleaned, ambiguous };
 // no user-data access, no journal deletion/turnover. A partial deletion is
 // manual recovery, never permission to retry against a damaged inventory.
 namespace cleanup_detail {
-// Internal implementation: production always uses dispose; hosted tests can
-// fail a subsequent disposition after a real first disposition succeeded.
-template<class RegistrationObserver,class Disposition>
+// Production always batches file marks; the explicitly injected hosted
+// disposition test still models failure after irreversible close.
+template<bool BatchFiles=false,class RegistrationObserver,class Disposition>
 CleanupOutcome cleanup_terminal_generation_impl(const hagemi::installer_root::InstallLease& lease,
     const hagemi::install_journal::Record& r,std::string_view trusted_previous,
     std::string_view trusted_incoming,RegistrationObserver&& observe_registration,
@@ -146,7 +188,23 @@ CleanupOutcome cleanup_terminal_generation_impl(const hagemi::installer_root::In
     files.push_back({manifest_path,std::move(*manifest_handle),0});
     std::sort(dirs.begin(),dirs.end(),[](const Item& a,const Item& b){return a.depth>b.depth;});
     attempted=true;
-    for(auto& item:files)if(!disposition(item))return CleanupOutcome::ambiguous;
+    if constexpr(BatchFiles){
+      const auto result=dispose_files(files);
+      if(result==FileBatchOutcome::ambiguous)return CleanupOutcome::ambiguous;
+      if(result==FileBatchOutcome::refused){
+        // Release the delete-capable handles, which exclude normal proof
+        // handles. Re-authenticate the entire prior generation and terminal
+        // state, not just the API cancellation return values.
+        files.clear();dirs.clear();target.reset();
+        auto after=inspect_all(*root,r);
+        const auto after_registration=observe_registration();
+        return after_registration&&*after_registration==*registration&&exact_journal(store,r)&&
+               recover(r,after.snapshot(*after_registration))==Recovery::cleanup_ready
+          ?CleanupOutcome::refused:CleanupOutcome::ambiguous;
+      }
+    }else{
+      for(auto& item:files)if(!disposition(item))return CleanupOutcome::ambiguous;
+    }
     for(auto& item:dirs)if(!disposition(item))return CleanupOutcome::ambiguous;
     Item obsolete_root{path,std::move(*target),0};
     if(!disposition(obsolete_root))return CleanupOutcome::ambiguous;
@@ -163,7 +221,7 @@ template<class RegistrationObserver>
 CleanupOutcome cleanup_terminal_generation(const hagemi::installer_root::InstallLease& lease,
     const hagemi::install_journal::Record& r,std::string_view trusted_previous,
     std::string_view trusted_incoming,RegistrationObserver&& observe_registration) noexcept {
-  return cleanup_detail::cleanup_terminal_generation_impl(lease,r,trusted_previous,trusted_incoming,
+  return cleanup_detail::cleanup_terminal_generation_impl<true>(lease,r,trusted_previous,trusted_incoming,
       std::forward<RegistrationObserver>(observe_registration),cleanup_detail::dispose);
 }
 } // namespace hagemi::installer_generation
