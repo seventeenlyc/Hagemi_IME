@@ -8,6 +8,7 @@
 #include "../HagemiRegistrationObserver.hpp"
 #include "installer_session/windows_runtime_ready_guard.hpp"
 #include "ordinary_runtime.hpp"
+#include "installer_generation/curated_profile.hpp"
 namespace session=hagemi::installer_session;
 namespace reg=hagemi::installer_registration_native;
 namespace fs=std::filesystem;
@@ -22,7 +23,11 @@ bool exact_entry(const session::WindowsRuntimeReadyGuard& proof){
   const auto* digest=proof.generation().held_manifest_digest();
   if(!active||!digest||*digest!=proof.ready().manifest_digest)return false;
   const auto& files=proof.generation().manifest().files;
-  if(files.size()!=91)return false; // fixed first-run generation contract only
+#ifdef HAGEMI_CURATED_FIRST_RUN
+  if(!hagemi::installer_generation::curated_profile::exact_dictionary(files))return false;
+#else
+  if(files.size()!=91)return false; // legacy launcher generation contract
+#endif
   for(const auto name:{"x64/HagemiIME-FirstRun.exe","x64/first_run/enable_installed_tip.ps1",
       "x64/first_run/initialize_rime_defaults.ps1","x64/first_run/ensure_user_tip.ps1",
       "x64/first_run/enable_user_tip_targeted.ps1","x64/first_run/user_tip_targeted_windows.ps1",

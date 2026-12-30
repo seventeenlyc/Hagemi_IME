@@ -40,6 +40,21 @@ def verified_profile(records: list[dict], first_run: bool, *, launcher_candidate
         payload.check_payload_counts(records)
 
 
+CURATED_SCHEMA = "x64/data/luna_pinyin.schema.yaml"
+CURATED_PACK = "x64/data/hagemi_modern_curated.dict.yaml"
+CURATED_PINS = {
+    CURATED_SCHEMA: (2842, "bffe5927ffe6eb295ada3833c6bea74136c5f2ce8428a1d655658f69fc9ee2f0"),
+    CURATED_PACK: (7066, "e5963640d819465237f63344caff1a9c56435ccb39bd45cdcb1d366624452f72"),
+}
+
+def verified_curated_profile(records: list[dict]) -> None:
+    payload.serialize(records)
+    rows = {r["target_path"]: (r["size_bytes"], r["sha256"]) for r in records}
+    if len(records) != 92 or any(rows.get(k) != v for k, v in CURATED_PINS.items()):
+        raise ValueError("exact curated dictionary resources required")
+    verified_profile([r for r in records if r["target_path"] != CURATED_PACK],
+                     False, launcher_candidate=True)
+
 def quote_rc(path: Path) -> str:
     # The output directory and source paths are validated by the existing
     # staging audit. For RC, use absolute slash paths, reject metacharacters.
@@ -49,19 +64,23 @@ def quote_rc(path: Path) -> str:
     return '"' + value.replace('\\', '/') + '"'
 
 def emit(source: Path, destination: Path, *, first_run: bool = False,
-         launcher_manifest: str | None = None, owner_launcher_manifest: str | None = None) -> None:
+         launcher_manifest: str | None = None, owner_launcher_manifest: str | None = None, curated_manifest: str | None = None) -> None:
     owner_launcher_candidate = owner_launcher_manifest is not None
     hosted_launcher_candidate = launcher_manifest is not None
     launcher_candidate = hosted_launcher_candidate or owner_launcher_candidate
-    if hosted_launcher_candidate and owner_launcher_candidate:
+    curated_candidate = curated_manifest is not None
+    if sum((hosted_launcher_candidate, owner_launcher_candidate, curated_candidate)) > 1:
         raise ValueError("hosted and owner launcher resource profiles are mutually exclusive")
-    selected = owner_launcher_manifest if owner_launcher_candidate else launcher_manifest
-    if launcher_candidate and (first_run or not re.fullmatch(r"[0-9a-f]{64}", selected)
+    selected = curated_manifest if curated_candidate else owner_launcher_manifest if owner_launcher_candidate else launcher_manifest
+    if (launcher_candidate or curated_candidate) and (first_run or not re.fullmatch(r"[0-9a-f]{64}", selected)
                                or selected in {FIRST_RUN_MANIFEST, payload.REGISTERED_MANIFEST}):
         raise ValueError("explicit independently produced launcher manifest required")
-    expected = selected if launcher_candidate else FIRST_RUN_MANIFEST if first_run else payload.REGISTERED_MANIFEST
+    expected = selected if (launcher_candidate or curated_candidate) else FIRST_RUN_MANIFEST if first_run else payload.REGISTERED_MANIFEST
     raw, records = payload.read_manifest(source, expected)
-    verified_profile(records, first_run, launcher_candidate=launcher_candidate)
+    if curated_candidate:
+        verified_curated_profile(records)
+    else:
+        verified_profile(records, first_run, launcher_candidate=launcher_candidate)
     if payload.digest(raw) != expected:
         raise ValueError("unexpected registered manifest")
     destination.mkdir(parents=False, exist_ok=False)
@@ -82,28 +101,32 @@ def emit(source: Path, destination: Path, *, first_run: bool = False,
         f'inline constexpr std::string_view manifest_digest="{expected}";',
         f"inline constexpr bool hosted_launcher_candidate={str(hosted_launcher_candidate).lower()};",
         f"inline constexpr bool owner_launcher_candidate={str(owner_launcher_candidate).lower()};",
+        *(["inline constexpr bool curated_hosted_candidate=true;"] if curated_candidate else []),
         f"inline constexpr unsigned manifest_id={MANIFEST_ID};",
         f"inline constexpr std::array<Entry,{len(records)}> entries{{{{",
         *rows, "}};", "}", "",
     ]
     (destination / "payload_resources.hpp").write_text("\n".join(header),encoding="ascii",newline="\n")
     (destination / "payload.rc").write_text("\n".join(resources)+"\n",encoding="utf-8",newline="\n")
-    print(f"Embedded setup resource table: {len(records)}/{91 if launcher_candidate else 89 if first_run else 85} plus manifest; digest {expected}")
+    print(f"Embedded setup resource table: {len(records)}/{92 if curated_candidate else 91 if launcher_candidate else 89 if first_run else 85} plus manifest; digest {expected}")
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--verified-payload",type=Path,required=True)
     parser.add_argument("--output",type=Path,required=True)
-    parser.add_argument("--profile", choices=("historical", "first-run-candidate", "hosted-launcher-candidate", "owner-launcher-candidate"), default="historical")
+    parser.add_argument("--profile", choices=("historical", "first-run-candidate", "hosted-launcher-candidate", "owner-launcher-candidate", "curated-hosted-candidate"), default="historical")
     parser.add_argument("--expected-launcher-manifest")
     parser.add_argument("--expected-owner-launcher-manifest")
+    parser.add_argument("--expected-curated-manifest")
     args=parser.parse_args()
+    if (args.profile == "curated-hosted-candidate") != (args.expected_curated_manifest is not None):
+        parser.error("curated hosted mode requires separately supplied exact digest")
     if (args.profile == "hosted-launcher-candidate") != (args.expected_launcher_manifest is not None):
         parser.error("hosted launcher mode requires a separately supplied exact manifest digest")
     if (args.profile == "owner-launcher-candidate") != (args.expected_owner_launcher_manifest is not None):
         parser.error("owner launcher mode requires a separately supplied exact manifest digest")
     emit(args.verified_payload,args.output,first_run=args.profile=="first-run-candidate",
-         launcher_manifest=args.expected_launcher_manifest, owner_launcher_manifest=args.expected_owner_launcher_manifest)
+         launcher_manifest=args.expected_launcher_manifest, owner_launcher_manifest=args.expected_owner_launcher_manifest, curated_manifest=args.expected_curated_manifest)
 
 if __name__ == "__main__":
     main()

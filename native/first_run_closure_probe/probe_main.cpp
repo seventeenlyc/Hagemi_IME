@@ -8,6 +8,7 @@
 #include "../HagemiRegistrationObserver.hpp"
 #include "../first_run/ordinary_runtime.hpp"
 #include "installer_session/windows_runtime_ready_guard.hpp"
+#include "installer_generation/curated_profile.hpp"
 #ifndef HAGEMI_HOSTED_FIRST_RUN_CLOSURE
 #error Hosted fixture only
 #endif
@@ -70,7 +71,12 @@ int wmain(int argc,wchar_t** argv){
   if(!proof)return 11;
   const auto* active=proof->generation().held_root_path();
   const auto* digest=proof->generation().held_manifest_digest();
-  if(!active||!digest||*digest!=expected||proof->generation().manifest().files.size()!=91)return 12;
+  if(!active||!digest||*digest!=expected)return 12;
+#ifdef HAGEMI_CURATED_FIRST_RUN
+  if(!hagemi::installer_generation::curated_profile::exact_dictionary(proof->generation().manifest().files))return 12;
+#else
+  if(proof->generation().manifest().files.size()!=91)return 12;
+#endif
   if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 13;
   struct Uninit{~Uninit(){CoUninitialize();}} uninit;
   reg::WindowsRegistrationObserver observer(*active);

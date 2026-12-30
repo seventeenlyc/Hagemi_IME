@@ -1,5 +1,5 @@
 # Hosted disposable standard account only. This script never ships in the payload.
-param([Parameter(Mandatory=$true)][ValidateSet('fresh','existing')][string]$Scenario)
+param([Parameter(Mandatory=$true)][ValidateSet('fresh','existing')][string]$Scenario,[switch]$CuratedHosted)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if(-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5){throw 'x64 PS5.1 required'}
@@ -38,13 +38,23 @@ function Read-ReadyPid {
     throw "Actual service readiness failed: $LASTEXITCODE"
 }
 function SnapshotJson {Get-TargetedTipSnapshotJson (Get-HagemiFullLanguageSnapshot)}
+function Assert-CuratedCompiled {
+    if(-not $CuratedHosted){return}
+    $schema=Join-Path $profile 'build/luna_pinyin.schema.yaml'
+    $table=Join-Path $profile 'build/hagemi_modern_curated.table.bin'
+    foreach($p in @($schema,$table)){
+        $item=Get-Item -LiteralPath $p -Force
+        if($item.PSIsContainer -or $item.Length -le 0 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Missing or invalid compiled curated data'}
+    }
+    if([IO.File]::ReadAllText($schema) -cnotmatch '(?m)^\s*-\s+hagemi_modern_curated\s*$'){throw 'Deployed schema does not opt into curated pack'}
+}
 function Assert-State {
     $s=Get-Content -LiteralPath $state -Raw | ConvertFrom-Json
     if($s.schema_version -ne 1 -or $s.status -cne 'ready_at_check' -or $s.manifest_sha256 -cne $expectedDigest){throw 'Actual first-run state mismatch'}
 }
 try{
     & $probe --present
-    if($LASTEXITCODE -ne 0){throw "Protected 91 generation not recognized: $LASTEXITCODE"}
+    if($LASTEXITCODE -ne 0){throw "Protected generation not recognized: $LASTEXITCODE"}
     if((Test-Path -LiteralPath $profile) -or (Test-Path -LiteralPath $state)){throw 'Disposable profile is not fresh'}
     $stage=32
     . (Join-Path $runtime 'first_run/enable_user_tip_targeted.ps1')
@@ -105,12 +115,14 @@ try{
     Assert-State
     if((SnapshotJson) -cne $expectedJson){throw 'Actual first-run changed unrelated language/default metadata'}
     Assert-PreservedProfile
+    Assert-CuratedCompiled
     $firstPid=Read-ReadyPid
     $stage=35
     Run-Owned $launcher '' 100000
     Assert-State
     if((Read-ReadyPid) -ne $firstPid -or (SnapshotJson) -cne $expectedJson){throw 'First-run retry failed idempotent TIP and resident service reuse'}
     Assert-PreservedProfile
+    Assert-CuratedCompiled
     $stage=36
     # Force a genuine deployment rather than accepting exit code alone.
     # Only the disposable user's UI config is intentionally edited; the
@@ -138,6 +150,7 @@ try{
     }
     if(-not $resumed -or (SnapshotJson) -cne $expectedJson){throw 'Actual maintenance did not restore the same ready service and TIP'}
     Assert-PreservedProfile
+    Assert-CuratedCompiled
     # Outer parent job cleanup terminates only this owned test tree and
     # confirms its descendants exited before uninstalling.
     exit 0
