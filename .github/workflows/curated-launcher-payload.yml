@@ -1,0 +1,157 @@
+name: Hosted 92-member curated launcher candidate staging (no distribution)
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-101-CURATED-LAUNCHER-PAYLOAD"]
+    paths:
+      - ".github/workflows/curated-launcher-payload.yml"
+      - "scripts/prepare_curated_launcher_payload.py"
+      - "scripts/project_modern_dictionary.py"
+      - "tests/test_prepare_curated_launcher_payload.py"
+      - "docs/CURATED_LAUNCHER_PAYLOAD.md"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/curated-launcher-payload.yml"
+      - "scripts/prepare_curated_launcher_payload.py"
+      - "scripts/project_modern_dictionary.py"
+      - "tests/test_prepare_curated_launcher_payload.py"
+      - "docs/CURATED_LAUNCHER_PAYLOAD.md"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  closure:
+    if: github.ref == 'refs/heads/ai/HAGEMI-IME-101-CURATED-LAUNCHER-PAYLOAD' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ai/HAGEMI-IME-101-CURATED-LAUNCHER-PAYLOAD')
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      BASE_SHA: b7e5eeaae721dbf85fc045feedec6fe3d499d24a18d538d3c87ed52585252f90
+      PREVIEW_SHA256: 7ee9c19e06bb908fcbe190eebe9a9f8de38a4ba1fdff9c25a19e01723d84fe58
+    steps:
+      - name: Checkout exact review code and two exact same-source runtime and canonical trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          test "${#PREVIEW_SHA256}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          runtime="$RUNNER_TEMP/hagemi-087-runtime"
+          git init --object-format=sha256 "$runtime"
+          git -C "$runtime" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$runtime" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$runtime" checkout --detach FETCH_HEAD
+          test "$(git -C "$runtime" rev-parse HEAD)" = "$BASE_SHA"
+          source="$RUNNER_TEMP/hagemi-087-canonical"
+          git init --object-format=sha256 "$source"
+          git -C "$source" config core.autocrlf false
+          git -C "$source" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$source" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$source" checkout --detach FETCH_HEAD
+          test "$(git -C "$source" rev-parse HEAD)" = "$BASE_SHA"
+          test -z "$(git -C "$source" status --porcelain --untracked-files=all)"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Pure transformation and embedded profile regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/test_prepare_first_run_payload.py
+          python -O tests/test_prepare_first_run_payload.py
+          python tests/test_prepare_first_run_launcher_payload.py
+          python -O tests/test_prepare_first_run_launcher_payload.py
+          python tests/test_embedded_payload_profile.py
+          python -O tests/test_embedded_payload_profile.py
+          python tests/test_owner_launcher_retention.py
+          python -O tests/test_owner_launcher_retention.py
+          python tests/test_prepare_curated_launcher_payload.py
+          python -O tests/test_prepare_curated_launcher_payload.py
+      - name: Download exact main preview from independently verified hosted run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: preview-b7e5eeaae721dbf85fc045feedec6fe3d499d24a18d538d3c87ed52585252f90
+          run-id: 52840291447
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-087-archive
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Build exact same-source launcher and independently verify actual 91-member staging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=Join-Path $env:RUNNER_TEMP 'hagemi-087-canonical'
+          $runtime=Join-Path $env:RUNNER_TEMP 'hagemi-087-runtime'
+          $build=Join-Path $env:RUNNER_TEMP 'hagemi-087-launcher'
+          $zip=Join-Path $env:RUNNER_TEMP 'hagemi-087-archive/HagemiIME-preview-b7e5eeaae721-windows-x86-x64.zip'
+          if((Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant() -cne $env:PREVIEW_SHA256){throw 'Pinned runtime ZIP mismatch'}
+          cmake -S (Join-Path $source 'native/first_run') -B $build -A x64 -DHAGEMI_FIRST_RUN_CANDIDATE=ON -DHAGEMI_FIRST_RUN_HOSTED_TESTS=OFF
+          if($LASTEXITCODE -ne 0){throw 'Launcher configure failed'}
+          cmake --build $build --config Release --target hagemi_first_run --parallel 2
+          if($LASTEXITCODE -ne 0){throw 'Launcher compilation failed'}
+          $exe=Join-Path $build 'Release/HagemiIME-FirstRun.exe'
+          if(Test-Path -LiteralPath (Join-Path $build 'Release/first_run_profile_tree_test.exe')){throw 'Test fixture unexpectedly built'}
+          if((git -C $source rev-parse HEAD) -cne $env:BASE_SHA -or $LASTEXITCODE -ne 0){throw 'Source changed'}
+          $st=git -C $source status --porcelain --untracked-files=all
+          if($LASTEXITCODE -ne 0 -or $st){throw 'Canonical source not clean'}
+          $exeDigest=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $out=Join-Path $env:RUNNER_TEMP 'hagemi-087-payload'
+          $result=python scripts/prepare_first_run_launcher_payload.py --zip $zip --zip-sha256 $env:PREVIEW_SHA256 --commit $env:BASE_SHA --runtime-repo $runtime --source-repo $source --launcher $exe --launcher-sha256 $exeDigest --destination $out
+          if($LASTEXITCODE -ne 0){throw 'Actual candidate staging failed'}
+          $report=$result | ConvertFrom-Json
+          $manifest=Join-Path $out 'generation.manifest'
+          $digest=(Get-FileHash -LiteralPath $manifest).Hash.ToLowerInvariant()
+          if($report.scope -cne 'first_run_launcher_candidate_staging_only' -or $report.commit -cne $env:BASE_SHA -or
+             $report.runtime_zip_sha256 -cne $env:PREVIEW_SHA256 -or $report.asset_count -ne 91 -or $report.runtime_asset_count -ne 85 -or
+             $report.first_run_modules.Count -ne 5 -or $report.launcher.sha256 -cne $exeDigest -or $report.launcher.pe.arch -cne 'x64' -or
+             $report.candidate_manifest_sha256 -cne $digest -or $report.production_release_ready -isnot [bool] -or $report.production_release_ready -or
+             $report.public_release_allowed -isnot [bool] -or $report.public_release_allowed -or
+             $report.installer_executed -isnot [bool] -or $report.installer_executed -or
+             $report.first_run_executed -isnot [bool] -or $report.first_run_executed){throw 'Actual candidate provenance mismatch'}
+          foreach($m in $report.first_run_modules){
+            if((Get-FileHash -LiteralPath (Join-Path $source $m.source_path)).Hash.ToLowerInvariant() -cne $m.sha256 -or
+               (Get-FileHash -LiteralPath (Join-Path $out $m.target_path)).Hash.ToLowerInvariant() -cne $m.sha256){throw 'Candidate module readback mismatch'}
+          }
+          if((Get-FileHash -LiteralPath (Join-Path $out $report.launcher.target_path)).Hash.ToLowerInvariant() -cne $exeDigest -or
+             @(Get-ChildItem -LiteralPath $out -File -Recurse -Force).Count -ne 92){throw 'Candidate inventory readback mismatch'}
+          Copy-Item -LiteralPath $manifest -Destination (Join-Path $root 'generation.manifest')
+          [IO.File]::WriteAllText((Join-Path $root 'staging.json'),$result+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+          Write-Host "Actual 91/91 same-generation staged payload digest $digest; launcher $exeDigest"
+      - name: Download independent exact 69-data projection evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: hagemi-rime-curated-projection-8be047c68738ac2f3e041c2c4dc9b28fa77303f3052af9f21051e618246248b9
+          run-id: 52841056542
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-101-projection
+      - name: Stage 92-member curated candidate without installer build or execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence'
+          $old=Get-Content -LiteralPath (Join-Path $root 'staging.json') -Raw | ConvertFrom-Json
+          $result=python scripts/prepare_curated_launcher_payload.py
+          if($LASTEXITCODE -ne 0){throw 'Curated candidate staging failed'}
+          $report=$result | ConvertFrom-Json
+          $out=Join-Path $env:RUNNER_TEMP 'hagemi-101-curated-payload'
+          if($report.scope -cne 'hosted_curated_launcher_payload_staging_only' -or $report.review_commit -cne $env:GITHUB_SHA -or
+             $report.baseline_manifest_sha256 -cne $old.candidate_manifest_sha256 -or
+             $report.runtime_source_commit -cne $env:BASE_SHA -or $report.runtime_zip_sha256 -cne $env:PREVIEW_SHA256 -or
+             $report.projection_sha256 -cne 'a87428bf8f07c231f06a1be3536d82866bf518766837271e36efbf959da6351e' -or
+             $report.asset_count -ne 92 -or $report.data_count -ne 69 -or $report.unchanged_member_count -ne 90 -or
+             @(Get-ChildItem -LiteralPath $out -File -Recurse -Force).Count -ne 93 -or
+             (Get-FileHash -LiteralPath (Join-Path $out 'generation.manifest')).Hash.ToLowerInvariant() -cne $report.candidate_manifest_sha256){throw 'Curated candidate evidence mismatch'}
+          foreach($flag in @('installer_created','installer_executed','first_run_executed','production_release_ready','public_release_allowed')){
+            if($report.$flag -isnot [bool] -or $report.$flag){throw 'Candidate scope mismatch'}
+          }
+          Write-Host "Actual curated 92/92 staged; 90 unchanged, 1 schema replaced and 1 pack added; digest $($report.candidate_manifest_sha256)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: curated-launcher-staging-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/hagemi-087-evidence
+          if-no-files-found: error
+          retention-days: 7
