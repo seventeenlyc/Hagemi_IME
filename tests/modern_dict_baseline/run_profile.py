@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 from run_hosted import REPO, digest, inventory, plain, require
 from run_ab import PACK, SOURCE, TABLE, base_words, create_pack, load_curated, sha
@@ -43,6 +44,9 @@ def parse_phase(stdout, stderr, phase, target=None):
     require((2 <= before <= 10 and commits == 30) if phase == "train" else
             (before == commits == 0), "Unexpected training activity")
     logs = "\n".join(stderr.decode("utf-8", errors="replace").splitlines())
+    require(logs.splitlines().count("PROFILE_SCHEMA_PACKS=" + ("1" if phase == "pack" else "0")) == 1 and
+            sum(line.startswith("PROFILE_SCHEMA_PACKS=") for line in logs.splitlines()) == 1,
+            "Deployed schema pack evidence missing or contradictory")
     loaded = re.search(r"loaded pack: " + re.escape(PACK) + r"[^\S\r\n]*$", logs, re.MULTILINE) is not None
     require(loaded == (phase == "pack"), "Pack loading state contradicts phase")
     if phase == "pack":
@@ -52,7 +56,7 @@ def parse_phase(stdout, stderr, phase, target=None):
         for error in ("failed to build pack: " + PACK, "dropping entry '", "invalid syllable in dictionary entry"):
             require(error not in logs, "Pack compilation rejected input")
     return dict(target=word, before=before, commits=commits, learned_rank=learned,
-                modern_rank=modern, legacy_rank=legacy, pack_loaded=loaded)
+                modern_rank=modern, legacy_rank=legacy, pack_loaded=loaded, deployed_pack_count=int(loaded))
 
 
 def check_profile(root):
@@ -66,6 +70,33 @@ def check_profile(root):
     table = paths.get("build/luna_pinyin.table.bin")
     require(table and table[0] > 0, "Missing main table")
     return table, len(db), paths.get("build/" + TABLE)
+
+
+def require_stale_pack(expected, actual):
+    require(expected is not None and expected[0] > 0 and actual == expected,
+            "Previously compiled pack missing or changed")
+
+
+def write_schema_revision(source, compiled, content):
+    # Rime 1.19.0 checks second-granularity source timestamps. Advance
+    # by actually waiting; never set a future mtime or fake build evidence.
+    plain(source)
+    plain(compiled)
+    last = max(int(source.stat().st_mtime), int(compiled.stat().st_mtime))
+    deadline = time.monotonic() + 10
+    while int(time.time()) <= last:
+        require(time.monotonic() < deadline, "Schema revision timestamp did not advance")
+        time.sleep(0.1)
+    source.write_bytes(content)
+    require(int(source.stat().st_mtime) > last, "Schema revision timestamp not distinct")
+
+
+def require_rejection(root, binary, args, diagnostic):
+    invalid = subprocess.run([str(root / binary.name), *args], cwd=root,
+                             capture_output=True, timeout=10, check=False)
+    require(invalid.returncode == 2 and not invalid.stdout and
+            invalid.stderr.decode("utf-8", errors="replace").strip() == "profile error: " + diagnostic,
+            "Expected exact probe entry rejection")
 
 
 def main():
@@ -96,10 +127,15 @@ def main():
     shutil.copyfile(binary, root / binary.name)
     shutil.copyfile(dll, root / dll.name)
     require(digest(root / dll.name) == dll_hash and digest(root / binary.name) == binary_hash, "Staged binary mismatch")
-    for args in ((str(root / "shared"), "base"), (str(root), "unrecognized")):
-        invalid = subprocess.run([str(root / binary.name), *args], cwd=root,
-                                 capture_output=True, timeout=10, check=False)
-        require(invalid.returncode == 2 and not invalid.stdout, "Unsafe probe entry accepted")
+    require_rejection(root, binary, (str(root / "shared"), "base"), "Unexpected fixture root.")
+    require_rejection(root, binary, (str(root), "unrecognized"), "Unknown phase.")
+    # Exact same otherwise valid fixture, but invalid marker, in train phase
+    # (no existing userdb required); a later missing-db failure cannot pass.
+    (root / "fixture.marker").write_bytes(b"wrong-marker\n")
+    try:
+        require_rejection(root, binary, (str(root), "train"), "Unexpected fixture root.")
+    finally:
+        (root / "fixture.marker").write_bytes(MARKER)
     require(inventory(user) == {k: (len(v), sha(v)) for k, v in SEEDS.items()},
             "Rejection mutated user fixture")
     schema = (shared / SCHEMA).read_bytes()
@@ -108,9 +144,11 @@ def main():
     results = {}
     target = None
     main_table = None
+    previous_pack = None
+    compiled_schema = user / "build" / SCHEMA
     for phase in ("train", "base", "pack", "rollback"):
         if phase == "pack":
-            (shared / SCHEMA).write_bytes(enabled)
+            write_schema_revision(shared / SCHEMA, compiled_schema, enabled)
             with (shared / SOURCE).open("xb") as out:
                 out.write(pack)
             expected[SCHEMA] = len(enabled), sha(enabled)
@@ -118,7 +156,8 @@ def main():
         elif phase == "rollback":
             # Restore exact original schema; leave compiled pack/source in sandbox,
             # demonstrating they cannot be loaded solely by being present on disk.
-            (shared / SCHEMA).write_bytes(schema)
+            require_stale_pack(previous_pack, inventory(user / "build").get(TABLE))
+            write_schema_revision(shared / SCHEMA, compiled_schema, schema)
             expected[SCHEMA] = source[SCHEMA]
         require(inventory(shared) == expected, "Unexpected shared inputs before phase")
         proc = subprocess.run([str(root / binary.name), str(root), phase], cwd=root,
@@ -133,7 +172,11 @@ def main():
         if main_table is None:
             main_table = table
         require(table == main_table, "Main dictionary table changed")
-        require(phase != "pack" or (pack_table and pack_table[0] > 0), "Pack table missing")
+        if phase == "pack":
+            require(pack_table is not None and pack_table[0] > 0, "Pack table missing")
+            previous_pack = pack_table
+        elif phase == "rollback":
+            require_stale_pack(previous_pack, pack_table)
         require(phase not in ("train", "base") or pack_table is None, "Unexpected baseline pack table")
         require(inventory(shared) == expected and digest(root / dll.name) == dll_hash and
                 digest(root / binary.name) == binary_hash, "Probe mutated shared input")

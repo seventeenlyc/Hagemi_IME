@@ -226,6 +226,20 @@ int wmain(int argc, wchar_t* argv[]) {
     if (!api->start_maintenance(True)) throw std::runtime_error("Cannot launch deployment.");
     api->join_maintenance_thread();
     if (!evidence.complete()) throw std::runtime_error("Deployment terminal evidence missing.");
+    // Read the actually deployed schema through Rime, not the editable source file.
+    RimeConfig config = {};
+    if (!RIME_API_AVAILABLE(api, config_list_size) || !api->schema_open(kSchemaId, &config))
+      throw std::runtime_error("Cannot read deployed schema.");
+    const auto count = api->config_list_size(&config, "translator/packs");
+    char pack_name[128] = {};
+    const bool entry = api->config_get_string(&config, "translator/packs/@0", pack_name, sizeof pack_name);
+    if (!api->config_close(&config))
+      throw std::runtime_error("Schema close failed.");
+    const bool packed = phase == L"pack";
+    if ((packed && (count != 1 || !entry || std::strcmp(pack_name, "hagemi_modern_experimental") != 0)) ||
+        (!packed && (count != 0 || entry)))
+      throw std::runtime_error("Deployed schema pack configuration mismatch.");
+    std::cerr << "PROFILE_SCHEMA_PACKS=" << count << '\n';
     std::string word;
     int before = 0, commits = 0;
     if (train) {

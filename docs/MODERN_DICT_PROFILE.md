@@ -13,7 +13,10 @@ that fixture, with linked directories and files refused. All data is synthetic.
    leaving the user's three custom configuration files untouched. Require actual pack build/load,
    modern control `智能体` Top-1, existing learned and legacy controls Top-1.
 5. Restore the original shared schema, redeploy the same user profile with stale pack files left
-   inside the fixture and require no pack load, modern control baseline miss, learned and legacy Top-1.
+   inside the fixture and require the previously compiled pack table size and SHA-256 remain unchanged
+   before and after rollback, deployed schema pack list empty, no pack load, modern control baseline
+   miss, learned and legacy Top-1. At each schema revision wait for a distinct actual filesystem
+   timestamp, and inspect the deployed schema through Rime (one exact pack when enabled, zero otherwise).
 
 Use the same 68 pinned native static data files, exact DLL and unchanged main dictionary table.
 The profile database must be persistent and nonempty; its bytes can legitimately change when
