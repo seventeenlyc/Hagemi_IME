@@ -29,3 +29,8 @@ if(MSVC)
 else()
   target_compile_options(hagemi_baseline_probe PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+add_executable(hagemi_profile_probe profile_probe.cpp)
+target_include_directories(hagemi_profile_probe PRIVATE "${LIBRIME_INCLUDE_DIR}")
+target_link_libraries(hagemi_profile_probe PRIVATE "${LIBRIME_LIBRARY}")
+target_compile_options(hagemi_profile_probe PRIVATE /W4 /utf-8)

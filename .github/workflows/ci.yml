@@ -363,6 +363,26 @@ jobs:
           path: ${{ runner.temp }}/hagemi-rime-ab-evidence/
           if-no-files-found: error
           retention-days: 7
+      - name: Real Rime synthetic persistent profile and pack rollback (hosted-only)
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 12
+        env:
+          HAGEMI_PROFILE_HOSTED: "1"
+        run: |
+          python tests/modern_dict_baseline/test_profile.py
+          if ($LASTEXITCODE -ne 0) { throw 'Profile contract failed' }
+          python -O tests/modern_dict_baseline/test_profile.py
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized profile contract failed' }
+          python tests/modern_dict_baseline/run_profile.py
+          if ($LASTEXITCODE -ne 0) { throw 'Actual synthetic profile evidence failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.environment == 'github-hosted'
+        with:
+          name: hagemi-rime-profile-${{ github.sha }}
+          path: ${{ runner.temp }}/hagemi-rime-profile-evidence/
+          if-no-files-found: error
+          retention-days: 7
       - name: Synthetic native D2D same-window shelf smoke
         if: runner.environment == 'github-hosted'
         shell: pwsh
