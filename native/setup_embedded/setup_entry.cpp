@@ -56,12 +56,51 @@ bool terminal_done(session::LeasedBackend& backend,const Record& rec,Phase expec
   return evidence&&recover(rec,*evidence)==Recovery::done;
 }
 bool drive(session::LeasedBackend& backend){
+#ifndef HAGEMI_TRIAL_HOSTED_TEST
+  // Hosted-only fault injection. Hold the authentic retired DLL after a
+  // committed remove but before the real cleanup preflight. This branch is
+  // compiled out of the owner trial and cannot change the target.
+  const bool hold_retired=native::getenv_w(L"HAGEMI_HOSTED_SETUP_HOLD_RETIRED_DLL")==L"1";
+#endif
   for(unsigned tick=0;tick<64;++tick){
+#ifndef HAGEMI_TRIAL_HOSTED_TEST
+    if(hold_retired){
+      const auto current=backend.read();
+      if(current.record&&current.record->operation==Operation::remove&&
+         current.record->phase==Phase::committed&&
+         current.record->previous_digest==se::generated::manifest_digest&&
+         current.record->incoming_digest=="-"){
+        const auto observed=backend.observe(*current.record);
+        if(!observed||recover(*current.record,*observed)!=Recovery::cleanup_ready)throw std::runtime_error("hosted retired DLL fixture state");
+        auto parent=session::ProgramFilesParent::open();
+        if(!parent)throw std::runtime_error("hosted retired DLL fixture parent");
+        se::Handle hold(CreateFileW((parent->path()/L"HagemiIME"/L"parked"/L"x64"/L"HagemiIMEx64.dll").c_str(),
+                        GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+        if(!hold.valid())throw std::runtime_error("hosted retired DLL fixture hold");
+        std::cout<<"Hosted fixture holds authentic retired x64 DLL without delete sharing\n";
+        // A failed preflight must leave the exact terminal evidence intact.
+        const auto result=txn::advance(backend);
+        return result==txn::TickResult::done;
+      }
+    }
+#endif
     const auto r=txn::advance(backend);
     if(r==txn::TickResult::done)return true;
     if(r!=txn::TickResult::progressed)return false;
   }
   return false;
+}
+// Only an exact, fully observed committed removal may recover a refused
+// cleanup. A partial inventory (including a disposition failure mid-delete)
+// stays blocked; no journal mutation, arbitrary path, or direct deletion.
+bool committed_remove_cleanup_pending(session::LeasedBackend& backend,const Record& record,
+                                      std::string_view digest){
+  if(record.operation!=Operation::remove||record.phase!=Phase::committed||
+     record.previous_digest!=digest||record.incoming_digest!="-"||
+     !txn::matches(backend.read(),record))return false;
+  const auto observed=backend.observe(record);
+  return observed&&recover(record,*observed)==Recovery::cleanup_ready&&
+         txn::matches(backend.read(),record);
 }
 Exit finish_new_transaction(session::LeasedBackend& backend,const Record& initial){
   if(drive(backend)){
@@ -72,6 +111,8 @@ Exit finish_new_transaction(session::LeasedBackend& backend,const Record& initia
   // Only a transaction this invocation actually began can request rollback.
   // A poisoned/unobservable state is deliberately not retried or erased.
   const auto r=backend.read();
+  if(r.record&&r.record->nonce==initial.nonce&&initial.operation==Operation::remove&&
+     committed_remove_cleanup_pending(backend,*r.record,initial.previous_digest))return Exit::cleanup_pending;
   if(!r.record||r.record->nonce!=initial.nonce||txn::request_rollback(backend)!=txn::TickResult::progressed||
      !drive(backend))return Exit::blocked;
   const auto terminal=backend.read();
@@ -109,6 +150,14 @@ Exit install(const session::ProgramFilesParent& parent,const se::Manifest& manif
       return backend->publish_runtime_ready(*old.record)?Exit::ok:Exit::blocked;
     }
     if(*retained!="-")return Exit::blocked; // no unproven prior version upgrade
+    // Refuse an uncleared terminal layout before extracting a new source.
+    // The new embedded digest is not independent trust for an old parked
+    // image. Only the matching old uninstall entry may finish its cleanup.
+    const auto root=parent.path()/L"HagemiIME";
+    for(const auto leaf:{L"active",L"parked",L"staged",L".incoming-copy"}){
+      if(GetFileAttributesW((root/leaf).c_str())!=INVALID_FILE_ATTRIBUTES||
+         GetLastError()!=ERROR_FILE_NOT_FOUND)return Exit::blocked;
+    }
     if(!source_cleared(parent,*old.record,manifest))return Exit::cleanup_pending;
   }
   const auto id=nonce();if(!id)return Exit::blocked;
@@ -217,8 +266,17 @@ Exit uninstall(const session::ProgramFilesParent& parent,const se::Manifest& man
   const auto retained=terminal_active_digest(*old.record);
   if(!retained)return Exit::blocked;
   if(*retained=="-"){
-    if(!terminal_done(*backend,*old.record,Phase::committed))return Exit::blocked;
-    if(!source_cleared(parent,*old.record,manifest))return Exit::cleanup_pending;
+    // A retry uses the OLD exact embedded image, not a new installer or a
+    // digest taken from an untrusted journal. No recovery on drifted state.
+    const auto& record=*old.record;
+    if(record.operation!=Operation::remove||record.phase!=Phase::committed||
+       record.previous_digest!=digest||record.incoming_digest!="-")return Exit::blocked;
+    if(!source_cleared(parent,record,manifest))return Exit::cleanup_pending;
+    if(committed_remove_cleanup_pending(*backend,record,digest)){
+      if(txn::advance(*backend)!=txn::TickResult::done)
+        return committed_remove_cleanup_pending(*backend,record,digest)?Exit::cleanup_pending:Exit::blocked;
+    }
+    if(!terminal_done(*backend,record,Phase::committed))return Exit::blocked;
     return backend->publish_runtime_ready(*old.record)?Exit::ok:Exit::blocked;
   }
   if(*retained!=digest)return Exit::blocked;

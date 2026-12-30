@@ -28,7 +28,7 @@ $weaselRoot=Join-Path $program 'Rime'
 $weaselMarker=Join-Path $weaselRoot 'weasel-0.18.0/fixture-keep.txt'
 $userRoot=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)) 'HagemiIME'
 $userMarker=Join-Path $userRoot 'Rime/fixture-keep.txt'
-function Invoke-Setup([string[]]$SetupArgs,[int]$Expected=0){
+function Invoke-Setup([string[]]$SetupArgs,[int[]]$Expected=@(0),[switch]$PassThru){
   $start=[Diagnostics.ProcessStartInfo]::new()
   $start.FileName=(Resolve-Path -LiteralPath $Setup).Path
   $start.WorkingDirectory=Split-Path $start.FileName
@@ -39,7 +39,8 @@ function Invoke-Setup([string[]]$SetupArgs,[int]$Expected=0){
     if(-not $process.WaitForExit(180000)){
       $process.Kill();$process.WaitForExit();throw "Owned hosted setup timed out: $SetupArgs"
     }
-    if($process.ExitCode -ne $Expected){throw "Setup $SetupArgs exit $($process.ExitCode) expected $Expected"}
+    if($process.ExitCode -notin $Expected){throw "Setup $SetupArgs exit $($process.ExitCode) expected $Expected"}
+    if($PassThru){return $process.ExitCode}
   }finally{$process.Dispose()}
 }
 function Assert-Registration([bool]$Installed){
@@ -90,7 +91,8 @@ function Assert-Sentinels {
     throw 'Unrelated product/user sentinel changed'
   }
 }
-function Assert-Payload([bool]$Ready=$true) {
+function Assert-Payload([bool]$Ready=$true,[string]$Slot=$active) {
+  $active=$Slot
   if((Get-FileHash -LiteralPath (Join-Path $active 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $knownDigest){
     throw 'Installed manifest digest mismatch'
   }
@@ -164,8 +166,62 @@ if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).
 }
 Assert-Registration $true
 Assert-Payload
+# Real installed DLL held by this independent PowerShell process. No process
+# is stopped. The old image must stay whole, either untouched/reverted or
+# retired with a durable committed cleanup record. Then release and retry.
+$dll=Join-Path $active 'x64/HagemiIMEx64.dll'
+$hold=[IO.File]::Open($dll,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+try{
+  $exit=Invoke-Setup @('--uninstall') @(4,5,6) -PassThru
+  if($exit -eq 6){
+    Assert-Registration $false
+    Assert-Payload $false (Join-Path $root 'parked')
+    if(Test-Path -LiteralPath $readyPath){throw 'Retired image advertised ready'}
+  }else{
+    Assert-Registration $true
+    Assert-Payload
+    if($exit -eq 4 -and (Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $initialJournal){
+      throw 'Blocked preflight changed durable journal'
+    }
+  }
+  Assert-Sentinels
+}finally{$hold.Dispose()}
 Invoke-Setup @('--uninstall')
 Assert-Removed
+Write-Output "Actual installed x64 DLL sharing conflict exit=$exit; exact image preserved, release and retry removed product PASS"
+# Deterministic committed-removal cleanup refusal; the test-only native hold
+# targets the real parked DLL and forces the exact cleanup path.
+Invoke-Setup @('--install')
+Assert-Payload
+$env:HAGEMI_HOSTED_SETUP_HOLD_RETIRED_DLL='1'
+try{Invoke-Setup @('--uninstall') 6}finally{Remove-Item Env:HAGEMI_HOSTED_SETUP_HOLD_RETIRED_DLL}
+Assert-Registration $false
+$parked=Join-Path $root 'parked'
+Assert-Payload $false $parked
+if((Test-Path -LiteralPath $active) -or (Test-Path -LiteralPath $readyPath)){throw 'Committed removal exposed active/ready'}
+$terminalHash=(Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash
+$terminal=Get-Content -LiteralPath (Join-Path $root 'journal.v1')
+if($terminal.Count -ne 8 -or $terminal[1] -cne 'r' -or $terminal[2] -cne 'f' -or $terminal[3] -cne 'c' -or $terminal[6] -cne $knownDigest -or $terminal[7] -cne '-'){throw 'Unproven committed remove terminal'}
+$hold=[IO.File]::Open((Join-Path $parked 'x64/HagemiIMEx64.dll'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+try{
+  Invoke-Setup @('--uninstall') 6
+  Invoke-Setup @('--install') 4
+  if(@(Get-ChildItem -LiteralPath $program -Directory -Filter 'HagemiIME.Payload-*').Count -ne 0){throw 'Pending cleanup extracted a new source'}
+  Assert-Payload $false $parked
+  if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $terminalHash){throw 'Retry changed journal while locked'}
+}finally{$hold.Dispose()}
+# Unknown content must still fail closed, and cannot erase even one member.
+$unknown=Join-Path $parked 'fixture-extra.txt'
+[IO.File]::WriteAllText($unknown,'unknown-retired-member')
+Invoke-Setup @('--uninstall') 4
+if((Get-Content -LiteralPath $unknown -Raw) -cne 'unknown-retired-member' -or
+   (Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $terminalHash){throw 'Unknown content changed on refusal'}
+Remove-Item -LiteralPath $unknown
+Assert-Payload $false $parked
+Invoke-Setup @('--uninstall')
+Assert-Removed
+if((Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash -cne $terminalHash){throw 'Cleanup retry changed committed journal'}
+Write-Output 'Actual committed retired DLL cleanup refused/retried; unknown inventory fail-closed; exact terminal preserved PASS'
 $removedJournal=(Get-FileHash -LiteralPath (Join-Path $root 'journal.v1') -Algorithm SHA256).Hash
 Invoke-Setup @('--uninstall')
 Assert-Removed
