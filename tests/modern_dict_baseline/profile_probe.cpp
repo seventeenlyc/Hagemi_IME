@@ -192,9 +192,11 @@ int wmain(int argc, wchar_t* argv[]) {
     const fs::path root(argv[1]);
     const std::wstring phase(argv[2]);
     const bool train = phase == L"train";
-    if (!train && phase != L"base" && phase != L"pack" && phase != L"rollback")
+    if (!train && phase != L"base" && phase != L"pack" && phase != L"curated" && phase != L"rollback")
       throw std::runtime_error("Unknown phase.");
     RequireRoot(root);
+    if (phase == L"curated" && Env(L"HAGEMI_CURATED_PROJECTION_HOSTED") != L"1")
+      throw std::runtime_error("Curated candidate fixture only.");
     const auto db = root / L"user/luna_pinyin.userdb";
     if (train) {
       if (fs::exists(db) || fs::exists(root / L"user/build") || fs::exists(root / L"learned.txt"))
@@ -235,8 +237,9 @@ int wmain(int argc, wchar_t* argv[]) {
     const bool entry = api->config_get_string(&config, "translator/packs/@0", pack_name, sizeof pack_name);
     if (!api->config_close(&config))
       throw std::runtime_error("Schema close failed.");
-    const bool packed = phase == L"pack";
-    if ((packed && (count != 1 || !entry || std::strcmp(pack_name, "hagemi_modern_experimental") != 0)) ||
+    const bool packed = phase == L"pack" || phase == L"curated";
+    const char* expected_pack = phase == L"curated" ? "hagemi_modern_curated" : "hagemi_modern_experimental";
+    if ((packed && (count != 1 || !entry || std::strcmp(pack_name, expected_pack) != 0)) ||
         (!packed && (count != 0 || entry)))
       throw std::runtime_error("Deployed schema pack configuration mismatch.");
     std::cerr << "PROFILE_SCHEMA_PACKS=" << count << '\n';
@@ -263,6 +266,13 @@ int wmain(int argc, wchar_t* argv[]) {
     const int learned = Rank(Query(api, "shijie"), word);
     const int modern = Rank(Query(api, "zhinengti"), u8"智能体");
     const int old = Rank(Query(api, "zhongguo"), u8"中国");
+    if (phase == L"curated") {
+      if (modern != 1 || Rank(Query(api, "yunyuansheng"), u8"云原生") != 1 ||
+          Rank(Query(api, "rongqihua"), u8"容器化") != 1 ||
+          Rank(Query(api, "dayuyanmoxing"), u8"大语言模型") != 1)
+        throw std::runtime_error("Curated candidate controls failed.");
+      std::cerr << "CURATED_CONTROLS_TOP1=4\n";
+    }
     if (learned != 1 || old != 1)
       throw std::runtime_error("Expected learned and legacy Top-1 candidates.");
     std::cout << "PROFILE\t" << word << '\t' << before << '\t' << commits << '\t'

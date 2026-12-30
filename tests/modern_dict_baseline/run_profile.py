@@ -1,5 +1,6 @@
 """Hosted-only persistent *synthetic* profile, no paths accepted from callers."""
 import json
+import sys
 import os
 from pathlib import Path
 import re
@@ -32,7 +33,7 @@ def enable_schema(raw):
     return raw.replace(anchor, anchor + b"  packs: [" + PACK.encode("ascii") + b"]" + newline, 1)
 
 
-def parse_phase(stdout, stderr, phase, target=None):
+def parse_phase(stdout, stderr, phase, target=None, pack_name=PACK):
     require(len(stdout) <= 1024 and len(stderr) <= 16 * 1024 * 1024, "Unexpected evidence size")
     match = re.fullmatch(r"PROFILE\t([^\t\r\n]+)\t(\d+)\t(\d+)\t(\d+)\t(\d+)\t(\d+)\n",
                          stdout.decode("utf-8"))
@@ -47,19 +48,21 @@ def parse_phase(stdout, stderr, phase, target=None):
     require(logs.splitlines().count("PROFILE_SCHEMA_PACKS=" + ("1" if phase == "pack" else "0")) == 1 and
             sum(line.startswith("PROFILE_SCHEMA_PACKS=") for line in logs.splitlines()) == 1,
             "Deployed schema pack evidence missing or contradictory")
-    loaded = re.search(r"loaded pack: " + re.escape(PACK) + r"[^\S\r\n]*$", logs, re.MULTILINE) is not None
+    loaded = re.search(r"loaded pack: " + re.escape(pack_name) + r"[^\S\r\n]*$", logs, re.MULTILINE) is not None
     require(loaded == (phase == "pack"), "Pack loading state contradicts phase")
     if phase == "pack":
-        require(re.search(r"rebuilding pack '" + re.escape(PACK) + r"'[^\S\r\n]*$", logs, re.MULTILINE) is not None,
+        if pack_name != PACK:
+            require(logs.splitlines().count("CURATED_CONTROLS_TOP1=4") == 1, "Curated controls evidence missing")
+        require(re.search(r"rebuilding pack '" + re.escape(pack_name) + r"'[^\S\r\n]*$", logs, re.MULTILINE) is not None,
                 "Missing initial independent pack build")
         require(modern == 1, "Pack positive control not first")
-        for error in ("failed to build pack: " + PACK, "dropping entry '", "invalid syllable in dictionary entry"):
+        for error in ("failed to build pack: " + pack_name, "dropping entry '", "invalid syllable in dictionary entry"):
             require(error not in logs, "Pack compilation rejected input")
     return dict(target=word, before=before, commits=commits, learned_rank=learned,
                 modern_rank=modern, legacy_rank=legacy, pack_loaded=loaded, deployed_pack_count=int(loaded))
 
 
-def check_profile(root):
+def check_profile(root, pack_table=TABLE):
     for name, expected in SEEDS.items():
         path = root / "user" / name
         plain(path)
@@ -69,7 +72,7 @@ def check_profile(root):
     require(db, "No real nonempty persistent user database")
     table = paths.get("build/luna_pinyin.table.bin")
     require(table and table[0] > 0, "Missing main table")
-    return table, len(db), paths.get("build/" + TABLE)
+    return table, len(db), paths.get("build/" + pack_table)
 
 
 def require_stale_pack(expected, actual):
@@ -105,7 +108,7 @@ def print_report(report):
     print(json.dumps(report, ensure_ascii=True))
 
 
-def main():
+def main(curated=False):
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("HAGEMI_PROFILE_HOSTED") == "1", "Hosted test only")
     temp = Path(os.environ["RUNNER_TEMP"])
@@ -146,6 +149,18 @@ def main():
             "Rejection mutated user fixture")
     schema = (shared / SCHEMA).read_bytes()
     enabled = enable_schema(schema)
+    pack_name, pack_source, pack_table = PACK, SOURCE, TABLE
+    projection = None
+    if curated:
+        from project_modern_dictionary import stage, PACK as C_PACK, SOURCE as C_SOURCE, TABLE as C_TABLE
+        data, projection = stage(native, root, verified)
+        pack_name, pack_source, pack_table = C_PACK, C_SOURCE, C_TABLE
+        enabled = (data / SCHEMA).read_bytes()
+        pack = (data / pack_source).read_bytes()
+        require(sha(pack) == projection["pack_sha256"] and sha(enabled) == projection["projected_schema_sha256"],
+                "Candidate projected byte mismatch")
+        projected = {m["source"].removeprefix("data/"): (m["size"], m["sha256"]) for m in projection["assets"]}
+        require(inventory(data) == projected, "Candidate inventory mismatch")
     expected = dict(source)
     results = {}
     target = None
@@ -155,38 +170,42 @@ def main():
     for phase in ("train", "base", "pack", "rollback"):
         if phase == "pack":
             write_schema_revision(shared / SCHEMA, compiled_schema, enabled)
-            with (shared / SOURCE).open("xb") as out:
+            with (shared / pack_source).open("xb") as out:
                 out.write(pack)
             expected[SCHEMA] = len(enabled), sha(enabled)
-            expected[SOURCE] = len(pack), sha(pack)
+            expected[pack_source] = len(pack), sha(pack)
         elif phase == "rollback":
             # Restore exact original schema; leave compiled pack/source in sandbox,
             # demonstrating they cannot be loaded solely by being present on disk.
-            require_stale_pack(previous_pack, inventory(user / "build").get(TABLE))
+            require_stale_pack(previous_pack, inventory(user / "build").get(pack_table))
             write_schema_revision(shared / SCHEMA, compiled_schema, schema)
             expected[SCHEMA] = source[SCHEMA]
         require(inventory(shared) == expected, "Unexpected shared inputs before phase")
-        proc = subprocess.run([str(root / binary.name), str(root), phase], cwd=root,
+        proc = subprocess.run([str(root / binary.name), str(root), "curated" if curated and phase == "pack" else phase], cwd=root,
                               capture_output=True, timeout=180, check=False)
         require(proc.returncode == 0, "Profile phase failed: " + phase + ": " +
                 proc.stderr[-4000:].decode("utf-8", errors="replace"))
-        outcome = parse_phase(proc.stdout, proc.stderr, phase, target)
+        outcome = parse_phase(proc.stdout, proc.stderr, phase, target, pack_name)
         if target is None:
             target = outcome["target"]
             (root / "learned.txt").write_bytes(target.encode("utf-8"))
-        table, db_count, pack_table = check_profile(root)
+        table, db_count, observed_pack = check_profile(root, pack_table)
         if main_table is None:
             main_table = table
         require(table == main_table, "Main dictionary table changed")
         if phase == "pack":
-            require(pack_table is not None and pack_table[0] > 0, "Pack table missing")
-            previous_pack = pack_table
+            require(observed_pack is not None and observed_pack[0] > 0, "Pack table missing")
+            previous_pack = observed_pack
         elif phase == "rollback":
-            require_stale_pack(previous_pack, pack_table)
-        require(phase not in ("train", "base") or pack_table is None, "Unexpected baseline pack table")
+            require_stale_pack(previous_pack, observed_pack)
+        require(phase not in ("train", "base") or observed_pack is None, "Unexpected baseline pack table")
+        if curated and phase == "pack":
+            require(inventory(shared) == projected, "Actual deployed shared inputs differ from candidate")
         require(inventory(shared) == expected and digest(root / dll.name) == dll_hash and
                 digest(root / binary.name) == binary_hash, "Probe mutated shared input")
-        results[phase] = dict(outcome, userdb_nonempty_files=db_count, pack_table=pack_table)
+        results[phase] = dict(outcome, userdb_nonempty_files=db_count, pack_table=observed_pack)
+        if curated and phase == "pack":
+            results[phase]["curated_controls_top1"] = 4
     require(results["train"]["modern_rank"] == results["base"]["modern_rank"] == results["rollback"]["modern_rank"] == 0,
             "Modern positive control did not return to baseline")
     require(inventory(native / "data") == source and digest(dll) == dll_hash, "Native inputs changed")
@@ -195,11 +214,18 @@ def main():
                   main_table=main_table, config_sha256={k: sha(v) for k, v in SEEDS.items()},
                   phases=results, production_ready=False,
                   caveat="Synthetic existing-profile only; no real user data, installer upgrade, or production integration.")
-    out = temp / "hagemi-rime-profile-evidence"
+    out = temp / ("hagemi-rime-curated-projection-evidence" if curated else "hagemi-rime-profile-evidence")
     out.mkdir()
+    if curated:
+        projection_raw = (json.dumps(projection, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        (out / "projection.json").write_bytes(projection_raw)
+        report["projection_sha256"] = sha(projection_raw)
+        report["scope"] = "hosted_curated_projection_profile"
+        report["caveat"] = "Isolated 69-data candidate, no installer/package or distribution/license approval."
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print_report(report)
 
 
 if __name__ == "__main__":
-    main()
+    require(sys.argv[1:] in ([], ["--curated-projection"]), "Unknown profile mode")
+    main(curated=sys.argv[1:] == ["--curated-projection"])

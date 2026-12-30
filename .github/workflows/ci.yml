@@ -383,6 +383,27 @@ jobs:
           path: ${{ runner.temp }}/hagemi-rime-profile-evidence/
           if-no-files-found: error
           retention-days: 7
+      - name: Exact 69-data curated dictionary projection and persisted profile rollback (hosted-only)
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 12
+        env:
+          HAGEMI_PROFILE_HOSTED: "1"
+          HAGEMI_CURATED_PROJECTION_HOSTED: "1"
+        run: |
+          python tests/test_project_modern_dictionary.py
+          if ($LASTEXITCODE -ne 0) { throw 'Curated projection contracts failed' }
+          python -O tests/test_project_modern_dictionary.py
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized curated projection contracts failed' }
+          python tests/modern_dict_baseline/run_profile.py --curated-projection
+          if ($LASTEXITCODE -ne 0) { throw 'Actual curated projection profile failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.environment == 'github-hosted'
+        with:
+          name: hagemi-rime-curated-projection-${{ github.sha }}
+          path: ${{ runner.temp }}/hagemi-rime-curated-projection-evidence/
+          if-no-files-found: error
+          retention-days: 7
       - name: Synthetic native D2D same-window shelf smoke
         if: runner.environment == 'github-hosted'
         shell: pwsh
