@@ -2,6 +2,7 @@ param(
   [Parameter(Mandatory=$true)][string]$Setup,
   [Parameter(Mandatory=$true)][ValidateSet('Cancel','Install')][string]$Choice,
   [switch]$OwnerLauncherTrial,
+  [switch]$CuratedOwnerTrial,
   [ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedManifest,
   [ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest
 )
@@ -10,9 +11,13 @@ if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted
    $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -ne 'seventeenlyc/Hagemi_IME'){
   throw 'Explicit disposable hosted UI test only'
 }
-if($OwnerLauncherTrial){
+if($CuratedOwnerTrial -and $OwnerLauncherTrial){throw 'Explicit mutually exclusive owner GUI modes'}
+if($CuratedOwnerTrial -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL'){throw 'Dedicated curated owner branch required'}
+$ownerMode=$OwnerLauncherTrial -or $CuratedOwnerTrial
+if($ownerMode){
   if(-not $ExpectedManifest -or -not $ExpectedSetupDigest){throw 'Owner launcher exact manifest and binary digest required'}
   $relative='hagemi-089-bootstrap/Release/HagemiIME-HostedBootstrap.exe'
+  if($CuratedOwnerTrial){$relative='hagemi-103-bootstrap/Release/HagemiIME-HostedBootstrap.exe'}
   $manifestDigest=$ExpectedManifest
 }else{
   if($ExpectedManifest -or $ExpectedSetupDigest){throw 'Historical GUI profile does not accept custom digest'}
@@ -27,7 +32,7 @@ if(-not [string]::Equals($actual,$expected,[StringComparison]::OrdinalIgnoreCase
   throw 'Only exact built hosted bootstrap is allowed'
 }
 $Setup=$expected
-if($OwnerLauncherTrial -and (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner bootstrap digest mismatch'}
+if($ownerMode -and (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner bootstrap digest mismatch'}
 # No UAC interaction: this supervisor is already elevated. It may only
 # dispatch a standard button command to its own process's exact dialog.
 if(-not ('HagemiOwnedDialog' -as [type])){
@@ -148,7 +153,7 @@ try{
   }
   if(-not $process.WaitForExit(15000)){throw 'Owned dialog process did not terminate'}
   if($process.ExitCode -ne 0){throw "Owned dialog returned $($process.ExitCode)"}
-  if($OwnerLauncherTrial -and (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner bootstrap changed during GUI test'}
+  if($ownerMode -and (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner bootstrap changed during GUI test'}
   Write-Output "Actual owned bootstrap no-argument dialog $Choice command PASS (no UAC interaction)"
 }finally{
   if(-not $process.HasExited){$process.Kill();$process.WaitForExit()}

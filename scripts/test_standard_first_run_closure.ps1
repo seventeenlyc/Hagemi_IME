@@ -1,15 +1,19 @@
 # Hosted-only exact same-generation installation and ordinary account scenario.
 param([Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestDigest,
-      [switch]$OwnerLauncherTrial,[switch]$LockedDllRegression,[switch]$CuratedHosted,[ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest)
+      [switch]$OwnerLauncherTrial,[switch]$LockedDllRegression,[switch]$CuratedHosted,[switch]$CuratedOwnerTrial,[ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'seventeenlyc/Hagemi_IME'){throw 'Disposable hosted runner required'}
 if(-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5){throw 'x64 PowerShell 5.1 required'}
-if($CuratedHosted -and ($OwnerLauncherTrial -or $LockedDllRegression -or $ExpectedSetupDigest)){throw 'Curated hosted fixture is separate'}
+if($CuratedHosted -and ($OwnerLauncherTrial -or $CuratedOwnerTrial -or $LockedDllRegression -or $ExpectedSetupDigest)){throw 'Curated hosted fixture is separate'}
 if($CuratedHosted -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-102-CURATED-NATIVE-CLOSURE' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-102-CURATED-NATIVE-CLOSURE'){throw 'Dedicated curated hosted branch required'}
+if($CuratedOwnerTrial -and ($OwnerLauncherTrial -or $LockedDllRegression -or -not $ExpectedSetupDigest)){throw 'Curated owner fixture requires its own exact digest and mode'}
+if($CuratedOwnerTrial -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-103-CURATED-OWNER-TRIAL'){throw 'Dedicated curated owner branch required'}
+$ownerMode=$OwnerLauncherTrial -or $CuratedOwnerTrial
+$curatedMode=$CuratedHosted -or $CuratedOwnerTrial
 $memberCount=91
-if($CuratedHosted){$memberCount=92}
+if($curatedMode){$memberCount=92}
 if($LockedDllRegression -and -not $OwnerLauncherTrial){throw 'Locked DLL regression requires exact owner trial mode'}
 if($LockedDllRegression -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL'){throw 'Locked DLL regression requires dedicated hosted review branch'}
 Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction Stop
@@ -19,7 +23,9 @@ try{
     if(-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Hosted parent requires administrator token'}
     $ownerSid=$identity.User
 }finally{$identity.Dispose()}
-if($OwnerLauncherTrial){
+if($CuratedOwnerTrial){
+    $setup=Join-Path $env:RUNNER_TEMP 'hagemi-103-bootstrap/Release/HagemiIME-HostedBootstrap.exe'
+}elseif($OwnerLauncherTrial){
     if(-not $ExpectedSetupDigest){throw 'Owner trial requires exact setup binary digest'}
     $setup=Join-Path $env:RUNNER_TEMP 'hagemi-089-bootstrap/Release/HagemiIME-HostedBootstrap.exe'
 }else{
@@ -54,11 +60,11 @@ function Assert-OwnerRegistrationAbsent {
     }
 }
 function Assert-OwnerSetupDigest {
-    if($OwnerLauncherTrial -and (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner trial setup digest mismatch'}
+    if($ownerMode -and (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner trial setup digest mismatch'}
 }
 function Setup([string]$verb,[int]$Expected=0){
     Assert-OwnerSetupDigest
-    if($OwnerLauncherTrial){
+    if($ownerMode){
         $si=[Diagnostics.ProcessStartInfo]::new()
         $si.FileName=$setup;$si.Arguments=$verb;$si.UseShellExecute=$false
         $si.WorkingDirectory=Split-Path -Parent $setup
@@ -111,7 +117,7 @@ function Exercise([string]$scenario){
         $fa.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]'Read,Write',[Security.AccessControl.AccessControlType]::Allow))
         Set-Acl -LiteralPath $failure -AclObject $fa
         $arguments='"'+$ps+'" -NoLogo -NoProfile -NonInteractive -File "'+$script+'" -Scenario '+$scenario
-        if($CuratedHosted){$arguments+=' -CuratedHosted'}
+        if($curatedMode){$arguments+=' -CuratedHosted'}
         $childStarted=$true
         $rc=[HagemiStandardLaunch]::RunContained($name,$env:COMPUTERNAME,$pw,$ps,$arguments,$work,$sid.Value)
         if(-not [HagemiStandardLaunch]::ChildStopped){throw 'Contained scenario descendants not confirmed exited'}
@@ -268,21 +274,23 @@ $sentinelHash=$null
 $installed=$false
 try{
     Setup '--verify-payload'
-    if($CuratedHosted){Assert-OwnerRegistrationAbsent}
-    if($OwnerLauncherTrial){
+    if($curatedMode){Assert-OwnerRegistrationAbsent}
+    if($ownerMode){
         Assert-OwnerRegistrationAbsent
         $gui=Join-Path $PSScriptRoot 'test_owner_trial_ui.ps1'
-        & $gui -Setup $setup -Choice Cancel -OwnerLauncherTrial -ExpectedManifest $ManifestDigest -ExpectedSetupDigest $ExpectedSetupDigest
+        $guiMode=@{OwnerLauncherTrial=$true}
+        if($CuratedOwnerTrial){$guiMode=@{CuratedOwnerTrial=$true}}
+        & $gui -Setup $setup -Choice Cancel @guiMode -ExpectedManifest $ManifestDigest -ExpectedSetupDigest $ExpectedSetupDigest
         if(Test-Path -LiteralPath $product){throw 'Cancel changed product root'}
         Assert-OwnerRegistrationAbsent
         Write-Host 'Actual GUI Cancel left product root and HKLM/HKCU COM/TIP in both views absent PASS'
-        & $gui -Setup $setup -Choice Install -OwnerLauncherTrial -ExpectedManifest $ManifestDigest -ExpectedSetupDigest $ExpectedSetupDigest
+        & $gui -Setup $setup -Choice Install @guiMode -ExpectedManifest $ManifestDigest -ExpectedSetupDigest $ExpectedSetupDigest
         $installed=$true
         Assert-OwnerSetupDigest
     }else{Setup '--install';$installed=$true}
     if((Get-FileHash -LiteralPath (Join-Path $active 'generation.manifest')).Hash.ToLowerInvariant() -cne $ManifestDigest){throw 'Installed exact generation mismatch'}
     if(@(Get-ChildItem -LiteralPath $active -File -Recurse -Force).Count -ne ($memberCount+1)){throw 'Installed member count mismatch'}
-    if($CuratedHosted){
+    if($curatedMode){
         if((Get-FileHash -LiteralPath (Join-Path $active 'x64/data/luna_pinyin.schema.yaml')).Hash.ToLowerInvariant() -cne 'bffe5927ffe6eb295ada3833c6bea74136c5f2ce8428a1d655658f69fc9ee2f0' -or (Get-FileHash -LiteralPath (Join-Path $active 'x64/data/hagemi_modern_curated.dict.yaml')).Hash.ToLowerInvariant() -cne 'e5963640d819465237f63344caff1a9c56435ccb39bd45cdcb1d366624452f72'){throw 'Installed curated data mismatch'}
     }
     $before=(Get-FileHash -LiteralPath $marker).Hash
@@ -312,7 +320,7 @@ try{
     Setup '--uninstall';$installed=$false
     if((Test-Path -LiteralPath $active) -or (Test-Path -LiteralPath $marker)){throw 'Uninstall left active generation or readiness marker'}
     Assert-OwnerSetupDigest
-    if($OwnerLauncherTrial -or $CuratedHosted){Assert-OwnerRegistrationAbsent;Write-Host 'Actual uninstall left both HKLM/HKCU registration views absent PASS'}
+    if($ownerMode -or $curatedMode){Assert-OwnerRegistrationAbsent;Write-Host 'Actual uninstall left both HKLM/HKCU registration views absent PASS'}
     if($LockedDllRegression){
         foreach($leaf in @('parked','staged','.incoming-copy')){
             if(Test-Path -LiteralPath (Join-Path $product $leaf)){throw 'Locked test generation residue'}
