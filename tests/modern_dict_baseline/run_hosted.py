@@ -67,6 +67,8 @@ def parse_report(raw, diagnostics, cases):
         counts["top1"] += rank == 1
         counts["top10"] += rank > 0
     logs = diagnostics.decode("utf-8", errors="replace").splitlines()
+    require(logs.count("CONTROL deploy_success=1 zh_hans_conversion=1") == 1,
+            "Missing successful deployment and actual conversion control")
     metrics = [re.fullmatch(r"METRIC deploy_ms=(\d+) generated_bytes=(\d+) schema=luna_pinyin cases=(\d+)", x)
                for x in logs if x.startswith("METRIC ")]
     require(len(metrics) == 1 and metrics[0] is not None, "Missing or invalid deployment metrics")
@@ -89,7 +91,9 @@ def main():
     temp = Path(os.environ["RUNNER_TEMP"])
     native = REPO / "vendor/weasel/output"
     cases_file = Path(__file__).with_name("synthetic_cases.tsv")
-    cases = list(csv.DictReader(io.StringIO(cases_file.read_text(encoding="utf-8")), delimiter="\t"))
+    require(digest(cases_file) == "32de09328b0fdf909943d4d30e422414a6e68ec55d6385af7ae706bda4eb2915",
+            "Fixed case bytes changed")
+    cases = list(csv.DictReader(io.StringIO(cases_file.read_bytes().decode("utf-8")), delimiter="\t"))
     source = inventory(native / "data")
     require(len(source) == 68, "Pinned data inventory count mismatch")
     from package_release_preview import read_static_data_report
@@ -105,6 +109,7 @@ def main():
     shutil.copytree(native / "data", root / "shared")
     shutil.copyfile(cases_file, root / "cases.tsv")
     require(inventory(root / "shared") == source, "Staged data differs")
+    require(digest(root / "cases.tsv") == digest(cases_file), "Staged case bytes differ")
     binary = REPO / "build-rime-baseline/Release/hagemi_baseline_probe.exe"
     plain(binary)
     shutil.copyfile(binary, root / binary.name)
@@ -118,10 +123,13 @@ def main():
         raise RuntimeError(f"Rime probe failed with {result.returncode}: " +
                            result.stderr[-4000:].decode("utf-8", errors="replace"))
     metrics = parse_report(result.stdout, result.stderr, cases)
+    user_before = inventory(root / "user")
     already_exists = subprocess.run([str(root / binary.name), str(root)], cwd=root,
                                     capture_output=True, timeout=15, check=False)
-    require(already_exists.returncode != 0 and not already_exists.stdout,
-            "Existing user directory was not refused")
+    require(already_exists.returncode == 2 and not already_exists.stdout and
+            already_exists.stderr.strip() == b"error: User fixture must be fresh.",
+            "Existing user directory was not refused for the expected reason")
+    require(inventory(root / "user") == user_before, "Existing user fixture changed")
     require(inventory(root / "shared") == source and inventory(native / "data") == source,
             "Shared data changed")
     require(digest(root / "rime.dll") == dll_hash and digest(dll) == dll_hash, "Rime DLL changed")

@@ -13,6 +13,8 @@
 #include <rime_api.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -226,6 +228,78 @@ std::string SanitizeTsvField(const std::string& s) {
   return out;
 }
 
+// librime 1.19.0 start_maintenance() signals launch, not success.
+struct DeployEvidence {
+  std::atomic<unsigned> starts{0}, successes{0};
+  std::atomic<bool> failed{false};
+  bool complete() const {
+    return starts.load() == 1 && successes.load() > 0 && !failed.load();
+  }
+};
+
+void OnNotification(void* object, RimeSessionId session, const char* type,
+                    const char* value) {
+  if (!object || !type || std::strcmp(type, "deploy") != 0) return;
+  auto& evidence = *static_cast<DeployEvidence*>(object);
+  if (session != 0 || !value) { evidence.failed = true; return; }
+  if (std::strcmp(value, "start") == 0) {
+    if (evidence.starts.fetch_add(1) != 0) evidence.failed = true;
+  } else if (std::strcmp(value, "success") == 0) {
+    if (evidence.starts.load() != 1) evidence.failed = true;
+    ++evidence.successes;
+  } else {
+    // A failure or unknown deployment status stays failed even after success.
+    evidence.failed = true;
+  }
+}
+
+void TestDeployEvidence() {
+  DeployEvidence missing, failed, valid, out_of_order;
+  OnNotification(&missing, 0, "deploy", "start");
+  OnNotification(&failed, 0, "deploy", "start");
+  OnNotification(&failed, 0, "deploy", "failure");
+  OnNotification(&failed, 0, "deploy", "success");
+  OnNotification(&valid, 0, "deploy", "start");
+  OnNotification(&valid, 0, "deploy", "success");
+  OnNotification(&out_of_order, 0, "deploy", "success");
+  OnNotification(&out_of_order, 0, "deploy", "start");
+  if (missing.complete() || failed.complete() || !valid.complete() || out_of_order.complete())
+    throw std::runtime_error("Deployment terminal evidence self-test failed.");
+}
+
+void SetChineseMode(RimeApi* api, RimeSessionId session, bool simplified) {
+  api->set_option(session, "ascii_mode", False);
+  api->set_option(session, "zh_hant", simplified ? False : True);
+  api->set_option(session, "zh_hans", simplified ? True : False);
+  api->set_option(session, "zh_hant_hk", False);
+  api->set_option(session, "zh_hant_tw", False);
+  if (api->get_option(session, "ascii_mode") ||
+      bool(api->get_option(session, "zh_hans")) != simplified ||
+      bool(api->get_option(session, "zh_hant")) == simplified ||
+      api->get_option(session, "zh_hant_hk") || api->get_option(session, "zh_hant_tw"))
+    throw std::runtime_error("Luna Chinese mode readback mismatch.");
+}
+
+std::string ChinaControl(RimeApi* api, bool simplified) {
+  const auto session = api->create_session();
+  if (!session || !api->select_schema(session, kSchemaId))
+    throw std::runtime_error("Cannot initialize conversion control.");
+  SetChineseMode(api, session, simplified);
+  for (char key : std::string("zhongguo"))
+    if (!api->process_key(session, key, 0))
+      throw std::runtime_error("Cannot type conversion control.");
+  RIME_STRUCT(RimeContext, context);
+  if (!api->get_context(session, &context))
+    throw std::runtime_error("Cannot read conversion control.");
+  std::string result;
+  if (context.menu.num_candidates > 0 && context.menu.candidates &&
+      context.menu.candidates[0].text)
+    result = context.menu.candidates[0].text;
+  if (!api->free_context(&context) || !api->destroy_session(session))
+    throw std::runtime_error("Conversion control cleanup failed.");
+  return result;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t* argv[]) {
@@ -241,7 +315,7 @@ int wmain(int argc, wchar_t* argv[]) {
     for (const auto& entry : fs::recursive_directory_iterator(shared_dir))
       RequirePlainExisting(entry.path(), entry.is_directory());
     const std::vector<ProbeCase> cases = LoadCases(cases_path);
-    if (!fs::create_directory(user_dir)) throw std::runtime_error("User fixture must be fresh.");
+    if (fs::exists(user_dir) || !fs::create_directory(user_dir)) throw std::runtime_error("User fixture must be fresh.");
     RequirePlainExisting(user_dir, true);
     // Force a fixed menu size and disable user dictionary learning explicitly.
     const auto write_patch = [&](const wchar_t* name, const char* content) {
@@ -270,14 +344,18 @@ int wmain(int argc, wchar_t* argv[]) {
     traits.app_name = "rime.hagemi_baseline_probe";
     traits.min_log_level = 2;
 
+    TestDeployEvidence();
+    DeployEvidence deploy_evidence;
     const auto deploy_start = std::chrono::steady_clock::now();
     rime->setup(&traits);
+    rime->set_notification_handler(OnNotification, &deploy_evidence);
     rime->initialize(&traits);
-    struct Finalizer { RimeApi* api; ~Finalizer() { api->finalize(); } } finalizer{rime};
+    struct Finalizer { RimeApi* api; ~Finalizer() { api->finalize(); api->set_notification_handler(nullptr, nullptr); } } finalizer{rime};
     if (!rime->start_maintenance(True)) {
       throw std::runtime_error("rime->start_maintenance(True) failed.");
     }
     rime->join_maintenance_thread();
+    if (!deploy_evidence.complete()) throw std::runtime_error("Missing or failed deployment terminal notification.");
     const auto deploy_end = std::chrono::steady_clock::now();
     const auto deploy_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(deploy_end - deploy_start).count();
@@ -289,6 +367,10 @@ int wmain(int argc, wchar_t* argv[]) {
     const auto deployed_bytes = ComputeDirBytes(user_dir);
     if (deployed_bytes < seed_bytes) throw std::runtime_error("Deployment footprint underflow.");
     const auto generated_bytes = deployed_bytes - seed_bytes;
+
+    if (ChinaControl(rime, false) != u8"中國" || ChinaControl(rime, true) != u8"中国")
+      throw std::runtime_error("Actual traditional/simplified positive control failed.");
+    std::cerr << "CONTROL deploy_success=1 zh_hans_conversion=1\n";
 
     std::cout << "id\tcategory\texpected_word\trank\ttop1\n";
     std::map<std::string, CategoryStats> stats;
@@ -303,12 +385,8 @@ int wmain(int argc, wchar_t* argv[]) {
         rime->destroy_session(session);
         throw std::runtime_error("select_schema(luna_pinyin) failed for case " + tc.id);
       }
-      // Explicit simplification readback; no candidate is selected or committed.
-      rime->set_option(session, "simplification", True);
-      rime->set_option(session, "ascii_mode", False);
-
-      if (!rime->get_option(session, "simplification") || rime->get_option(session, "ascii_mode"))
-        throw std::runtime_error("Session option readback mismatch.");
+      // Explicit actual Luna option readback; never select or commit.
+      SetChineseMode(rime, session, true);
       bool consumed = true;
       for (unsigned char key : tc.pinyin)
         if (!rime->process_key(session, key, 0)) { consumed = false; break; }

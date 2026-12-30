@@ -12,14 +12,18 @@ not a new dictionary, installer, or physical keyboard acceptance.
   No real user profile, network service, or registry access. The test sets a
   ten-candidate page and simplified Chinese, disables user dictionary learning
   in a fresh profile, never selects or commits a candidate, and uses a fresh
-  session per case.
+  session per case. The actual Luna `zh_hans` option and exclusive Chinese-mode
+  readback are enforced, and a two-session traditional/simplified positive
+  control requires actual 中國 and 中国 top candidates. Deployment requires
+  observed Rime deploy/start + deploy/success with no failure, not merely files.
 - Actual composition and menu are checked before candidate enumeration.
   Rank 0 denotes expected word absent from the successfully enumerated first
   ten candidates; invalid API results, empty menus, or incomplete iteration
   are failures, not misses.
 - The report records commit, DLL and data report SHA-256, case SHA-256,
   cold deployment milliseconds, generated fixture bytes (excluding seed),
-  and per-stratum Top1/Top10 counts. These are single-run measurements, not
+  and per-stratum Top1/Top10 counts. Fixed case bytes and exact second-run
+  refusal preserve the isolated user directory. These are single-run measurements, not
   latency percentiles or claims of real-world typing quality.
 - The two small evidence files are uploaded as CI artifacts only. No test exe,
   fixture profile, or actual user input is shipped. No additional corpus is included.
