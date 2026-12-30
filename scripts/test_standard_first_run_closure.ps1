@@ -236,7 +236,7 @@ function Exercise-LockedDll([string]$Arch){
     Assert-LockedRegistration
     $journal=Join-Path $product 'journal.v1'
     $old=@(Get-Content -LiteralPath $journal)
-    if($old.Count -ne 8 -or $old[5] -cnotmatch '^[0-9a-f]{32}$'){throw 'Locked test prior journal invalid'}
+    if($old.Count -ne 8 -or $old[0] -cne 'HAGEMI-INSTALL-JOURNAL-1' -or $old[5] -cnotmatch '^[0-9a-f]{32}$'){throw 'Locked test prior journal invalid'}
     $relative=if($Arch -ceq 'x64'){'x64\HagemiIMEx64.dll'}else{'x86\HagemiIME.dll'}
     $dll=Join-Path $active $relative
     $dllHash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -245,7 +245,7 @@ function Exercise-LockedDll([string]$Arch){
     try{
         Setup '--uninstall' 5
         $after=@(Get-Content -LiteralPath $journal)
-        if($after.Count -ne 8 -or $after[1] -cne 'r' -or $after[2] -cne 'b' -or $after[3] -cne 'b' -or $after[4] -cne '0' -or
+        if($after.Count -ne 8 -or $after[0] -cne 'HAGEMI-INSTALL-JOURNAL-1' -or $after[1] -cne 'r' -or $after[2] -cne 'b' -or $after[3] -cne 'b' -or $after[4] -cne '0' -or
            $after[5] -cnotmatch '^[0-9a-f]{32}$' -or $after[5] -ceq $old[5] -or
            $after[6] -cne $ManifestDigest -or $after[7] -cne '-'){throw 'Locked test exact reverted remove journal mismatch'}
         if((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash -cne $readyHash){throw 'Locked test marker changed'}
@@ -256,6 +256,7 @@ function Exercise-LockedDll([string]$Arch){
     return [ordered]@{architecture=$Arch;dll_sha256=$dllHash;exit_code=5;reverted=$true;all_91_members_unchanged=$true;readiness_unchanged=$true;registration_restored=$true}
 }
 $lockedEvidence=@()
+$lastRollbackNonce=$null
 $sentinel=$null
 $sentinelRoot=$null
 $sentinelHash=$null
@@ -296,6 +297,8 @@ try{
             $lockedEvidence+=Exercise-LockedDll $arch
             if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $sentinelHash){throw 'Locked test user sentinel changed'}
         }
+        $lastRollbackNonce=(@(Get-Content -LiteralPath (Join-Path $product 'journal.v1')))[5]
+        if($lastRollbackNonce -cnotmatch '^[0-9a-f]{32}$'){throw 'Locked test invalid last rollback nonce'}
     }
     Setup '--uninstall';$installed=$false
     if((Test-Path -LiteralPath $active) -or (Test-Path -LiteralPath $marker)){throw 'Uninstall left active generation or readiness marker'}
@@ -307,7 +310,7 @@ try{
         }
         if(@(Get-ChildItem -LiteralPath $program -Directory -Filter 'HagemiIME.Payload-*').Count){throw 'Locked test source residue'}
         $terminal=@(Get-Content -LiteralPath (Join-Path $product 'journal.v1'))
-        if($terminal.Count -ne 8 -or $terminal[1] -cne 'r' -or $terminal[2] -cne 'f' -or $terminal[3] -cne 'c' -or $terminal[4] -cne '2' -or $terminal[5] -cnotmatch '^[0-9a-f]{32}$' -or $terminal[6] -cne $ManifestDigest -or $terminal[7] -cne '-'){throw 'Locked test final committed removal mismatch'}
+        if($terminal.Count -ne 8 -or $terminal[0] -cne 'HAGEMI-INSTALL-JOURNAL-1' -or $terminal[1] -cne 'r' -or $terminal[2] -cne 'f' -or $terminal[3] -cne 'c' -or $terminal[4] -cne '2' -or $terminal[5] -cnotmatch '^[0-9a-f]{32}$' -or $terminal[5] -ceq $lastRollbackNonce -or $terminal[6] -cne $ManifestDigest -or $terminal[7] -cne '-'){throw 'Locked test final committed removal mismatch'}
         if($lockedEvidence.Count -ne 2 -or (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $sentinelHash){throw 'Locked test final evidence mismatch'}
         $report=[ordered]@{scope='hosted_owner_91_locked_dll_read_handles';review_commit=$env:GITHUB_SHA;manifest_sha256=$ManifestDigest;setup_sha256=$ExpectedSetupDigest;cases=$lockedEvidence;removal_after_release=$true;all_generation_slots_absent=$true;both_registry_views_absent=$true;synthetic_userdb_preserved=$true;production_release_ready=$false;loaded_image_section_verified=$false;reboot_verified=$false}
         $out=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence/locked-dll.json'

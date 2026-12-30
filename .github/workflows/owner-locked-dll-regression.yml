@@ -89,6 +89,8 @@ jobs:
           python -O tests/test_prepare_first_run_launcher_payload.py
           python tests/test_embedded_payload_profile.py
           python -O tests/test_embedded_payload_profile.py
+          python tests/test_owner_launcher_retention.py
+          python -O tests/test_owner_launcher_retention.py
       - name: Download exact main preview from independently verified hosted run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -212,7 +214,7 @@ jobs:
               foreach($flag in @('reverted','all_91_members_unchanged','readiness_unchanged','registration_restored')){
                 if($case.$flag -isnot [bool]){throw 'Locked DLL case boolean type mismatch'}
               }
-              if($case.exit_code -ne 5 -or $case.reverted -ne $true -or $case.all_91_members_unchanged -ne $true -or
+              if(($case.exit_code -isnot [int] -and $case.exit_code -isnot [long]) -or $case.exit_code -ne 5 -or $case.reverted -ne $true -or $case.all_91_members_unchanged -ne $true -or
                  $case.readiness_unchanged -ne $true -or $case.registration_restored -ne $true -or
                  $case.dll_sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'Locked DLL case evidence mismatch'}
             }
