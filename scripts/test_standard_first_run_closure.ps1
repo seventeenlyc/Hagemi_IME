@@ -1,11 +1,13 @@
 # Hosted-only exact same-generation installation and ordinary account scenario.
 param([Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ManifestDigest,
-      [switch]$OwnerLauncherTrial,[ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest)
+      [switch]$OwnerLauncherTrial,[switch]$LockedDllRegression,[ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSetupDigest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'seventeenlyc/Hagemi_IME'){throw 'Disposable hosted runner required'}
 if(-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5){throw 'x64 PowerShell 5.1 required'}
+if($LockedDllRegression -and -not $OwnerLauncherTrial){throw 'Locked DLL regression requires exact owner trial mode'}
+if($LockedDllRegression -and $env:GITHUB_REF_NAME -cne 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL' -and $env:GITHUB_HEAD_REF -cne 'ai/HAGEMI-IME-098-OWNER-LOCKED-DLL'){throw 'Locked DLL regression requires dedicated hosted review branch'}
 Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction Stop
 Add-Type -TypeDefinition (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'standard_account_launcher.cs') -Raw)
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -50,7 +52,7 @@ function Assert-OwnerRegistrationAbsent {
 function Assert-OwnerSetupDigest {
     if($OwnerLauncherTrial -and (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSetupDigest){throw 'Owner trial setup digest mismatch'}
 }
-function Setup([string]$verb){
+function Setup([string]$verb,[int]$Expected=0){
     Assert-OwnerSetupDigest
     if($OwnerLauncherTrial){
         $si=[Diagnostics.ProcessStartInfo]::new()
@@ -63,7 +65,7 @@ function Setup([string]$verb){
     }else{$p=Start-Process -FilePath $setup -ArgumentList $verb -PassThru}
     try{
         if(-not $p.WaitForExit(180000)){$p.Kill();$p.WaitForExit();throw 'Owned setup timeout'}
-        if($p.ExitCode -ne 0){throw "Native setup $verb exit $($p.ExitCode)"}
+        if($p.ExitCode -ne $Expected){throw "Native setup $verb exit $($p.ExitCode), expected $Expected"}
     }finally{$p.Dispose()}
     Assert-OwnerSetupDigest
 }
@@ -158,6 +160,105 @@ function Exercise([string]$scenario){
         if($errors.Count){throw ('Fixture cleanup failure: '+($errors -join '; '))}
     }
 }
+# The owner binary itself has no fault-injection hook. An independent hosted
+# PowerShell process holds each authentic DLL without delete sharing.
+function Assert-LockedPayload {
+    $reference=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence/generation.manifest'
+    if((Get-FileHash -LiteralPath $reference -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ManifestDigest -or
+       (Get-FileHash -LiteralPath (Join-Path $active 'generation.manifest') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ManifestDigest){throw 'Locked test manifest mismatch'}
+    $rows=@(Get-Content -LiteralPath $reference)
+    if($rows.Count -ne 92 -or $rows[0] -cne 'HAGEMI-GENERATION-1'){throw 'Locked test manifest header/count'}
+    $expected=@('generation.manifest')
+    foreach($row in $rows[1..91]){
+        $part=$row -split "`t"
+        if($part.Count -ne 3 -or $part[0] -cnotmatch '^[0-9a-f]{64}$' -or
+           $part[1] -cnotmatch '^[1-9][0-9]*$' -or
+           $part[2] -cnotmatch '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$' -or
+           @($part[2] -split '/' | Where-Object {$_ -in @('.','..')}).Count){throw 'Locked test invalid manifest row'}
+        $path=Join-Path $active $part[2]
+        $current=$active
+        foreach($segment in $part[2] -split '/'){
+            $current=Join-Path $current $segment
+            if((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Locked test linked member'}
+        }
+        $item=Get-Item -LiteralPath $path -Force
+        if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+           $item.Length -ne [uint64]$part[1] -or
+           (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $part[0]){throw 'Locked test member mismatch'}
+        $expected+=$part[2]
+    }
+    $actual=@(Get-ChildItem -LiteralPath $active -Recurse -Force)
+    if(@($actual | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count){throw 'Locked test unexpected reparse point'}
+    $files=@($actual | Where-Object {-not $_.PSIsContainer} | ForEach-Object {$_.FullName.Substring($active.Length+1).Replace('\','/')})
+    if($files.Count -ne 92 -or @(Compare-Object $expected $files -CaseSensitive).Count){throw 'Locked test inventory mismatch'}
+    foreach($leaf in @('parked','staged','.incoming-copy')){
+        if(Test-Path -LiteralPath (Join-Path $product $leaf)){throw 'Locked test transient residue'}
+    }
+    if([IO.File]::ReadAllText($marker,[Text.Encoding]::ASCII) -cne ("HAGEMI-RUNTIME-READY-1`n"+$ManifestDigest+"`n")){throw 'Locked test readiness mismatch'}
+}
+function Assert-LockedRegistration {
+    $clsid='{EEC3C6B3-7C86-57A7-8802-0D3AB2803AE6}'
+    $profile='{3B9B8B30-8275-5BD1-93E0-4137ED124492}'
+    $languages=@('0x00000404','0x00000804','0x00000c04','0x00001004','0x00001404')
+    foreach($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)){
+        $machine=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,$view)
+        $user=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,$view)
+        try{
+            $com="Software\Classes\CLSID\$clsid"
+            $tip="Software\Microsoft\CTF\TIP\$clsid"
+            foreach($path in @($com,$tip)){
+                $shadow=$user.OpenSubKey($path)
+                if($null -ne $shadow){$shadow.Dispose();throw 'Locked test unexpected user shadow'}
+            }
+            $server=$machine.OpenSubKey("$com\InprocServer32")
+            $lr=$machine.OpenSubKey("$tip\LanguageProfile")
+            try{
+                $dll=if($view -eq [Microsoft.Win32.RegistryView]::Registry64){'x64\HagemiIMEx64.dll'}else{'x86\HagemiIME.dll'}
+                if($null -eq $server -or $null -eq $lr -or
+                   [string]$server.GetValue('') -ine (Join-Path $active $dll) -or
+                   [string]$server.GetValue('ThreadingModel') -cne 'Apartment' -or
+                   @(Compare-Object $languages @($lr.GetSubKeyNames()) -CaseSensitive).Count){throw 'Locked test registration mismatch'}
+                foreach($lang in $languages){
+                    $key=$lr.OpenSubKey($lang)
+                    try{
+                        if($null -eq $key -or @(Compare-Object @($profile) @($key.GetSubKeyNames()) -CaseSensitive).Count){throw 'Locked test profile mismatch'}
+                        $leaf=$key.OpenSubKey($profile)
+                        try{if($null -eq $leaf -or $leaf.SubKeyCount -ne 0){throw 'Locked test profile leaf mismatch'}}finally{if($null -ne $leaf){$leaf.Dispose()}}
+                    }finally{if($null -ne $key){$key.Dispose()}}
+                }
+            }finally{if($null -ne $server){$server.Dispose()};if($null -ne $lr){$lr.Dispose()}}
+        }finally{$machine.Dispose();$user.Dispose()}
+    }
+}
+function Exercise-LockedDll([string]$Arch){
+    if(-not $LockedDllRegression -or $Arch -notin @('x86','x64') -or -not [HagemiStandardLaunch]::ChildStopped){throw 'Locked test scope/child gate'}
+    Assert-LockedPayload
+    Assert-LockedRegistration
+    $journal=Join-Path $product 'journal.v1'
+    $old=@(Get-Content -LiteralPath $journal)
+    if($old.Count -ne 8 -or $old[5] -cnotmatch '^[0-9a-f]{32}$'){throw 'Locked test prior journal invalid'}
+    $relative=if($Arch -ceq 'x64'){'x64\HagemiIMEx64.dll'}else{'x86\HagemiIME.dll'}
+    $dll=Join-Path $active $relative
+    $dllHash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+    $readyHash=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+    $holder=[IO.File]::Open($dll,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{
+        Setup '--uninstall' 5
+        $after=@(Get-Content -LiteralPath $journal)
+        if($after.Count -ne 8 -or $after[1] -cne 'r' -or $after[2] -cne 'b' -or $after[3] -cne 'b' -or $after[4] -cne '0' -or
+           $after[5] -cnotmatch '^[0-9a-f]{32}$' -or $after[5] -ceq $old[5] -or
+           $after[6] -cne $ManifestDigest -or $after[7] -cne '-'){throw 'Locked test exact reverted remove journal mismatch'}
+        if((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash -cne $readyHash){throw 'Locked test marker changed'}
+        Assert-LockedPayload
+        Assert-LockedRegistration
+    }finally{$holder.Dispose()}
+    Write-Host "Actual 91-member $Arch DLL sharing conflict exit=5; exact rollback and dual-view registration restored PASS"
+    return [ordered]@{architecture=$Arch;dll_sha256=$dllHash;exit_code=5;reverted=$true;all_91_members_unchanged=$true;readiness_unchanged=$true;registration_restored=$true}
+}
+$lockedEvidence=@()
+$sentinel=$null
+$sentinelRoot=$null
+$sentinelHash=$null
 $installed=$false
 try{
     Setup '--verify-payload'
@@ -177,14 +278,59 @@ try{
     $before=(Get-FileHash -LiteralPath $marker).Hash
     foreach($scenario in @('fresh','existing')){Exercise $scenario}
     if((Get-FileHash -LiteralPath $marker).Hash -cne $before){throw 'Ordinary account changed protected marker'}
+    if($LockedDllRegression){
+        # Parent synthetic user data, deliberately outside every installation slot.
+        # Only a freshly created fixture in this disposable hosted session is used.
+        $sentinelRoot=Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'HagemiIME'
+        if(Test-Path -LiteralPath $sentinelRoot){throw 'Existing hosted parent profile refused for sentinel fixture'}
+        $rime=Join-Path $sentinelRoot 'Rime'
+        [void](New-Item -ItemType Directory -Path $rime)
+        $sentinel=Join-Path $rime 'fixture.userdb'
+        $stream=[IO.File]::Open($sentinel,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try{
+            $bytes=[Text.Encoding]::ASCII.GetBytes('synthetic-locked-dll-userdb')
+            $stream.Write($bytes,0,$bytes.Length)
+        }finally{$stream.Dispose()}
+        $sentinelHash=(Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+        foreach($arch in @('x64','x86')){
+            $lockedEvidence+=Exercise-LockedDll $arch
+            if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $sentinelHash){throw 'Locked test user sentinel changed'}
+        }
+    }
     Setup '--uninstall';$installed=$false
     if((Test-Path -LiteralPath $active) -or (Test-Path -LiteralPath $marker)){throw 'Uninstall left active generation or readiness marker'}
     Assert-OwnerSetupDigest
     if($OwnerLauncherTrial){Assert-OwnerRegistrationAbsent;Write-Host 'Actual owner uninstall left both HKLM/HKCU registration views absent PASS'}
-    Write-Host 'Actual exact 91 generation installed, verified ordinary accounts and removed PASS'
+    if($LockedDllRegression){
+        foreach($leaf in @('parked','staged','.incoming-copy')){
+            if(Test-Path -LiteralPath (Join-Path $product $leaf)){throw 'Locked test generation residue'}
+        }
+        if(@(Get-ChildItem -LiteralPath $program -Directory -Filter 'HagemiIME.Payload-*').Count){throw 'Locked test source residue'}
+        $terminal=@(Get-Content -LiteralPath (Join-Path $product 'journal.v1'))
+        if($terminal.Count -ne 8 -or $terminal[1] -cne 'r' -or $terminal[2] -cne 'f' -or $terminal[3] -cne 'c' -or $terminal[4] -cne '2' -or $terminal[5] -cnotmatch '^[0-9a-f]{32}$' -or $terminal[6] -cne $ManifestDigest -or $terminal[7] -cne '-'){throw 'Locked test final committed removal mismatch'}
+        if($lockedEvidence.Count -ne 2 -or (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $sentinelHash){throw 'Locked test final evidence mismatch'}
+        $report=[ordered]@{scope='hosted_owner_91_locked_dll_read_handles';review_commit=$env:GITHUB_SHA;manifest_sha256=$ManifestDigest;setup_sha256=$ExpectedSetupDigest;cases=$lockedEvidence;removal_after_release=$true;all_generation_slots_absent=$true;both_registry_views_absent=$true;synthetic_userdb_preserved=$true;production_release_ready=$false;loaded_image_section_verified=$false;reboot_verified=$false}
+        $out=Join-Path $env:RUNNER_TEMP 'hagemi-087-evidence/locked-dll.json'
+        if(Test-Path -LiteralPath $out){throw 'Locked test report already exists'}
+        [IO.File]::WriteAllText($out,($report|ConvertTo-Json -Depth 6 -Compress)+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+        Write-Host 'Actual owner 91 x86/x64 locked DLL rollback, release then removal, synthetic userdb preserved PASS'
+    }
+    Write-Host 'Actual exact 91 generation installed, verified ordinary accounts and removed PASS' 
 }finally{
     if($installed){
         if(-not [HagemiStandardLaunch]::ChildStopped){throw 'Owned descendants unconfirmed; refuse uninstall'}
         Setup '--uninstall'
+    }
+    if($null -ne $sentinel -and $null -ne $sentinelHash){
+        if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $sentinelHash){throw 'Refusing cleanup of changed parent sentinel'}
+        $rime=Split-Path -Parent $sentinel
+        if(@(Get-ChildItem -LiteralPath $rime -Force).Count -ne 1 -or
+           @(Get-ChildItem -LiteralPath $sentinelRoot -Force).Count -ne 1 -or
+           ((Get-Item -LiteralPath $sentinel -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+           ((Get-Item -LiteralPath $rime -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+           ((Get-Item -LiteralPath $sentinelRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Parent sentinel inventory/link changed'}
+        Remove-Item -LiteralPath $sentinel
+        [IO.Directory]::Delete($rime)
+        [IO.Directory]::Delete($sentinelRoot)
     }
 }
