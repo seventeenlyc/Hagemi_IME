@@ -1,38 +1,93 @@
 # Hagemi IME - Weasel 0.18.0 (commit 4a21139c6cbd7157da36e404369e9ab596b931e6)
-# 原创紫色猫娘占位主题配置（仅色板，无未授权外部原图）
+# Windows 11 微软拼音风格横向 Fluent 主题（自动跟随系统深/浅色模式）
 # 颜色格式：显式声明 color_format: abgr（Weasel 默认小端 BGR 0xBBGGRR）
 
 patch:
-  style/color_scheme: hagemi_purple_light_placeholder
-  style/color_scheme_dark: hagemi_purple_placeholder
-  style/font_face: "Microsoft YaHei"
+  style/color_scheme: hagemi_fluent_light
+  style/color_scheme_dark: hagemi_fluent_dark
+  style/font_face: "Microsoft YaHei UI, Microsoft YaHei"
+  style/label_font_face: "Segoe UI"
+  style/comment_font_face: "Microsoft YaHei UI, Microsoft YaHei"
   style/font_point: 14
   style/label_font_point: 12
   style/comment_font_point: 12
+  style/horizontal: true
+  style/inline_preedit: true
+  style/preedit_type: composition
+  style/label_format: "%s"
+  style/mark_text: ""
+  style/hover_type: hilite
+  style/paging_on_scroll: true
   style/layout/type: horizontal
-  style/layout/corner_radius: 10
+  style/layout/align_type: center
+  style/layout/min_width: 0
+  style/layout/max_width: 0
+  style/layout/corner_radius: 8
   style/layout/round_corner: 6
-  style/layout/border_width: 2
-  style/layout/margin_x: 12
+  style/layout/border_width: 1
+  style/layout/margin_x: 10
   style/layout/margin_y: 8
-  style/layout/candidate_spacing: 10
+  style/layout/spacing: 8
+  style/layout/candidate_spacing: 14
   style/layout/hilite_spacing: 4
-  style/layout/hilite_padding: 6
+  style/layout/hilite_padding: 5
+  style/layout/hilite_padding_x: 8
+  style/layout/hilite_padding_y: 4
   style/layout/shadow_radius: 0
+
+  preset_color_schemes/hagemi_fluent_light:
+    name: "Hagemi Fluent 浅色 / Hagemi Fluent Light"
+    author: "Hagemi_IME"
+    color_format: abgr
+    # #F9F9F9 -> 0xF9F9F9 | #D6D6D6 -> 0xD6D6D6 | #1A1A1A -> 0x1A1A1A
+    # #5C5C5C -> 0x5C5C5C | #EFEFEF -> 0xEFEFEF | #E5EBF5 -> 0xF5EBE5
+    # #C3D3E6 -> 0xE6D3C3 | #111111 -> 0x111111 | #005FB8 -> 0xB85F00
+    back_color: 0xF9F9F9
+    border_color: 0xD6D6D6
+    text_color: 0x1A1A1A
+    hilited_text_color: 0x1A1A1A
+    hilited_back_color: 0xEFEFEF
+    hilited_candidate_text_color: 0x111111
+    hilited_candidate_back_color: 0xF5EBE5
+    hilited_candidate_border_color: 0xE6D3C3
+    candidate_text_color: 0x1A1A1A
+    comment_text_color: 0x5C5C5C
+    hilited_comment_text_color: 0xB85F00
+    label_color: 0x5C5C5C
+    hilited_label_color: 0xB85F00
+
+  preset_color_schemes/hagemi_fluent_dark:
+    name: "Hagemi Fluent 深色 / Hagemi Fluent Dark"
+    author: "Hagemi_IME"
+    color_format: abgr
+    # #242424 -> 0x242424 | #3F3F3F -> 0x3F3F3F | #F3F3F3 -> 0xF3F3F3
+    # #A8A8A8 -> 0xA8A8A8 | #323232 -> 0x323232 | #3A3D45 -> 0x453D3A
+    # #4D5463 -> 0x63544D | #FFFFFF -> 0xFFFFFF | #60CDFF -> 0xFFCD60
+    back_color: 0x242424
+    border_color: 0x3F3F3F
+    text_color: 0xF3F3F3
+    hilited_text_color: 0xFFFFFF
+    hilited_back_color: 0x323232
+    hilited_candidate_text_color: 0xFFFFFF
+    hilited_candidate_back_color: 0x453D3A
+    hilited_candidate_border_color: 0x63544D
+    candidate_text_color: 0xF3F3F3
+    comment_text_color: 0xA8A8A8
+    hilited_comment_text_color: 0xFFCD60
+    label_color: 0xA8A8A8
+    hilited_label_color: 0xFFCD60
 
   preset_color_schemes/hagemi_purple_placeholder:
     name: "Hagemi 紫色暗色占位 / Hagemi Purple Dark"
     author: "Hagemi_IME (Original Palette Placeholder)"
     color_format: abgr
-    # #1F1830 -> 0x30181F | #8B5CF6 -> 0xF65C8B | #A855F7 -> 0xF755A8
-    # #F5F3FF -> 0xFFF3F5 | #C4B5FD -> 0xFDB5C4 | #EC4899 -> 0x9948EC
     back_color: 0x30181F
     border_color: 0xF65C8B
     text_color: 0xFFF3F5
     hilited_text_color: 0xFFF3F5
     hilited_back_color: 0x30181F
     hilited_candidate_text_color: 0xFFF3F5
-    hilited_candidate_back_color: 0xED3A7C  # #7C3AED; 5.19:1 text contrast
+    hilited_candidate_back_color: 0xED3A7C
     hilited_candidate_border_color: 0x9948EC
     candidate_text_color: 0xFFF3F5
     comment_text_color: 0x9948EC
@@ -44,15 +99,13 @@ patch:
     name: "Hagemi 紫色亮色占位 / Hagemi Purple Light"
     author: "Hagemi_IME (Original Palette Placeholder)"
     color_format: abgr
-    # #F5F3FF -> 0xFFF3F5 | #7C3AED -> 0xED3A7C | #EDE9FE -> 0xFEE9ED
-    # #A855F7 -> 0xF755A8 | #1F1830 -> 0x30181F | #5B21B6 -> 0xB6215B | #BE185D -> 0x5D18BE
     back_color: 0xFFF3F5
     border_color: 0xED3A7C
     text_color: 0x30181F
     hilited_text_color: 0x30181F
     hilited_back_color: 0xFEE9ED
     hilited_candidate_text_color: 0xFFF3F5
-    hilited_candidate_back_color: 0xED3A7C  # #7C3AED; 5.19:1 text contrast
+    hilited_candidate_back_color: 0xED3A7C
     hilited_candidate_border_color: 0xED3A7C
     candidate_text_color: 0x30181F
     comment_text_color: 0x5D18BE
