@@ -94,6 +94,123 @@ SIMPLIFIED_BASE_REQUIRED_FILES = (
 
 SIMPLIFIED_BASE_LICENSE_NAME = "RIME_PINYIN_SIMP_APACHE-2.0.txt"
 
+HAGEMI_FLUENT_WEASEL_STYLE_BLOCK = """style:
+  antialias_mode: default
+  ascii_tip_follow_cursor: false
+  color_scheme: hagemi_fluent_light
+  color_scheme_dark: hagemi_fluent_dark
+  font_face: "Microsoft YaHei UI, Microsoft YaHei"
+  label_font_face: "Segoe UI"
+  comment_font_face: "Microsoft YaHei UI, Microsoft YaHei"
+  font_point: 14
+  label_font_point: 12
+  comment_font_point: 12
+  candidate_abbreviate_length: 0
+  click_to_capture: false
+  horizontal: true
+  fullscreen: false
+  inline_preedit: true
+  preedit_type: composition
+  display_tray_icon: false
+  label_format: "%s"
+  mark_text: ""
+  hover_type: hilite
+  paging_on_scroll: true
+  vertical_auto_reverse: false
+  vertical_text: false
+  vertical_text_left_to_right: false
+  vertical_text_with_wrap: false
+  layout:
+    type: horizontal
+    align_type: center
+    max_width: 0
+    min_width: 0
+    min_height: 0
+    max_height: 0
+    border_width: 1
+    margin_x: 10
+    margin_y: 8
+    spacing: 8
+    candidate_spacing: 14
+    hilite_spacing: 4
+    hilite_padding: 5
+    hilite_padding_x: 8
+    hilite_padding_y: 4
+    round_corner: 6
+    corner_radius: 8
+    shadow_radius: 0
+    shadow_offset_x: 0
+    shadow_offset_y: 0
+    linespacing: 0
+    baseline: 0
+"""
+
+HAGEMI_FLUENT_COLOR_SCHEMES_BLOCK = """  hagemi_fluent_light:
+    name: "Hagemi Fluent 浅色 / Hagemi Fluent Light"
+    author: "Hagemi_IME"
+    color_format: abgr
+    back_color: 0xF9F9F9
+    border_color: 0xD6D6D6
+    text_color: 0x1A1A1A
+    hilited_text_color: 0x1A1A1A
+    hilited_back_color: 0xEFEFEF
+    hilited_candidate_text_color: 0x111111
+    hilited_candidate_back_color: 0xF5EBE5
+    hilited_candidate_border_color: 0xE6D3C3
+    candidate_text_color: 0x1A1A1A
+    comment_text_color: 0x5C5C5C
+    hilited_comment_text_color: 0xB85F00
+    label_color: 0x5C5C5C
+    hilited_label_color: 0xB85F00
+
+  hagemi_fluent_dark:
+    name: "Hagemi Fluent 深色 / Hagemi Fluent Dark"
+    author: "Hagemi_IME"
+    color_format: abgr
+    back_color: 0x242424
+    border_color: 0x3F3F3F
+    text_color: 0xF3F3F3
+    hilited_text_color: 0xFFFFFF
+    hilited_back_color: 0x323232
+    hilited_candidate_text_color: 0xFFFFFF
+    hilited_candidate_back_color: 0x453D3A
+    hilited_candidate_border_color: 0x63544D
+    candidate_text_color: 0xF3F3F3
+    comment_text_color: 0xA8A8A8
+    hilited_comment_text_color: 0xFFCD60
+    label_color: 0xA8A8A8
+    hilited_label_color: 0xFFCD60
+"""
+
+
+def render_hagemi_weasel_yaml(base_weasel_yaml: str) -> str:
+    """Apply Hagemi Microsoft-Pinyin-inspired horizontal Fluent Light/Dark UI defaults."""
+    normalized = base_weasel_yaml.replace("\r\n", "\n")
+    style_marker = "\nstyle:\n"
+    schemes_marker = "\npreset_color_schemes:\n"
+    if style_marker in normalized and schemes_marker in normalized:
+        s_idx = normalized.index(style_marker)
+        p_idx = normalized.index(schemes_marker)
+        require(s_idx < p_idx, "Unexpected section ordering in base weasel.yaml")
+        prefix = normalized[: s_idx + 1]
+        schemes_rest = normalized[p_idx + len(schemes_marker) :]
+        return (
+            prefix
+            + HAGEMI_FLUENT_WEASEL_STYLE_BLOCK
+            + "\npreset_color_schemes:\n"
+            + HAGEMI_FLUENT_COLOR_SCHEMES_BLOCK
+            + "\n"
+            + schemes_rest
+        )
+    # Synthetic minimal weasel.yaml fallback (used in offline unit tests).
+    return (
+        normalized.rstrip("\n")
+        + "\n\n"
+        + HAGEMI_FLUENT_WEASEL_STYLE_BLOCK
+        + "\npreset_color_schemes:\n"
+        + HAGEMI_FLUENT_COLOR_SCHEMES_BLOCK
+    )
+
 FORBIDDEN_TOP_LEVEL = frozenset({
     "active",
     "parked",
@@ -490,6 +607,12 @@ def stage_msi_payload(
             lic_dest = work / "licenses" / SIMPLIFIED_BASE_LICENSE_NAME
             lic_dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(simp_license_src, lic_dest)
+
+            # Apply Hagemi's horizontal Fluent Light/Dark UI defaults to x64/data/weasel.yaml.
+            weasel_yaml_path = data_dir / "weasel.yaml"
+            require(weasel_yaml_path.is_file(), "Missing x64/data/weasel.yaml in source payload")
+            updated_weasel = render_hagemi_weasel_yaml(weasel_yaml_path.read_text(encoding="utf-8"))
+            weasel_yaml_path.write_text(updated_weasel, encoding="utf-8", newline="\n")
 
         # Install the MSI user-session launcher at x64/HagemiIME-Launcher.exe.
         launcher_dest = work / "x64" / "HagemiIME-Launcher.exe"

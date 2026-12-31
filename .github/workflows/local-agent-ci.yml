@@ -1,0 +1,42 @@
+name: Local Agent closed tool and consent CI
+on:
+  push:
+    branches: ["ai/**"]
+    paths:
+      - "src/agent_runtime/**"
+      - ".github/workflows/local-agent-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/agent_runtime/**"
+      - ".github/workflows/local-agent-ci.yml"
+permissions:
+  contents: read
+jobs:
+  local-agent:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+        configuration: [Debug, Release]
+    steps:
+      - name: Checkout exact SHA-256 revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Obtain explicitly pinned JSON build dependency
+        run: python scripts/fetch_provider_json.py --output-dir build/provider-json
+      - name: Configure deterministic Agent
+        run: cmake -S src/agent_runtime -B module-build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }} -DHAGEMI_PROVIDER_JSON_INCLUDE="${{ github.workspace }}/build/provider-json"
+      - name: Build local Agent
+        run: cmake --build module-build --config ${{ matrix.configuration }} --parallel 2
+      - name: Actual tool execution and approval regressions (pure local only)
+        run: ctest --test-dir module-build -C ${{ matrix.configuration }} --output-on-failure --no-tests=error
