@@ -144,6 +144,7 @@ try{
             Run-Probe $hostPath '--abandon-child' 0
             Run-Probe $hostPath '--protected-test' 0
             Write-Host "Actual protected launch/role, writable-image denial, production OFF protocol, revoke/stop/relaunch and abrupt host contained cleanup PASS: $layout"
+            Write-Host "Actual protected read-only settings intent missing/disabled/requested/hardlink/malformed, byte preservation, OFF and fixture cleanup PASS: $layout"
         }
     }
 }finally{
@@ -196,4 +197,8 @@ try{
     }
     if($errors.Count){throw ('Hosted fixture cleanup failure: '+($errors -join '; '))}
 }
-Write-Host 'Actual standard account/protected fixture cleanup PASS; no product installer, real IME, settings or provider calls'
+if($ActualNativeServer){
+    Write-Host 'Actual standard account/protected fixture cleanup PASS; no product installer, real IME, settings or provider calls'
+}else{
+    Write-Host 'Actual standard account/protected fixture cleanup PASS; synthetic settings intent only, no product installer, real IME or provider calls'
+}

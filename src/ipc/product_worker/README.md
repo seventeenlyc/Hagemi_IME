@@ -24,8 +24,8 @@ Windows 10+ job-list assignment, an owned kill-on-close job, readback of job mem
 the preceding slice. The child accepts only that handle after checking the
 fixed server identity and actual pipe endpoint; it does not open a PID received
 from an unverified caller. The worker's closed, versioned protocol accepts
-only status, revoke and stop from the controller. There is no suggestion or
-settings/credential operation in this slice. The real provider gate is OFF;
+status, revoke and stop from the controller, plus the later explicit read-only
+settings intent query described below. There is no suggestion or credential operation. The real provider gate is OFF;
 even a valid controller cannot enable it. No new backend links to WinHTTP,
 actual credentials or cloud providers. The current mock preview is unchanged.
 
@@ -85,3 +85,20 @@ general failure (31); success requires acknowledged revoke and clean stop.
 The standard-account harness also checks consecutive accepted revoke
 sequences followed immediately by shutdown, and terminal fault/zero proof
 when a backend cannot launch under an untrusted path.
+
+## Explicit read-only AI settings intent
+The protected controller may explicitly query SETTINGS_INTENT. The Worker
+resolves the current user OS LocalAppData default known folder and holds
+canonical non-reparse directories to fixed HagemiIME/settings/settings.cfg;
+it reads only through AppSettingsStore. Missing/unreadable/invalid is
+INTENT_UNAVAILABLE; valid master OFF is INTENT_DISABLED; valid master ON is
+INTENT_REQUESTED. These are intent observations, not live capabilities:
+ordinary STATUS remains OFF regardless; no credentials, network, user input,
+writes, path arguments, automatic polling, generation authority or real UI
+integration. This path is distinct from Rime data and the settings center's
+other configuration. The protected standard-account harness uses only a
+disposable isolated profile and explicitly creates, checks byte-identical
+readback, and removes its synthetic settings fixture. Normal server startup
+and the existing zero-input native status probe never query it.
+The same synthetic fixture checks a second hardlink is rejected and removes
+only that owned link before checking the original file remains unchanged.

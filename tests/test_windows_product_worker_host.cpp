@@ -1,9 +1,77 @@
 #include "ipc/product_worker/windows_product_backend.hpp"
+#include "ipc/product_worker/windows_settings_intent.hpp"
+#include <fstream>
+#include <iterator>
 #include <chrono>
 #include <thread>
 #include <iostream>
 #include <string_view>
 using namespace hagemi::ipc::product_worker;
+namespace {
+namespace as=hagemi::app_settings;
+struct OwnedSettingsFixture {
+    fs::path root;
+    bool own_parent=false,own_root=false,own_file=false,own_link=false;
+    bool create() {
+        const auto fixed=settings_intent_root();
+        if(!fixed) return false;
+        root=*fixed;
+        std::error_code ec;
+        own_parent=fs::create_directory(root.parent_path(),ec);
+        if(!own_parent||ec) return false; // reject any existing profile
+        own_root=fs::create_directory(root,ec);
+        return own_root&&!ec;
+    }
+    fs::path file() const {return root/L"settings.cfg";}
+    fs::path link() const {return root/L"settings-link-check.cfg";}
+    bool cleanup() {
+        std::error_code ec;
+        if(own_link){if(!fs::remove(link(),ec)||ec)return false;own_link=false;}
+        if(own_file){fs::remove(file(),ec);if(ec)return false;own_file=false;}
+        if(own_root){if(!fs::remove(root,ec)||ec)return false;own_root=false;}
+        if(own_parent){if(!fs::remove(root.parent_path(),ec)||ec)return false;own_parent=false;}
+        return true;
+    }
+    ~OwnedSettingsFixture(){try{(void)cleanup();}catch(...){}}
+};
+std::string fixture_bytes(const fs::path& file) {
+    std::ifstream input(file,std::ios::binary);
+    return {std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
+}
+bool test_settings_intent(ProductWorkerConnection& connection) {
+    if(connection.settings_intent()!=SettingsIntent::Unavailable||!connection.status_off())return false;
+    OwnedSettingsFixture fixture;
+    if(!fixture.create()||connection.settings_intent()!=SettingsIntent::Unavailable)return false;
+    as::AppSettingsStore store(fixture.root,fixture.file());
+    as::AppSettings settings;
+    fixture.own_file=true; // only inside exclusively created fixture directory
+    if(!store.save(settings).ok())return false;
+    auto before=fixture_bytes(fixture.file());
+    if(before.empty()||connection.settings_intent()!=SettingsIntent::Disabled||
+       before!=fixture_bytes(fixture.file())||!connection.status_off())return false;
+    settings.ai_features_enabled=true;
+    if(!store.save(settings).ok())return false;
+    before=fixture_bytes(fixture.file());
+    if(before.empty()||connection.settings_intent()!=SettingsIntent::Requested||
+       before!=fixture_bytes(fixture.file())||!connection.status_off())return false;
+    // Revoke cannot turn on runtime or write the user's requested master bit.
+    if(!connection.revoke()||connection.settings_intent()!=SettingsIntent::Requested||
+       before!=fixture_bytes(fixture.file())||!connection.status_off())return false;
+    // A second link to the same owned file is rejected; removing only
+    // that fixture link restores the original ordinary file.
+    fixture.own_link=CreateHardLinkW(fixture.link().c_str(),fixture.file().c_str(),nullptr)!=FALSE;
+    if(!fixture.own_link||connection.settings_intent()!=SettingsIntent::Unavailable||
+       !connection.status_off())return false;
+    std::error_code ec;
+    if(!fs::remove(fixture.link(),ec)||ec)return false;
+    fixture.own_link=false;
+    if(connection.settings_intent()!=SettingsIntent::Requested||before!=fixture_bytes(fixture.file()))return false;
+    {std::ofstream bad(fixture.file(),std::ios::binary|std::ios::trunc);bad<<"invalid";if(!bad)return false;}
+    if(connection.settings_intent()!=SettingsIntent::Unavailable||
+       fixture_bytes(fixture.file())!="invalid"||!connection.status_off()||!fixture.cleanup())return false;
+    return connection.settings_intent()==SettingsIntent::Unavailable&&connection.status_off();
+}
+}
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     if (std::string_view(argv[1]) == "--untrusted-location") {
@@ -34,7 +102,9 @@ int main(int argc, char** argv) {
     // disposable runner script. It is not a production WeaselServer binary.
     if (!ProductImages::verify_current(ProductRole::Server)) return 4;
     auto connection = ProductWorkerConnection::launch();
-    if (!connection || !connection->status_off() || !connection->revoke() ||
+    if(!connection||!test_settings_intent(*connection)) return 18;
+    std::cout<<"Actual protected Worker read-only settings intent missing/disabled/requested/hardlink/malformed and OFF invariants PASS\\n";
+    if (!connection->status_off() || !connection->revoke() ||
         !connection->status_off() || !connection->stop()) return 5;
     // A stopped channel must never be reused.
     if (connection->status_off()) return 6;

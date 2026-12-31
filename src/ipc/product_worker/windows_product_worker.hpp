@@ -2,6 +2,7 @@
 #ifdef _WIN32
 #include "windows_product_peer.hpp"
 #include "worker_protocol.hpp"
+#include "windows_settings_intent.hpp"
 #include <charconv>
 #include <cstdint>
 #include <optional>
@@ -40,13 +41,17 @@ inline int run_product_worker(std::string_view address_ascii, std::string_view h
         if (!channel) return 4;
         // All actual services remain disabled. A future separately reviewed
         // runtime will map explicit privileged control to ProviderWorkerSession.
-        // No external I/O or credential routines are linked by this entry.
+        // Only the explicit intent query touches nonsecret settings; no
+        // credential routines or network are linked by this entry.
         std::string message;
         for (;;) {
             if (!channel.read(message, wc::kMaxOperationMs)) return 0;
             switch (decode_command(PeerRole::Controller, message)) {
                 case Command::Status:
                     if (!channel.write(kStatusOff, 1000)) return 5;
+                    break;
+                case Command::SettingsIntent:
+                    if(!channel.write(encode_intent(read_settings_intent()),1000)) return 5;
                     break;
                 case Command::Revoke:
                     if (!channel.write(kRevoked, 1000)) return 5;
