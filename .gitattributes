@@ -19,7 +19,11 @@ tests/modern_dict_baseline/synthetic_cases.tsv -text
 # Preserve exact independently curated candidate and review bytes.
 data/dicts/curated/modern_general.tsv -text
 data/dicts/curated/modern_tech.tsv -text
+data/dicts/curated/weight_demotions.tsv -text
 docs/MODERN_CURATED_SEED.md -text
 
 # Pre-registered separate holdout.
 tests/modern_dict_baseline/holdout.tsv -text
+
+# Byte-exact simplified base candidate lock.
+installer/simplified_base.lock.json -text
