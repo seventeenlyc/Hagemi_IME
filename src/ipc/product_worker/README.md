@@ -72,3 +72,16 @@ account harness proves the Worker remains connected beyond its idle timeout,
 acknowledges a queued revoke and shuts down cleanly. There is no actual normal
 server startup, TSF, UI, settings, credentials, input or provider call site.
 The owner must not wait for destruction/join on the UI or key callback path.
+
+## Actual upstream one-shot probe uses the backend owner
+
+The existing --hagemi-ai-worker-status zero-input command now waits for the
+protected backend's initial and subsequent OFF heartbeat, queues a revoke,
+verifies its acknowledged sequence and requests orderly shutdown. It remains
+an explicitly invoked diagnostic before ordinary IME initialization, not a
+normal server startup or a key callback. The prior exit contract is retained:
+launch refusal is access denied (5); timeout/protocol/cleanup failures are
+general failure (31); success requires acknowledged revoke and clean stop.
+The standard-account harness also checks consecutive accepted revoke
+sequences followed immediately by shutdown, and terminal fault/zero proof
+when a backend cannot launch under an untrusted path.

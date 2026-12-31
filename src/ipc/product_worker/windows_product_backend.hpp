@@ -26,6 +26,7 @@ public:
     ProductWorkerBackend& operator=(const ProductWorkerBackend&) = delete;
 
     BackendState state() const noexcept { return state_.load(); }
+    bool launch_refused() const noexcept { return launch_refused_.load(); }
     std::uint64_t off_proofs() const noexcept { return proofs_.load(); }
     std::uint64_t acknowledged_revoke() const noexcept { return ack_.load(); }
 
@@ -50,7 +51,7 @@ private:
     void run() noexcept {
         try {
             auto connection=ProductWorkerConnection::launch();
-            if (!connection) { state_=BackendState::Faulted; return; }
+            if (!connection) { launch_refused_=true; state_=BackendState::Faulted; return; }
             proofs_=1; // launch verified exact OFF reply
             state_=BackendState::LastOffProof;
             for (;;) {
@@ -88,6 +89,7 @@ private:
         } catch (...) { state_=BackendState::Faulted; }
     }
 
+    std::atomic<bool> launch_refused_{false};
     std::atomic<BackendState> state_{BackendState::Starting};
     std::atomic<std::uint64_t> proofs_{0},ack_{0};
     std::mutex mutex_;
