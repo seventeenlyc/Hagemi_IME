@@ -143,3 +143,22 @@ a selected candidate after timer expiry, recover a new generation, reject
 an old display gesture, consume the new exact candidate once, and count
 four offline transport calls. The portable cross-lease negative independently
 uses the same slot. No real TSF edit/UI/production channel is implemented.
+
+### Latest-only async backend queue (offline)
+`LatestAssociationQueue` is an explicitly enabled, joined owner using the actual
+focus-bound offline dispatcher. It holds at most one in-flight request, one
+pending latest request and one unconsumed result. Submitting supersedes queued
+and completed work and cooperatively cancels the active token, without waiting
+on provider I/O. Revoke clears all tickets; invalid/denied submit also clears
+prior work. No automatic restart, no callbacks into host UI. A returned raw
+frame must still go through the owner's exact current ReplyGate /
+HostSelectionLease; local tickets are not authority. Host must serialize
+composition/revoke/poll with its own state and join the queue off the input
+thread; cooperative transport cancellation does not imply a hard join deadline.
+Owned live frame/reply bytes are wiped on release (not arbitrary allocator/OS
+copies). Default construction is OFF and creates no thread.
+The test blocks a synthetic transport within the actual WorkerSession/real
+wire path, submits two newer requests while the first is
+blocked, checks cancellation and actual calls (middle never executed), verifies
+the latest exact reply, revokes a blocked request and joins. No real input,
+network, credentials, normal startup or UI integration.
