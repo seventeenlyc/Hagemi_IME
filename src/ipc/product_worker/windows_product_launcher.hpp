@@ -102,6 +102,14 @@ public:
     }
 
     bool status_off() { return exchange("HAGEMI-WORKER/1 STATUS", kStatusOff); }
+    std::optional<SettingsIntent> settings_intent() {
+        std::string response;
+        SettingsIntent intent{};
+        if(proof_.matches(process_.get(),ProductRole::Worker)&&
+           channel_.write(kIntentQuery,1000)&&channel_.read(response,1000)&&decode_intent(response,intent))
+            return intent;
+        channel_.close();job_.reset();return std::nullopt;
+    }
     bool revoke() { return exchange("HAGEMI-WORKER/1 REVOKE", kRevoked); }
     bool stop() {
         const bool ack = exchange("HAGEMI-WORKER/1 STOP", kStopped);
