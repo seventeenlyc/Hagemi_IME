@@ -1,4 +1,5 @@
-param([Parameter(Mandatory=$true)][ValidateSet('Debug','Release')][string]$Config)
+param([Parameter(Mandatory=$true)][ValidateSet('Debug','Release')][string]$Config,
+      [switch]$ActualNativeServer)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -21,7 +22,18 @@ if((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $outside) -or
 $build=Join-Path $env:RUNNER_TEMP "hagemi-product-worker/$Config"
 $hostExe=Join-Path $build 'test_windows_product_worker_host.exe'
 $workerExe=Join-Path $build 'hagemi_worker.exe'
-foreach($file in @($hostExe,$workerExe)){
+$dependencyFiles=@()
+if($ActualNativeServer){
+    if($Config -cne 'Release'){throw 'Native upstream server is built in Release only'}
+    $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    $nativeOutput=Join-Path $repo 'vendor/weasel/output'
+    $hostExe=Join-Path $nativeOutput 'WeaselServer.exe'
+    # The normal hosted bridge uses a provider fixture at output/hagemi_worker.exe.
+    # The actual production Worker is always separately built in this directory.
+    $workerExe=Join-Path $repo 'build-native-components/Release/hagemi_worker.exe'
+    $dependencyFiles=@(@('rime.dll','WinSparkle.dll') | ForEach-Object {Join-Path $nativeOutput $_})
+}
+foreach($file in (@($hostExe,$workerExe)+$dependencyFiles)){
     $item=Get-Item -LiteralPath $file -Force
     if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid build file'}
 }
@@ -59,6 +71,12 @@ function Copy-OwnedFile([string]$source,[string]$target,[string]$hash){
     Set-Acl -LiteralPath $target -AclObject $acl
     if((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $hash){throw 'Exact copy digest mismatch'}
 }
+function Copy-NativeDependencies([string]$layout){
+    foreach($dep in $dependencyFiles){
+        $hash=(Get-FileHash -LiteralPath $dep -Algorithm SHA256).Hash
+        Copy-OwnedFile $dep (Join-Path $layout (Split-Path -Leaf $dep)) $hash
+    }
+}
 function Run-Probe([string]$exe,[string]$arguments,[int]$expected){
     $script:childStarted=$true
     $cmd='"'+$exe+'" '+$arguments
@@ -76,7 +94,13 @@ try{
     New-OwnedDirectory $outside $true
     $outsideHost=Join-Path $outside 'WeaselServer.exe'
     Copy-OwnedFile $hostExe $outsideHost $hostHash
-    Run-Probe $outsideHost '--untrusted-location' 0
+    Copy-NativeDependencies $outside
+    if($ActualNativeServer){
+        Run-Probe $outsideHost '--hagemi-ai-worker-status' 5
+        Run-Probe $outsideHost '--hagemi-ai-worker-status /q' 87
+        Run-Probe $outsideHost '/q --hagemi-ai-worker-status' 87
+        Run-Probe $outsideHost '--hagemi-ai-worker-status=forged' 87
+    }else{Run-Probe $outsideHost '--untrusted-location' 0}
     Write-Host 'Exact filename outside product root denied PASS'
 
     New-OwnedDirectory $root $true
@@ -91,10 +115,14 @@ try{
         $workerPath=Join-Path $layout 'hagemi_worker.exe'
         Copy-OwnedFile $hostExe $hostPath $hostHash
         Copy-OwnedFile $workerExe $workerPath $workerHash
+        Copy-NativeDependencies $layout
         # Same production binary but no inherited controller handle; reject
         # before any application command or access to settings/credentials.
         Run-Probe $workerPath '--native-worker-channel x 1' 3
-        Run-Probe $hostPath '--protected-test' 0
+        if($ActualNativeServer){
+            Run-Probe $hostPath '"--HAGEMI-AI-WORKER-STATUS"' 0
+            Run-Probe $hostPath '--hagemi-ai-worker-status /q' 87
+        }else{Run-Probe $hostPath '--protected-test' 0}
         # A fixed filename alone cannot authorize a user-writable image.
         # Introduce only an ACL fault on the owned disposable fixture, then
         # restore the exact previous ACL before further tests or cleanup.
@@ -103,12 +131,20 @@ try{
         $fault.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user.SID,
             [Security.AccessControl.FileSystemRights]::Modify,[Security.AccessControl.AccessControlType]::Allow))
         Set-Acl -LiteralPath $workerPath -AclObject $fault
-        try{Run-Probe $hostPath '--untrusted-location' 0}
-        finally{Set-Acl -LiteralPath $workerPath -AclObject $before}
-        Run-Probe $hostPath '--protected-test' 0
-        Run-Probe $hostPath '--abandon-child' 0
-        Run-Probe $hostPath '--protected-test' 0
-        Write-Host "Actual protected launch/role, writable-image denial, production OFF protocol, revoke/stop/relaunch and abrupt host contained cleanup PASS: $layout"
+        try{
+            if($ActualNativeServer){Run-Probe $hostPath '--hagemi-ai-worker-status' 5}
+            else{Run-Probe $hostPath '--untrusted-location' 0}
+        }finally{Set-Acl -LiteralPath $workerPath -AclObject $before}
+        if($ActualNativeServer){
+            Run-Probe $hostPath '--hagemi-ai-worker-status' 0
+            Run-Probe $hostPath '--hagemi-ai-worker-status' 0
+            Write-Host "Actual WeaselServer production status/revoke/stop and repeat, malformed arguments, writable-image denial PASS: $layout"
+        }else{
+            Run-Probe $hostPath '--protected-test' 0
+            Run-Probe $hostPath '--abandon-child' 0
+            Run-Probe $hostPath '--protected-test' 0
+            Write-Host "Actual protected launch/role, writable-image denial, production OFF protocol, revoke/stop/relaunch and abrupt host contained cleanup PASS: $layout"
+        }
     }
 }finally{
     if($childStarted -and -not [HagemiStandardLaunch]::ChildStopped){throw 'Owned child not confirmed stopped; preserve fixture'}
@@ -124,6 +160,15 @@ try{
             }
             foreach($profile in $profiles){
                 if($profile.SID -cne $sid -or $profile.Special -or $profile.Loaded){throw 'Owned fixture profile not safe to remove'}
+                if($ActualNativeServer){
+                    # The early backend diagnostic must not initialize Rime or
+                    # leave an application settings/profile directory.
+                    foreach($relative in @('AppData/Roaming/HagemiIME','AppData/Local/HagemiIME','AppData/Roaming/Rime')){
+                        if(Test-Path -LiteralPath (Join-Path $profile.LocalPath $relative)){
+                            throw 'Native worker status unexpectedly initialized a product or original profile; preserve fixture'
+                        }
+                    }
+                }
                 Remove-CimInstance -InputObject $profile
             }
             if(@(Get-CimInstance -ClassName Win32_UserProfile -Filter "SID = '$sid'").Count){throw 'Fixture profile still exists'}

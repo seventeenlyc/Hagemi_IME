@@ -7,6 +7,9 @@ on:
       - "src/ai_worker/worker_main.cpp"
       - "tests/test_windows_product_worker_host.cpp"
       - "tests/test_product_worker_protocol.cpp"
+      - "tests/test_product_worker_probe_args.cpp"
+      - "native/HagemiProductWorkerProbe.*"
+      - "patches/weasel-product-worker-probe.patch"
       - "scripts/test_product_worker_hosted.ps1"
       - ".github/workflows/product-worker-hosted.yml"
   pull_request:
@@ -16,6 +19,9 @@ on:
       - "src/ai_worker/worker_main.cpp"
       - "tests/test_windows_product_worker_host.cpp"
       - "tests/test_product_worker_protocol.cpp"
+      - "tests/test_product_worker_probe_args.cpp"
+      - "native/HagemiProductWorkerProbe.*"
+      - "patches/weasel-product-worker-probe.patch"
       - "scripts/test_product_worker_hosted.ps1"
       - ".github/workflows/product-worker-hosted.yml"
 permissions:
@@ -47,9 +53,9 @@ jobs:
           $build=Join-Path $env:RUNNER_TEMP 'hagemi-product-worker'
           cmake -S . -B $build -A x64
           if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
-          cmake --build $build --config ${{ matrix.configuration }} --target hagemi_worker test_windows_product_worker_host test_product_worker_protocol --parallel 2
+          cmake --build $build --config ${{ matrix.configuration }} --target hagemi_worker test_windows_product_worker_host test_product_worker_protocol test_product_worker_probe_args --parallel 2
           if($LASTEXITCODE -ne 0){throw 'Native build failed'}
-          ctest --test-dir $build -C ${{ matrix.configuration }} -R '^product_worker_protocol$' --output-on-failure --no-tests=error
+          ctest --test-dir $build -C ${{ matrix.configuration }} -R '^product_worker_(protocol|probe_args)$' --output-on-failure --no-tests=error
           if($LASTEXITCODE -ne 0){throw 'Protocol tests failed'}
       - name: Actual isolated protected launch with standard account and production Worker
         shell: powershell
