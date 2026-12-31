@@ -656,7 +656,18 @@ struct RejectSend : hagemi::provider_http::detail::NativeAsyncHttpCalls {
     BOOL receive(HINTERNET) const noexcept { REQUIRE(false); return FALSE; }
 };
 struct RejectReceive : hagemi::provider_http::detail::NativeAsyncHttpCalls {
+    mutable unsigned send_calls = 0;
     mutable unsigned receive_calls = 0;
+    BOOL send(HINTERNET request, LPCWSTR, DWORD, LPVOID, DWORD, DWORD_PTR context) const noexcept {
+        ++send_calls;
+        // Deterministic inline send-complete notification for this failure
+        // injection only. The real loopback success/stall cases above exercise
+        // OS-issued send/receive completion. Do not depend on server timing to
+        // reach a synthetic immediate ReceiveResponse rejection.
+        hagemi::provider_http::detail::async_http_callback(
+            request, context, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, nullptr, 0);
+        return TRUE;
+    }
     BOOL receive(HINTERNET) const noexcept {
         ++receive_calls;
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -695,10 +706,9 @@ void test_winhttp_failure_cleanup() {
     }
     {
         CancelToken token;
-        LoopbackPeer peer("", true);
         const RejectReceive hook;
-        auto r = exchange_loopback(peer.port, 16, token, seconds(4), hook);
-        REQUIRE(hook.receive_calls == 1);
+        auto r = exchange_loopback(1, 16, token, seconds(4), hook);
+        REQUIRE(hook.send_calls == 1 && hook.receive_calls == 1);
         REQUIRE(r.error == HttpError::NetworkError && r.body.empty());
         require_callbacks_drained();
     }
