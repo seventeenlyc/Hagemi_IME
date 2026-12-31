@@ -206,4 +206,42 @@ static void planner_crossing(){
     REQUIRE(result.proposal.display_plan.proposal_id.empty());
     REQUIRE(runtime.preview(calculation("add",20,22)).proposal.status==ac::ConsentStatus::NoHostContext);
 }
-int main(){tools();consent();planner_binding();planner_crossing();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+struct HiddenCrossingClock final:ac::IClock {
+    mutable unsigned reads=0;
+    std::uint64_t now_ms()const noexcept override {
+        ++reads;
+        return reads==1?1000:reads==3?6000:5999;
+    }
+};
+static void planner_hidden_crossing(){
+    HiddenCrossingClock clock;LocalAgentRuntime runtime(clock);
+    runtime.set_enabled(true);REQUIRE(runtime.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto ticket=runtime.begin_plan_request();
+    REQUIRE(ticket);
+    auto result=runtime.preview_reply(ticket,calculation("add",20,22));
+    REQUIRE(clock.reads==4);
+    REQUIRE(result.proposal.status==ac::ConsentStatus::ClockRollback);
+    REQUIRE(result.proposal.display_plan.proposal_id.empty());
+    REQUIRE(result.proposal.display_plan.immutable_payload.empty());
+    REQUIRE(runtime.approve(result.proposal.display_plan).status!=ac::ConsentStatus::Ok);
+    REQUIRE(!runtime.begin_plan_request());
+}
+struct ApprovalRollbackClock final:ac::IClock {
+    mutable unsigned reads=0;
+    std::uint64_t now_ms()const noexcept override {
+        ++reads;
+        return reads<=3?1000:reads==4?2000:1500;
+    }
+};
+static void planner_approval_rollback(){
+    ApprovalRollbackClock clock;LocalAgentRuntime runtime(clock);
+    runtime.set_enabled(true);REQUIRE(runtime.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto ticket=runtime.begin_plan_request();
+    auto result=runtime.preview_reply(ticket,calculation("add",20,22));
+    REQUIRE(result.proposal.status==ac::ConsentStatus::Ok&&clock.reads==4);
+    auto approval=runtime.approve(result.proposal.display_plan);
+    REQUIRE(approval.status==ac::ConsentStatus::ClockRollback);
+    REQUIRE(approval.token.token_id.empty());
+    REQUIRE(runtime.consume(approval.token,"42").candidate.empty());
+}
+int main(){tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
