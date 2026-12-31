@@ -49,6 +49,13 @@ public:
         : settings_(settings), limits_(limits), disabled_(make_disabled()),
           runtime_(std::move(credential_store), std::move(codec), std::move(transport), disabled_) {}
 
+    // The borrowed settings store must outlive the session. Reject temporary
+    // stores (including const rvalues) instead of binding a dangling reference.
+    ProviderWorkerSession(const app_settings::AppSettingsStore&&,
+                          std::shared_ptr<config_store::IConfigStore>,
+                          std::shared_ptr<provider_runtime::IWireCodec>,
+                          std::shared_ptr<provider_http::IHttpTransport>,
+                          provider_runtime::RuntimeLimits = {}) = delete;
     ProviderWorkerSession(const ProviderWorkerSession&) = delete;
     ProviderWorkerSession& operator=(const ProviderWorkerSession&) = delete;
 

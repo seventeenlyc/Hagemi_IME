@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 using namespace hagemi::provider_runtime;
@@ -727,6 +728,62 @@ void test_persistent_worker_session() {
     REQUIRE(credentials->reads == 3 && transport->calls == 3);
 }
 
+using WorkerSettings = hagemi::app_settings::AppSettingsStore;
+using WorkerSession = hagemi::ai::ProviderWorkerSession;
+static_assert(std::is_constructible_v<WorkerSession, const WorkerSettings&,
+    std::shared_ptr<cs::IConfigStore>, std::shared_ptr<IWireCodec>, std::shared_ptr<ph::IHttpTransport>>);
+static_assert(!std::is_constructible_v<WorkerSession, WorkerSettings&&,
+    std::shared_ptr<cs::IConfigStore>, std::shared_ptr<IWireCodec>, std::shared_ptr<ph::IHttpTransport>>);
+static_assert(!std::is_constructible_v<WorkerSession, const WorkerSettings&&,
+    std::shared_ptr<cs::IConfigStore>, std::shared_ptr<IWireCodec>, std::shared_ptr<ph::IHttpTransport>,
+    RuntimeLimits>);
+
+void test_persistent_worker_reload_keeps_budget() {
+    namespace ai = hagemi::ai;
+    namespace as = hagemi::app_settings;
+    WorkerTempDir temp;
+    as::AppSettingsStore settings(temp.path, temp.path / "settings.cfg");
+    as::AppSettings config;
+    config.ai_features_enabled = true;
+    config.cloud_calls_enabled = true;
+    config.provider = as::ProviderChoice::OpenAiCompat;
+    config.model_id = "gpt-4o-mini";
+    REQUIRE(settings.save(config).ok());
+    auto credentials = std::make_shared<CountingStore>(make_store_with_keys());
+    auto wire = std::make_shared<FakeWireCodec>();
+    auto transport = std::make_shared<FakeTransport>();
+    RuntimeLimits limits;
+    limits.max_requests_per_session = 1;
+    limits.max_total_requests = 2;
+    ai::ProviderWorkerSession session(settings, credentials, wire, transport, limits);
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    REQUIRE(session.update_host_context(valid_ctx()));
+    ai::WorkerSuggestionRequest req{session.current_view().stamp, 1, 1, 1, "req_1", "ni"};
+    REQUIRE(session.execute(req).ok);
+    REQUIRE(credentials->reads == 1 && transport->calls == 1);
+    req.request_seq = 2;
+    req.request_id = "req_2";
+    REQUIRE(session.execute(req).error == RuntimeError::BudgetExceeded);
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    req.stamp = session.current_view().stamp;
+    REQUIRE(session.execute(req).error == RuntimeError::BudgetExceeded);
+    REQUIRE(credentials->reads == 1 && transport->calls == 1);
+    // A genuinely different session gets its own allowance, but not a
+    // fresh global allowance. Switching provider cannot reset either budget.
+    config.provider = as::ProviderChoice::GeminiApi;
+    config.model_id = "gemini-2.5-flash";
+    REQUIRE(settings.save(config).ok());
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    REQUIRE(session.update_host_context(valid_ctx(2, 1)));
+    req = {session.current_view().stamp, 2, 1, 1, "req_3", "ni"};
+    REQUIRE(session.execute(req).ok);
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    REQUIRE(session.update_host_context(valid_ctx(3, 1)));
+    req = {session.current_view().stamp, 3, 1, 1, "req_4", "ni"};
+    REQUIRE(session.execute(req).error == RuntimeError::BudgetExceeded);
+    REQUIRE(credentials->reads == 2 && transport->calls == 2);
+}
+
 void test_persistent_worker_reload_cancels_active() {
     namespace ai = hagemi::ai;
     namespace as = hagemi::app_settings;
@@ -792,6 +849,7 @@ int main() {
     test_initially_disabled_bound_mode_cannot_downgrade();
     test_persistent_worker_session();
     test_persistent_worker_reload_cancels_active();
+    test_persistent_worker_reload_keeps_budget();
     std::printf("test_provider_runtime: ALL CHECKS PASSED (Release-safe REQUIRE)\n");
     return 0;
 }
