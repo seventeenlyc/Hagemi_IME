@@ -2,16 +2,19 @@ name: Windows Installer (MSI) Build & Hosted Lifecycle CI
 
 on:
   push:
-    branches: ["ai/HAGEMI-IME-106-WINDOWS-MSI-INSTALLER"]
+    branches: ["main", "ai/HAGEMI-IME-106-WINDOWS-MSI-INSTALLER", "ai/HAGEMI-IME-107-MSI-SIMPLIFIED-BASE"]
     paths:
       - ".github/workflows/windows-msi-installer.yml"
       - "installer/wix_toolchain.lock.json"
+      - "installer/simplified_base.lock.json"
       - "installer/msi/**"
+      - "data/dicts/curated/**"
       - "native/msi_common/**"
       - "native/msi_custom_action/**"
       - "native/msi_launcher/**"
       - "patches/weasel-runtime-identity.patch"
       - "scripts/build_msi_installer.py"
+      - "scripts/prepare_simplified_base.py"
       - "scripts/test_msi_hosted_lifecycle.ps1"
       - "scripts/test_msi_hosted_child.ps1"
       - "tests/test_msi_installer.py"
@@ -23,12 +26,15 @@ on:
     paths:
       - ".github/workflows/windows-msi-installer.yml"
       - "installer/wix_toolchain.lock.json"
+      - "installer/simplified_base.lock.json"
       - "installer/msi/**"
+      - "data/dicts/curated/**"
       - "native/msi_common/**"
       - "native/msi_custom_action/**"
       - "native/msi_launcher/**"
       - "patches/weasel-runtime-identity.patch"
       - "scripts/build_msi_installer.py"
+      - "scripts/prepare_simplified_base.py"
       - "scripts/test_msi_hosted_lifecycle.ps1"
       - "scripts/test_msi_hosted_child.ps1"
       - "tests/test_msi_installer.py"
@@ -62,11 +68,12 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.12"
-      - name: Verify WiX v5 toolchain lock and run offline MSI contract tests
+      - name: Verify WiX v5 & simplified-base locks and run offline MSI contract tests
         shell: bash
         run: |
           set -euo pipefail
           python scripts/build_msi_installer.py verify-lock
+          python scripts/prepare_simplified_base.py --verify-lock
           python tests/test_msi_installer.py -v
           python -O tests/test_msi_installer.py -v
       - name: Parse hosted PowerShell scripts in Windows PowerShell 5.1
@@ -156,6 +163,13 @@ jobs:
           python scripts/build_msi_installer.py fetch-wix --dest $wixCache
           if ($LASTEXITCODE -ne 0) { throw 'Pinned WiX 5.0.2 fetch/verify failed' }
 
+          $simpUpstream = Join-Path $env:RUNNER_TEMP 'simp-upstream'
+          $simpStage = Join-Path $env:RUNNER_TEMP 'simp-staged'
+          python scripts/prepare_simplified_base.py --fetch-upstream $simpUpstream
+          if ($LASTEXITCODE -ne 0) { throw 'Simplified base upstream fetch failed' }
+          python scripts/prepare_simplified_base.py --stage-candidate --upstream-dir $simpUpstream --output-dir $simpStage --include-pack-in-schema
+          if ($LASTEXITCODE -ne 0) { throw 'Simplified base staging failed' }
+
           $caDll = Join-Path $env:RUNNER_TEMP 'build-msi-ca/Release/HagemiMsiActions.dll'
           $launcherExe = Join-Path $env:RUNNER_TEMP 'build-msi-launcher/Release/HagemiIME-Launcher.exe'
           $msiOutDir = Join-Path $env:RUNNER_TEMP 'built-msis'
@@ -165,7 +179,7 @@ jobs:
             $staged = Join-Path $env:RUNNER_TEMP ("msi-stage-$ver")
             $proj = Join-Path $env:RUNNER_TEMP ("msi-proj-$ver")
             $msi = Join-Path $msiOutDir ("HagemiIME-$ver-x64.msi")
-            python scripts/build_msi_installer.py stage-payload --source $auditedGen --launcher $launcherExe --dest $staged --version $ver
+            python scripts/build_msi_installer.py stage-payload --source $auditedGen --launcher $launcherExe --dest $staged --version $ver --simplified-base $simpStage
             if ($LASTEXITCODE -ne 0) { throw "stage-payload $ver failed" }
             python scripts/build_msi_installer.py generate-project --payload $staged --custom-action-dll $caDll --version $ver --output $proj --culture zh-CN
             if ($LASTEXITCODE -ne 0) { throw "generate-project $ver failed" }
@@ -185,6 +199,27 @@ jobs:
           ./scripts/test_msi_hosted_lifecycle.ps1 -MsiV1 $msiV1 -MsiV2 $msiV2 -LogDir $logs -ReportPath $report
           if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'Hosted MSI lifecycle failed' }
           Get-Content -LiteralPath $report -Raw
+      - name: Prepare checksummed MSI package artifact after all 6 lifecycle scenes pass
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgDir = Join-Path $env:RUNNER_TEMP 'msi-verified-package'
+          New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
+          $msiSrc = Join-Path $env:RUNNER_TEMP 'built-msis/HagemiIME-0.1.0-x64.msi'
+          $msiDst = Join-Path $pkgDir 'HagemiIME-0.1.0-x64.msi'
+          Copy-Item -LiteralPath $msiSrc -Destination $msiDst -Force
+          $hash = (Get-FileHash -LiteralPath $msiDst -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumLine = "$hash  HagemiIME-0.1.0-x64.msi`n"
+          [IO.File]::WriteAllText((Join-Path $pkgDir 'SHA256SUMS.txt'), $sumLine, [Text.UTF8Encoding]::new($false))
+          Write-Host "Verified MSI ready: $msiDst ($((Get-Item -LiteralPath $msiDst).Length) bytes, sha256=$hash)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: windows-msi-package-${{ github.run_id }}
+          path: ${{ runner.temp }}/msi-verified-package
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

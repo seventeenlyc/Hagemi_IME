@@ -32,5 +32,5 @@ python -O tests/test_msi_installer.py -v
 
 ## 当前边界声明
 
-- 本切片不上传可下载的未签名 `.msi` 公开产物（仅在 CI 留存验收报告与 `msiexec` 日志）；如需内部试用分发或签名发布，需单独审批。
-- 代码签名、物理桌面 UAC 弹窗点击与简体词库底座合入（PR #95）保持独立切片解耦，后续只需将简体底座静态数据目录传入 `build_msi_installer.py stage-payload` 即可无缝切换。
+- 已支持通过 `build_msi_installer.py stage-payload --simplified-base` 接入纯合规原生简体中文底座（`rime-pinyin-simp` + `rime-essay-simp` + `rime-octagram-data` `hans` + 129 条词频降权 + 225 现代增量词，默认方案 `hagemi_pinyin_simp`），启动器 `HagemiIME-Launcher.exe` 会自动识别已安装的简体方案并校验编译产物（同时向后兼容旧 `luna_pinyin` 载荷）。
+- CI 仅在 6 场景真实 `msiexec` 验收全部通过后上传私有 Actions 构建产物（`windows-msi-package-<run_id>` + `SHA256SUMS.txt`）供内部试装，**不对外公开发布未签名安装包**（报告保持 `production_release_ready=false` / `public_release_allowed=false`）；代码签名与公开分发展望另行推进。
