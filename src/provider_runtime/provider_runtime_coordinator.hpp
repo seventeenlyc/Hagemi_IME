@@ -22,6 +22,22 @@ namespace hagemi::provider_runtime {
 
 namespace detail {
 
+// Install before the first sensitive assignment, including pre-validation.
+// A validation rejection or allocation/codec exception must erase both copies.
+class WireInputWiper {
+public:
+    explicit WireInputWiper(provider_wire::WireRequestInput& input) noexcept : input_(input) {}
+    WireInputWiper(const WireInputWiper&) = delete;
+    WireInputWiper& operator=(const WireInputWiper&) = delete;
+    ~WireInputWiper() noexcept { wipe(); }
+    void wipe() noexcept {
+        provider_http::wipe_string(input_.pinyin);
+        provider_http::wipe_string(input_.minimal_context);
+    }
+private:
+    provider_wire::WireRequestInput& input_;
+};
+
 // Non-wrapping monotonic instance ID allocator (returns 0 on exhaustion).
 inline std::uint64_t allocate_runtime_instance_id() noexcept {
     static std::atomic<std::uint64_t> next_id{1U};
@@ -374,6 +390,7 @@ public:
             }
 
             provider_wire::WireRequestInput pre_in;
+            detail::WireInputWiper pre_input_wiper{pre_in};
             pre_in.request_id = req.request_id;
             pre_in.provider = req.provider;
             pre_in.model_id = normalized_model_id;
@@ -384,7 +401,9 @@ public:
             pre_in.context_auth = provider_wire::ContextAuthState::AuthorizedMinimal;
             pre_in.max_output_tokens = req.max_output_tokens;
             pre_in.cancelled = false;
-            if (provider_wire::validate_request_input(pre_in) != provider_wire::WireError::Ok) {
+            const auto pre_validation = provider_wire::validate_request_input(pre_in);
+            pre_input_wiper.wipe();
+            if (pre_validation != provider_wire::WireError::Ok) {
                 result.set_error(RuntimeError::InvalidRequest);
                 return result;
             }
@@ -475,13 +494,7 @@ public:
                 return result;
             }
             provider_wire::WireRequestInput wire_in;
-            struct WireInputWiper {
-                provider_wire::WireRequestInput& input;
-                ~WireInputWiper() noexcept {
-                    provider_http::wipe_string(input.pinyin);
-                    provider_http::wipe_string(input.minimal_context);
-                }
-            } wire_input_wiper{wire_in};
+            detail::WireInputWiper wire_input_wiper{wire_in};
             wire_in.request_id = req.request_id;
             wire_in.provider = req.provider;
             wire_in.model_id = normalized_model_id;
@@ -494,8 +507,7 @@ public:
             wire_in.cancelled = cancel.is_cancelled();
 
             auto wire_req = wire_codec_->build_request(wire_in);
-            provider_http::wipe_string(wire_in.pinyin);
-            provider_http::wipe_string(wire_in.minimal_context);
+            wire_input_wiper.wipe();
             // Wire payload owns potentially sensitive pinyin/context bytes.
             // Wipe errors before the object is released; success moves it
             // into the single-use HttpRequest which erases it after send.

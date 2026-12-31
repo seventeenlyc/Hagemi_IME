@@ -36,6 +36,8 @@ using namespace hagemi::provider_http;
 // Compile-time ownership / unforgeability guarantees.
 static_assert(!std::is_copy_constructible_v<HttpRequest>);
 static_assert(!std::is_copy_assignable_v<HttpRequest>);
+static_assert(std::is_nothrow_move_constructible_v<HttpRequest>);
+static_assert(std::is_nothrow_move_assignable_v<HttpRequest>);
 static_assert(!std::is_default_constructible_v<ValidatedHttpRequest>);
 static_assert(!std::is_copy_constructible_v<ValidatedHttpRequest>);
 static_assert(!std::is_copy_assignable_v<ValidatedHttpRequest>);
@@ -542,6 +544,22 @@ void test_one_shot_request_body_cleanup() {
     REQUIRE(target.body=="tiny");
     target.wipe_payload();
     check_after(target);
+    auto long_source=base_request();
+    long_source.body=std::string(8192,'b');
+    long_source.ephemeral_api_key=std::string(300,'k');
+    auto long_moved=std::move(long_source);
+    check_after(long_source);
+    REQUIRE(long_moved.body==std::string(8192,'b'));
+    REQUIRE(long_moved.ephemeral_api_key==std::string(300,'k'));
+    auto occupied=base_request();
+    occupied.body=std::string(4096,'o');
+    occupied.ephemeral_api_key=std::string(128,'j');
+    occupied=std::move(long_moved);
+    check_after(long_moved);
+    REQUIRE(occupied.body==std::string(8192,'b'));
+    REQUIRE(occupied.ephemeral_api_key==std::string(300,'k'));
+    occupied.wipe_payload();
+    check_after(occupied);
 }
 
 void test_async_mailbox() {

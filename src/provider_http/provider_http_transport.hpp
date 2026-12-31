@@ -212,7 +212,12 @@ private:
             return resp;
         }
 
-        resp.error_category = error_to_string(HttpError::None);
+        try {
+            resp.error_category = error_to_string(HttpError::None);
+        } catch (...) {
+            wipe_string(resp.body);
+            throw;
+        }
         return resp;
     }
 
