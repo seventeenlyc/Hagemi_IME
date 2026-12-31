@@ -51,6 +51,48 @@ SCHEMA_ID = "hagemi_pinyin_simp"
 DICT_NAME = "hagemi_pinyin_simp"
 PACK_NAME = "hagemi_modern_curated"
 PACK_SOURCE = PACK_NAME + ".dict.yaml"
+FUZZY_PRESET_FILENAME = "hagemi_fuzzy_pinyin.yaml"
+
+CORRECTION_PROFILES = ("baseline", "smart", "smart_fuzzy", "smart_fuzzy_strict")
+
+# Mathematically verified against all 410 Mandarin syllables (modern_dict_build.PINYIN_SYLLABLES):
+# zero 1-syllable, zero 2-syllable, zero abbrev+syllable, zero syllable+abbrev, and zero curated-English collisions.
+SMART_SAFE_ALGEBRA_RULES: tuple[str, ...] = (
+    "derive/^([jqxln])iu$/$1ui/",
+    "derive/^([gkhzcsrt]|[zcs]h)ui$/$1iu/",
+    "derive/^([jqxln])ue$/$1eu/",
+    "derive/^([jqx])iong$/$1oing/",
+    "derive/^([bpmdtnljqx])iao$/$1ioa/",
+    "derive/^([nl])ve$/$1ev/",
+)
+
+# Common fuzzy pinyin rules using `fuzz/` (kFuzzySpelling) rather than `derive/`:
+# - Retroflex z/c/s <-> zh/ch/sh restricted to full syllables (`[aeiou]`) so initial abbrevs stay intact.
+# - Front/back nasals en<->eng, in<->ing, and pure an<->ang (excluding ian/uan/yan/wan to prevent over-matching).
+COMMON_FUZZY_ALGEBRA_RULES: tuple[str, ...] = (
+    "fuzz/^([zcs])h([aeiou])/$1$2/",
+    "fuzz/^([zcs])([aeiou])/$1h$2/",
+    "fuzz/en$/eng/",
+    "fuzz/eng$/en/",
+    "fuzz/in$/ing/",
+    "fuzz/ing$/in/",
+    "fuzz/([^iuvyw])an$/$1ang/",
+    "fuzz/([^iuvyw])ang$/$1an/",
+    "fuzz/^an$/ang/",
+    "fuzz/^ang$/an/",
+)
+
+# Optional regional dialect fuzzy rules shipped inside hagemi_fuzzy_pinyin.yaml for explicit user opt-in only.
+DIALECT_FUZZY_ALGEBRA_RULES: tuple[str, ...] = (
+    "fuzz/^n([aeiou])/l$1/",
+    "fuzz/^l([aeiou])/n$1/",
+    "fuzz/^f([aeiou])/h$1/",
+    "fuzz/^h([aeiou])/f$1/",
+    "fuzz/^r([aeiou])/l$1/",
+    "fuzz/^l([aeiou])/r$1/",
+    "fuzz/([iu])an$/$1ang/",
+    "fuzz/([iu])ang$/$1an/",
+)
 
 CURATED_PINS: dict[str, tuple[str, int]] = {
     "modern_general.tsv": ("adf13f77932371a268941e2d6ea4ffde69927a93a6e5d110eebc7fff2e8dc83d", 90),
@@ -686,13 +728,116 @@ def render_glue_dict_yaml(demotions: list[tuple[str, str, int, str]] = ()) -> by
     return (header + body).encode("utf-8")
 
 
+def render_fuzzy_preset_yaml() -> bytes:
+    """Render standalone opt-in fuzzy pinyin & correction override presets (GPL-3.0)."""
+    common_lines = "".join(f"  - {rule}\n" for rule in COMMON_FUZZY_ALGEBRA_RULES)
+    dialect_lines = "".join(f"  - {rule}\n" for rule in DIALECT_FUZZY_ALGEBRA_RULES)
+    common_patch_lines = "".join(f"    - {rule}\n" for rule in COMMON_FUZZY_ALGEBRA_RULES)
+    dialect_patch_lines = "".join(f"    - {rule}\n" for rule in DIALECT_FUZZY_ALGEBRA_RULES)
+    text = (
+        "# Hagemi_IME opt-in fuzzy pinyin & smart-correction presets (GPL-3.0)\n"
+        "# Users can include any patch block below in %APPDATA%\\HagemiIME\\Rime\\hagemi_pinyin_simp.custom.yaml:\n"
+        "#\n"
+        "#   patch:\n"
+        "#     __include: hagemi_fuzzy_pinyin:/patch_common_fuzzy\n"
+        "#\n"
+        "# Or enable phrase-only fuzzy mode (blocks fuzzy single characters via strict_spelling):\n"
+        "#\n"
+        "#   patch:\n"
+        "#     __include: hagemi_fuzzy_pinyin:/patch_common_fuzzy_strict\n"
+        "#\n"
+        "# encoding: utf-8\n"
+        "\n"
+        "common_fuzzy:\n"
+        f"{common_lines}"
+        "\n"
+        "dialect_fuzzy:\n"
+        f"{dialect_lines}"
+        "\n"
+        "patch_common_fuzzy:\n"
+        "  speller/algebra/+:\n"
+        f"{common_patch_lines}"
+        "\n"
+        "patch_common_fuzzy_strict:\n"
+        "  translator/strict_spelling: true\n"
+        "  speller/algebra/+:\n"
+        f"{common_patch_lines}"
+        "\n"
+        "patch_dialect_fuzzy:\n"
+        "  speller/algebra/+:\n"
+        f"{dialect_patch_lines}"
+        "\n"
+        "patch_disable_correction:\n"
+        "  translator/enable_correction: false\n"
+    )
+    return text.encode("utf-8")
+
+
+def verify_smart_algebra_zero_collision(curated_english_tsv: Path | None = None) -> dict[str, Any]:
+    """Prove every SMART_SAFE_ALGEBRA_RULES entry has zero collisions with valid pinyin, abbrevs, and curated English."""
+    from modern_dict_build import PINYIN_SYLLABLES
+
+    abbrevs = {s[0] for s in PINYIN_SYLLABLES} | {"zh", "ch", "sh"}
+    two_syl = {a + b for a in PINYIN_SYLLABLES for b in PINYIN_SYLLABLES}
+    abb_plus_syl = {a + b for a in abbrevs for b in PINYIN_SYLLABLES}
+    syl_plus_abb = {a + b for a in PINYIN_SYLLABLES for b in abbrevs}
+    forbidden = set(PINYIN_SYLLABLES) | two_syl | abb_plus_syl | syl_plus_abb
+
+    english_codes: set[str] = set()
+    en_path = curated_english_tsv or (ROOT / "data" / "dicts" / "curated" / "english_modern.tsv")
+    if en_path.is_file():
+        for line in read_stable(en_path, 1024 * 1024).decode("utf-8", errors="strict").splitlines():
+            cols = line.split("\t")
+            if len(cols) >= 2:
+                english_codes.add(cols[1])
+
+    generated_by_rule: dict[str, int] = {}
+    for rule in SMART_SAFE_ALGEBRA_RULES:
+        parts = rule.split("/")
+        require(len(parts) == 4 and parts[0] == "derive" and parts[3] == "", f"invalid smart algebra rule: {rule!r}")
+        pat = parts[1]
+        rep = re.sub(r"\$([0-9]+)", r"\\\1", parts[2])
+        rx = re.compile(pat)
+        count = 0
+        for syl in sorted(PINYIN_SYLLABLES):
+            derived = rx.sub(rep, syl)
+            if derived != syl:
+                count += 1
+                require(derived not in forbidden,
+                        f"smart algebra collision: {rule!r} turned {syl!r} into forbidden {derived!r}")
+                require(derived not in english_codes,
+                        f"smart algebra English collision: {rule!r} turned {syl!r} into English {derived!r}")
+        require(count > 0, f"dead smart algebra rule matched zero syllables: {rule!r}")
+        generated_by_rule[rule] = count
+    return {
+        "syllable_count": len(PINYIN_SYLLABLES),
+        "rule_count": len(SMART_SAFE_ALGEBRA_RULES),
+        "total_derived_variants": sum(generated_by_rule.values()),
+        "generated_by_rule": generated_by_rule,
+    }
+
+
 def render_glue_schema_yaml(
     grammar_model: dict[str, Any],
     *,
     include_pack: bool = False,
     include_english: bool = False,
+    correction_profile: str = "baseline",
 ) -> bytes:
+    require(correction_profile in CORRECTION_PROFILES,
+            f"unsupported correction_profile: {correction_profile!r}")
+    enable_correction = correction_profile != "baseline"
+    include_common_fuzzy = correction_profile in ("smart_fuzzy", "smart_fuzzy_strict")
+    strict_spelling = correction_profile == "smart_fuzzy_strict"
+
     packs_line = f"  packs: [{PACK_NAME}]\n" if include_pack else ""
+    correction_line = "  enable_correction: true\n" if enable_correction else ""
+    strict_spelling_line = "  strict_spelling: true\n" if strict_spelling else ""
+    extra_algebra_lines = ""
+    if enable_correction:
+        extra_algebra_lines += "".join(f"    - {rule}\n" for rule in SMART_SAFE_ALGEBRA_RULES)
+    if include_common_fuzzy:
+        extra_algebra_lines += "".join(f"    - {rule}\n" for rule in COMMON_FUZZY_ALGEBRA_RULES)
     english_dep_line = "    - hagemi_english\n" if include_english else ""
     english_translator_line = "    - table_translator@english\n" if include_english else ""
     english_block = (
@@ -776,6 +921,7 @@ def render_glue_schema_yaml(
         "    - derive/ong$/on/\n"
         "    - derive/ao$/oa/\n"
         "    - derive/([iu])a(o|ng?)$/a$1$2/\n"
+        f"{extra_algebra_lines}"
         "\n"
         "grammar:\n"
         f"  language: {grammar_model['language']}\n"
@@ -783,6 +929,8 @@ def render_glue_schema_yaml(
         "translator:\n"
         f"  dictionary: {DICT_NAME}\n"
         f"{packs_line}"
+        f"{correction_line}"
+        f"{strict_spelling_line}"
         f"  contextual_suggestions: {'true' if grammar_model['contextual_suggestions'] else 'false'}\n"
         f"  max_homophones: {grammar_model['max_homophones']}\n"
         f"  max_homographs: {grammar_model['max_homographs']}\n"
@@ -892,9 +1040,14 @@ def stage_simplified_candidate(
     write_pack_file: bool = True,
     verify_upstream_pins: bool = True,
     demotions_override: list[tuple[str, str, int, str]] | None = None,
+    correction_profile: str = "baseline",
+    write_fuzzy_preset: bool | None = None,
 ) -> dict[str, Any]:
     """Assemble an isolated simplified Rime shared-data directory from verified inputs."""
     validate_lock_schema(lock)
+    require(correction_profile in CORRECTION_PROFILES,
+            f"unsupported correction_profile: {correction_profile!r}")
+    emit_fuzzy_preset = (correction_profile != "baseline") if write_fuzzy_preset is None else bool(write_fuzzy_preset)
     upstream_dir = plain_directory(Path(upstream_dir))
     curated_dir = plain_directory(Path(curated_dir))
     output_dir = Path(output_dir).absolute()
@@ -950,7 +1103,9 @@ def stage_simplified_candidate(
         lock["grammar_model"],
         include_pack=include_pack_in_schema,
         include_english=include_english,
+        correction_profile=correction_profile,
     )
+    fuzzy_preset_bytes = render_fuzzy_preset_yaml() if emit_fuzzy_preset else None
 
     output_dir.mkdir(exist_ok=False)
     plain_directory(output_dir)
@@ -986,6 +1141,8 @@ def stage_simplified_candidate(
     _write_exact(f"{SCHEMA_ID}.schema.yaml", glue_schema)
     if write_pack_file:
         _write_exact(PACK_SOURCE, pack_bytes)
+    if fuzzy_preset_bytes is not None:
+        _write_exact(FUZZY_PRESET_FILENAME, fuzzy_preset_bytes)
 
     actual_files = {p.name for p in output_dir.iterdir() if p.is_file()}
     require(actual_files == set(written), "staged simplified tree inventory mismatch")
@@ -997,8 +1154,11 @@ def stage_simplified_candidate(
         "schema_id": SCHEMA_ID,
         "dict_name": DICT_NAME,
         "grammar_language": lock["grammar_model"]["language"],
+        "correction_profile": correction_profile,
         "include_pack_in_schema": include_pack_in_schema,
         "pack_written": write_pack_file,
+        "fuzzy_preset_written": fuzzy_preset_bytes is not None,
+        "fuzzy_preset_sha256": sha256_bytes(fuzzy_preset_bytes) if fuzzy_preset_bytes is not None else None,
         "curated_total": len(curated_rows),
         "curated_included": len(included_rows),
         "curated_exact_text_skipped": len(skipped_words),
@@ -1032,6 +1192,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Declare translator/packs directly in hagemi_pinyin_simp.schema.yaml")
     parser.add_argument("--include-english", action="store_true",
                         help="Wire table_translator@english (hagemi_english, len>=4 fallback) into schema")
+    parser.add_argument("--correction-profile", choices=CORRECTION_PROFILES, default="baseline",
+                        help="Smart correction profile for hagemi_pinyin_simp.schema.yaml (default: baseline)")
+    parser.add_argument("--write-fuzzy-preset", action="store_true",
+                        help="Always emit standalone hagemi_fuzzy_pinyin.yaml preset alongside schema")
     parser.add_argument("--no-pack-file", action="store_true",
                         help="Do not write hagemi_modern_curated.dict.yaml into output-dir")
     args = parser.parse_args(argv)
@@ -1057,6 +1221,8 @@ def main(argv: list[str] | None = None) -> int:
                 include_pack_in_schema=args.include_pack_in_schema,
                 include_english=args.include_english,
                 write_pack_file=not args.no_pack_file,
+                correction_profile=args.correction_profile,
+                write_fuzzy_preset=True if args.write_fuzzy_preset else None,
             )
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         sys.stderr.write(f"error: {exc}\n")

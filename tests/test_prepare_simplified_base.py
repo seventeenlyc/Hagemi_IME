@@ -252,6 +252,99 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
                 {"崇左": 677},
             )
 
+    def test_smart_algebra_zero_collision_proof(self) -> None:
+        proof = psb.verify_smart_algebra_zero_collision()
+        self.assertEqual(proof["rule_count"], len(psb.SMART_SAFE_ALGEBRA_RULES))
+        self.assertGreater(proof["total_derived_variants"], 0)
+        self.assertEqual(len(proof["generated_by_rule"]), len(psb.SMART_SAFE_ALGEBRA_RULES))
+
+    def test_correction_profiles_and_fuzzy_preset_generation(self) -> None:
+        lock = psb.load_json_strict(psb.LOCK_PATH)
+        fixture_default = (ROOT / "tests" / "fixtures" / "rime-prelude-f841557-default.yaml").read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            upstream = root / "upstream"
+            _make_synthetic_upstream(upstream, fixture_default)
+
+            # 1. baseline keeps exact legacy 14 files, no enable_correction, no fuzzy preset
+            out_base = root / "base"
+            rep_base = psb.stage_simplified_candidate(
+                upstream, ROOT / "data" / "dicts" / "curated", out_base, lock,
+                verify_upstream_pins=False, correction_profile="baseline",
+            )
+            self.assertEqual(rep_base["file_count"], 14)
+            self.assertIs(rep_base["fuzzy_preset_written"], False)
+            self.assertFalse((out_base / psb.FUZZY_PRESET_FILENAME).exists())
+            base_schema = (out_base / "hagemi_pinyin_simp.schema.yaml").read_text(encoding="utf-8")
+            self.assertNotIn("enable_correction:", base_schema)
+            self.assertNotIn("strict_spelling:", base_schema)
+            self.assertNotIn("fuzz/", base_schema)
+
+            # 2. smart enables enable_correction + zero-collision transpositions + emits hagemi_fuzzy_pinyin.yaml
+            out_smart = root / "smart"
+            rep_smart = psb.stage_simplified_candidate(
+                upstream, ROOT / "data" / "dicts" / "curated", out_smart, lock,
+                include_pack_in_schema=True, include_english=True,
+                verify_upstream_pins=False, correction_profile="smart",
+            )
+            self.assertEqual(rep_smart["file_count"], 15)
+            self.assertEqual(rep_smart["correction_profile"], "smart")
+            self.assertIs(rep_smart["fuzzy_preset_written"], True)
+            self.assertIsNotNone(rep_smart["fuzzy_preset_sha256"])
+            smart_schema = (out_smart / "hagemi_pinyin_simp.schema.yaml").read_text(encoding="utf-8")
+            self.assertIn("enable_correction: true", smart_schema)
+            self.assertNotIn("strict_spelling:", smart_schema)
+            for rule in psb.SMART_SAFE_ALGEBRA_RULES:
+                self.assertIn(f"- {rule}", smart_schema)
+            self.assertNotIn("fuzz/^([zcs])h([aeiou])/$1$2/", smart_schema)
+
+            fuzzy_yaml = (out_smart / psb.FUZZY_PRESET_FILENAME).read_text(encoding="utf-8")
+            for token in (
+                "common_fuzzy:",
+                "dialect_fuzzy:",
+                "patch_common_fuzzy:",
+                "patch_common_fuzzy_strict:",
+                "patch_dialect_fuzzy:",
+                "patch_disable_correction:",
+                "speller/algebra/+:",
+                "translator/strict_spelling: true",
+                "translator/enable_correction: false",
+            ):
+                self.assertIn(token, fuzzy_yaml)
+            for rule in psb.COMMON_FUZZY_ALGEBRA_RULES:
+                self.assertIn(f"- {rule}", fuzzy_yaml)
+
+            # 3. smart_fuzzy adds COMMON_FUZZY_ALGEBRA_RULES without strict_spelling
+            out_fuzzy = root / "smart_fuzzy"
+            psb.stage_simplified_candidate(
+                upstream, ROOT / "data" / "dicts" / "curated", out_fuzzy, lock,
+                verify_upstream_pins=False, correction_profile="smart_fuzzy",
+            )
+            fuzzy_schema = (out_fuzzy / "hagemi_pinyin_simp.schema.yaml").read_text(encoding="utf-8")
+            self.assertIn("enable_correction: true", fuzzy_schema)
+            self.assertNotIn("strict_spelling:", fuzzy_schema)
+            for rule in psb.COMMON_FUZZY_ALGEBRA_RULES:
+                self.assertIn(f"- {rule}", fuzzy_schema)
+
+            # 4. smart_fuzzy_strict enables strict_spelling: true for phrase-only fuzzy
+            out_strict = root / "smart_fuzzy_strict"
+            psb.stage_simplified_candidate(
+                upstream, ROOT / "data" / "dicts" / "curated", out_strict, lock,
+                verify_upstream_pins=False, correction_profile="smart_fuzzy_strict",
+            )
+            strict_schema = (out_strict / "hagemi_pinyin_simp.schema.yaml").read_text(encoding="utf-8")
+            self.assertIn("enable_correction: true", strict_schema)
+            self.assertIn("strict_spelling: true", strict_schema)
+            for rule in psb.COMMON_FUZZY_ALGEBRA_RULES:
+                self.assertIn(f"- {rule}", strict_schema)
+
+            # 5. Reject unknown correction profile
+            with self.assertRaises(ValueError):
+                psb.stage_simplified_candidate(
+                    upstream, ROOT / "data" / "dicts" / "curated", root / "bad", lock,
+                    verify_upstream_pins=False, correction_profile="ultra_magic",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

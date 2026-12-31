@@ -309,6 +309,7 @@ std::string compute_shared_config_tag(const fs::path& root) {
   feed_file(shared_data / L"default.yaml");
   feed_file(shared_data / L"weasel.yaml");
   feed_file(shared_data / L"hagemi_pinyin_simp.schema.yaml");
+  feed_file(shared_data / L"hagemi_fuzzy_pinyin.yaml");
   feed_file(shared_data / L"hagemi_english.schema.yaml");
   char hex[20]{};
   std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
