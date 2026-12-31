@@ -6,9 +6,21 @@
 using namespace hagemi::ipc::product_worker;
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
-    if (std::string_view(argv[1]) == "--untrusted-location")
-        return !ProductImages::verify_current(ProductRole::Server) &&
-            !ProductWorkerConnection::launch() ? 0 : 3;
+    if (std::string_view(argv[1]) == "--untrusted-location") {
+        if (ProductImages::verify_current(ProductRole::Server) ||
+            ProductWorkerConnection::launch()) return 3;
+        ProductWorkerBackend rejected;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(rejected.state()==BackendState::Starting && std::chrono::steady_clock::now()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if(rejected.state()!=BackendState::Faulted || !rejected.launch_refused() ||
+           rejected.off_proofs()!=0 || rejected.request_revoke()!=0) return 14;
+        // Fault is terminal, not a retry; wait beyond a heartbeat interval.
+        std::this_thread::sleep_for(std::chrono::milliseconds(650));
+        if(rejected.state()!=BackendState::Faulted || rejected.off_proofs()!=0 ||
+           rejected.acknowledged_revoke()!=0) return 15;
+        return 0;
+    }
     if (std::string_view(argv[1]) == "--abandon-child") {
         auto child=ProductWorkerConnection::launch();
         if (!child || !child->status_off()) return 8;
@@ -45,9 +57,13 @@ int main(int argc, char** argv) {
         backend.off_proofs()>initial+2;},std::chrono::seconds(12))) return 10;
     const auto request=backend.request_revoke();
     if(!request||!wait_for([&]{return backend.acknowledged_revoke()>=request;},std::chrono::seconds(4))) return 11;
+    const auto second=backend.request_revoke();
+    const auto third=backend.request_revoke();
+    if(second!=request+1 || third!=second+1) return 16;
     backend.request_shutdown();
-    if(!wait_for([&]{return backend.state()==BackendState::Stopped;},std::chrono::seconds(6))) return 12;
     if(backend.request_revoke()!=0) return 13;
+    if(!wait_for([&]{return backend.state()==BackendState::Stopped;},std::chrono::seconds(6))) return 12;
+    if(backend.acknowledged_revoke()!=third || backend.request_revoke()!=0) return 17;
     std::cout<<"Protected Worker backend held beyond idle timeout, queued revoke ACK and clean shutdown PASS\n";
     return 0;
 }
