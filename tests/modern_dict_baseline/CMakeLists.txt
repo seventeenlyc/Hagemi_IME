@@ -39,3 +39,8 @@ add_executable(hagemi_simp_baseline_probe simp_probe.cpp)
 target_include_directories(hagemi_simp_baseline_probe PRIVATE "${LIBRIME_INCLUDE_DIR}")
 target_link_libraries(hagemi_simp_baseline_probe PRIVATE "${LIBRIME_LIBRARY}")
 target_compile_options(hagemi_simp_baseline_probe PRIVATE /W4 /utf-8)
+
+add_executable(hagemi_correction_probe correction_probe.cpp)
+target_include_directories(hagemi_correction_probe PRIVATE "${LIBRIME_INCLUDE_DIR}")
+target_link_libraries(hagemi_correction_probe PRIVATE "${LIBRIME_LIBRARY}")
+target_compile_options(hagemi_correction_probe PRIVATE /W4 /utf-8)
