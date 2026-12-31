@@ -190,6 +190,8 @@ struct Reply {
 // conservatively to the earlier of the request's local limit and request
 // start + worker-reported remaining TTL (not receipt + TTL). A reply is
 // only a display candidate; final selection separately rechecks authority.
+// The current sequence and ID must come from the trusted owner at consumption,
+// never the incoming wire or the gate snapshot; serialize with supersession.
 class ReplyGate {
 public:
     ReplyGate(Request request,std::uint64_t start_ms,std::uint64_t deadline_ms)
@@ -198,14 +200,16 @@ public:
     ReplyGate& operator=(const ReplyGate&)=delete;
     ~ReplyGate(){ph::wipe_string(request_.pinyin);}
     bool receive(std::string_view raw,const pr::RuntimeAuthorityStamp& current,
-                 std::uint64_t session,std::uint64_t revision,std::uint64_t now,
-                 Reply& out)noexcept{
+                 std::uint64_t session,std::uint64_t revision,
+                 std::uint64_t latest_sequence,std::string_view latest_request_id,
+                 std::uint64_t now,Reply& out)noexcept{
         out.clear();
         if(consumed_)return false;
         consumed_=true;
         if(!valid_request(request_)||raw.size()>kMaxReplyBytes||
             !same_authority(current,request_.stamp)||session!=request_.session_id||
-            revision!=request_.revision_id||now<start_||deadline_<=now||deadline_<=start_)
+            revision!=request_.revision_id||latest_sequence!=request_.request_seq||
+            latest_request_id!=request_.request_id||now<start_||deadline_<=now||deadline_<=start_)
             return false;
         try{
             std::array<std::string_view,14> f{};std::size_t n=0;

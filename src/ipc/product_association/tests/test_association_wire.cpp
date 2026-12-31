@@ -16,7 +16,7 @@ static pr::RuntimeResult result(const Request& r){
 }
 static bool receive(ReplyGate& gate,const Request& r,std::string_view wire,
                     Reply& out,std::uint64_t now=1050){
-    return gate.receive(wire,r.stamp,r.session_id,r.revision_id,now,out);
+    return gate.receive(wire,r.stamp,r.session_id,r.revision_id,r.request_seq,r.request_id,now,out);
 }
 int main(){
     auto r=req();
@@ -66,6 +66,34 @@ int main(){
     changed=r;changed.revision_id++;
     ReplyGate newrevision(r,1000,1500);
     REQUIRE(!receive(newrevision,changed,good,out));
+    // A newer request within the same revision supersedes an already encoded reply.
+    auto newer=r;newer.request_seq++;newer.request_id="fixture-7";
+    ReplyGate replaced(r,1000,1500), current(newer,1000,1500);
+    REQUIRE(!receive(replaced,newer,good,out)&&out.candidates.empty());
+    REQUIRE(!receive(replaced,r,good,out));
+    ReplyGate wrong_id(r,1000,1500);
+    changed=r;changed.request_id="other-id";
+    REQUIRE(!receive(wrong_id,changed,good,out));
+    ReplyGate wrong_session(r,1000,1500);
+    changed=r;changed.session_id++;
+    REQUIRE(!receive(wrong_session,changed,good,out));
+    REQUIRE(encode_reply(newer,result(newer),10000,wire));
+    REQUIRE(receive(current,newer,wire,out)&&out.candidates==v.candidates);
+    REQUIRE(!receive(current,newer,wire,out)&&out.candidates.empty());
+    ReplyGate oversize(r,1000,1500);
+    REQUIRE(!receive(oversize,r,std::string(kMaxReplyBytes+1,'a'),out)&&out.candidates.empty());
+    // Three distinct candidates each at both UTF-8 byte and codepoint limits.
+    auto max_result=result(r);
+    max_result.candidates.clear();
+    for(const std::string ch:{"𠀀","𠀁","𠀂"}){
+        std::string candidate;
+        for(std::size_t i=0;i<pw::WireLimits::kMaxCandidateCodepoints;++i)candidate+=ch;
+        REQUIRE(candidate.size()==pw::WireLimits::kMaxCandidateBytes);
+        max_result.candidates.push_back(candidate);
+    }
+    REQUIRE(encode_reply(r,max_result,10000,wire));
+    ReplyGate max_gate(r,1000,1500);
+    REQUIRE(receive(max_gate,r,wire,out)&&out.candidates==max_result.candidates);
     ReplyGate stale(r,1000,1500);
     changed=r;changed.stamp.instance_id++;
     REQUIRE(!receive(stale,changed,good,out));

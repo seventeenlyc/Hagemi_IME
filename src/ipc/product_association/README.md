@@ -20,7 +20,11 @@ credential lookup, actual input, or production call site in this module.
 - Worker must call current `ProviderWorkerSession::can_display_result`
   before encoding; result identity and expiration are checked again by the
   encoder. The trusted host consumes one reply under the exact current
-  authority and revision, rejects stale/replayed/forged/expired input.
+  authority, session, revision, latest sequence and latest request ID,
+  rejects stale/replayed/forged/expired input including supersession at the
+  same revision after an old response was encoded. The current sequence and
+  ID must come from the trusted host owner (not wire data or the saved gate),
+  serialized with request replacement.
   Steady-clock epochs across processes are not assumed to be identical;
   conservative host expiry is the minimum of host request deadline and
   host request start + worker-reported remaining TTL, not receipt + TTL.

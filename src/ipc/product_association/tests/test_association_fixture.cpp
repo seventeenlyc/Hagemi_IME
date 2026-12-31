@@ -66,19 +66,29 @@ int main(){
     REQUIRE(dispatch.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Reply&&calls==1);
     ReplyGate host(request,1000,1800);
     Reply candidates;
-    REQUIRE(host.receive(reply,view.stamp,4,5,1001,candidates));
+    REQUIRE(host.receive(reply,view.stamp,4,5,request.request_seq,request.request_id,1001,candidates));
     REQUIRE(candidates.candidates==std::vector<std::string>({"AI 助手","AI 输入法"}));
     REQUIRE(!candidates.direct_commit_allowed&&candidates.expires_at_host_ms<=1800);
-    REQUIRE(!host.receive(reply,view.stamp,4,5,1002,candidates));
+    REQUIRE(!host.receive(reply,view.stamp,4,5,request.request_seq,request.request_id,1002,candidates));
+    // A real Worker result already serialized for request 1 must not survive
+    // request 2 at the same context stamp/session/revision.
+    auto newer=request;newer.request_seq=2;newer.request_id="synthetic-request-2";
+    std::string newer_message,newer_reply;
+    REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,newer,newer_message));
+    REQUIRE(dispatch.dispatch(SuggestionRole::AuthorizedSuggestion,newer_message,token,newer_reply)==DispatchStatus::Reply&&calls==2);
+    ReplyGate replaced(request,1000,1800),latest(newer,1000,1800);
+    REQUIRE(!replaced.receive(reply,view.stamp,4,5,newer.request_seq,newer.request_id,1001,candidates)&&candidates.candidates.empty());
+    REQUIRE(latest.receive(newer_reply,view.stamp,4,5,newer.request_seq,newer.request_id,1001,candidates));
+    REQUIRE(!latest.receive(newer_reply,view.stamp,4,5,newer.request_seq,newer.request_id,1002,candidates)&&candidates.candidates.empty());
     REQUIRE(worker.revoke());
     auto after=worker.current_view();
     REQUIRE(!after.enabled);
     ReplyGate late(request,1000,1800);
-    REQUIRE(!late.receive(reply,after.stamp,4,5,1001,candidates)&&candidates.candidates.empty());
-    REQUIRE(dispatch.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale&&reply.empty()&&calls==1);
+    REQUIRE(!late.receive(reply,after.stamp,4,5,request.request_seq,request.request_id,1001,candidates)&&candidates.candidates.empty());
+    REQUIRE(dispatch.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale&&reply.empty()&&calls==2);
     REQUIRE(worker.reload()==ai::WorkerReloadStatus::Applied);
     REQUIRE(worker.update_host_context({4,6,true,pw::ContextAuthState::Unknown}));
     REQUIRE(!worker.current_view().stamp.complete());
-    REQUIRE(dispatch.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale&&reply.empty()&&calls==1);
+    REQUIRE(dispatch.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale&&reply.empty()&&calls==2);
     std::cout<<"actual WorkerSession + pinned real wire + synthetic in-memory credential/transport + association reply gate PASS\n";
 }
