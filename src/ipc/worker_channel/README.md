@@ -45,12 +45,12 @@ ctest --test-dir build-worker-channel -C Release --output-on-failure --no-tests=
 Tests spawn exact copies of the isolated test executable and verify genuine
 two-process exchange, DACL/non-inheritance, name and first-instance isolation,
 both directions of peer mismatch, malformed frame refusal, idle read/accept
-timeout and the maximum message size. The same authenticated pipe also holds an actual persistent
+timeout with distinct timeout statuses and bounded elapsed waits and the maximum message size. The same authenticated pipe also holds an actual persistent
 `ProviderWorkerSession` inside a child process for multiple commands, driven
 by an isolated AppSettingsStore and the real pinned provider wire codec with
 synthetic in-memory credentials and offline fixture transport. The test-only
 parent is the trusted controller; it exercises OpenAI/Gemini envelope changes,
-old-stamp refusal after reload, focus invalidation, master OFF and zero
+old-stamp refusal after reload, focus invalidation, explicit disabled and damaged-settings reload statuses and zero
 additional synthetic calls on rejected requests. This is not an exposed
 production protocol or permission to use a real provider.
 The tests do not establish cross-user,

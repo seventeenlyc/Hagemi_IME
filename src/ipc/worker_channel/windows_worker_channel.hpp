@@ -145,18 +145,23 @@ inline bool valid_timeout(DWORD timeout_ms) noexcept {
 // After a timeout cancel the particular I/O and drain its completion before
 // destroying the OVERLAPPED storage; Windows cancellation completion itself
 // is not a hard wall-clock guarantee.
-inline bool finish_io(HANDLE pipe, OVERLAPPED& overlapped, DWORD timeout_ms, DWORD& transferred) {
-    if (WaitForSingleObject(overlapped.hEvent, timeout_ms) == WAIT_OBJECT_0)
+inline bool finish_io(HANDLE pipe, OVERLAPPED& overlapped, DWORD timeout_ms, DWORD& transferred,
+                      bool* timed_out = nullptr) {
+    if (timed_out) *timed_out = false;
+    const DWORD waited = WaitForSingleObject(overlapped.hEvent, timeout_ms);
+    if (waited == WAIT_OBJECT_0)
         return GetOverlappedResult(pipe, &overlapped, &transferred, FALSE) != FALSE;
+    const DWORD error = waited == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
+    if (timed_out) *timed_out = waited == WAIT_TIMEOUT;
     (void)CancelIoEx(pipe, &overlapped);
     (void)GetOverlappedResult(pipe, &overlapped, &transferred, TRUE);
-    SetLastError(ERROR_TIMEOUT);
+    SetLastError(error);
     return false;
 }
 
-enum class AcceptStatus { Invalid, IoFailed, PeerRejected, Authenticated };
+enum class AcceptStatus { Invalid, IoFailed, TimedOut, PeerRejected, Authenticated };
 enum class ConnectStatus { Invalid, IoFailed, PeerRejected, Authenticated };
-enum class ReadStatus { Invalid, PeerRejected, IoFailed, Oversized, Delivered };
+enum class ReadStatus { Invalid, PeerRejected, IoFailed, TimedOut, Oversized, Delivered };
 
 inline Handle duplicate_peer_handle(HANDLE expected) {
     HANDLE duplicate = nullptr;
@@ -203,9 +208,12 @@ inline AuthenticatedChannel accept_peer(Handle& server, HANDLE expected_process,
     DWORD ignored = 0;
     if (!ConnectNamedPipe(server.get(), &ov)) {
         const auto error = GetLastError();
+        bool timed_out = false;
         if (error != ERROR_PIPE_CONNECTED &&
-            (error != ERROR_IO_PENDING || !finish_io(server.get(), ov, timeout_ms, ignored))) {
-            server.reset(); status = AcceptStatus::IoFailed; return {};
+            (error != ERROR_IO_PENDING || !finish_io(server.get(), ov, timeout_ms, ignored, &timed_out))) {
+            server.reset();
+            status = timed_out ? AcceptStatus::TimedOut : AcceptStatus::IoFailed;
+            return {};
         }
     }
     if (!matches_peer(server.get(), true, peer.get())) {
@@ -269,14 +277,15 @@ inline bool AuthenticatedChannel::read(std::string& bytes, DWORD timeout_ms, Rea
     std::array<char, kMaxMessageBytes> buffer{};
     OVERLAPPED ov{}; ov.hEvent = event.get();
     DWORD transferred = 0;
-    bool delivered = false;
+    bool delivered = false, timed_out = false;
     if (ReadFile(pipe_.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &transferred, &ov))
         delivered = GetOverlappedResult(pipe_.get(), &ov, &transferred, FALSE) != FALSE;
     else if (GetLastError() == ERROR_IO_PENDING)
-        delivered = finish_io(pipe_.get(), ov, timeout_ms, transferred);
+        delivered = finish_io(pipe_.get(), ov, timeout_ms, transferred, &timed_out);
     if (!delivered) {
         const auto error = GetLastError();
-        if (status) *status = error == ERROR_MORE_DATA ? ReadStatus::Oversized : ReadStatus::IoFailed;
+        if (status) *status = timed_out ? ReadStatus::TimedOut :
+            (error == ERROR_MORE_DATA ? ReadStatus::Oversized : ReadStatus::IoFailed);
         close();
         return false;
     }

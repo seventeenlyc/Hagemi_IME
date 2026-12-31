@@ -46,8 +46,17 @@ public:
         if (request.empty() || request.size() > 256 ||
             request.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ -")
                 != std::string::npos) return "ERR protocol";
-        if (request == "RELOAD")
-            return session_.reload() == ai::WorkerReloadStatus::Applied ? "APPLIED" : "OFF";
+        if (request == "RELOAD") {
+            switch (session_.reload()) {
+                case ai::WorkerReloadStatus::Applied: return "APPLIED";
+                case ai::WorkerReloadStatus::Disabled: return "DISABLED";
+                case ai::WorkerReloadStatus::SettingsUnavailable: return "SETTINGS_UNAVAILABLE";
+                case ai::WorkerReloadStatus::InvalidConfig: return "INVALID_CONFIG";
+                case ai::WorkerReloadStatus::RuntimeRejected: return "RUNTIME_REJECTED";
+                case ai::WorkerReloadStatus::InternalError: return "INTERNAL_ERROR";
+            }
+            return "ERR unknown reload status";
+        }
         if (request == "FOCUS")
             return session_.update_host_context({1, 1, true, pw::ContextAuthState::AuthorizedMinimal})
                 ? "FOCUS OK" : "FOCUS ERR";

@@ -78,7 +78,7 @@ int child_run(const std::wstring& name, DWORD parent_pid, std::wstring_view mode
         return 0;
     }
     if (mode == L"idle") {
-        Sleep(1000);
+        Sleep(3000);
         return 0;
     }
     if (mode == L"expect-close") {
@@ -95,7 +95,7 @@ int broker_run(const std::wstring& name, DWORD parent_pid, const std::filesystem
     if (!channel) return 21;
     test::PersistentFixture fixture(root);
     std::string message;
-    for (unsigned i = 0; i < 32; ++i) {
+    for (unsigned i = 0; i < 48; ++i) {
         if (!channel.read(message, 5000)) return 22;
         if (message == "STOP") return 0;
         if (!channel.write(fixture.handle(message), 3000)) return 23;
@@ -156,8 +156,26 @@ void test_real_persistent_session() {
     REQUIRE(call("FOCUS") == "FOCUS OK");
     config.ai_features_enabled = false;
     REQUIRE(settings.save(config).ok());
-    REQUIRE(call("RELOAD") == "OFF");
+    REQUIRE(call("RELOAD") == "DISABLED");
     REQUIRE(call("S " + second + " 1 1 3 req_3 ai") == "ERR disabled_by_default");
+    REQUIRE(call("CALLS") == "2");
+    // Re-enable, then corrupt the isolated settings file while the child is
+    // alive. A distinct status proves this is not just a disabled fixture.
+    config.ai_features_enabled = true;
+    REQUIRE(settings.save(config).ok());
+    REQUIRE(call("RELOAD") == "APPLIED");
+    const auto third = call("STAMP");
+    REQUIRE(third != "OFF" && third != second);
+    {
+        std::ofstream bad(dir / "settings.cfg", std::ios::binary | std::ios::trunc);
+        REQUIRE(bad.is_open());
+        bad << "malformed settings\n";
+        bad.close();
+        REQUIRE(bad.good());
+    }
+    REQUIRE(call("RELOAD") == "SETTINGS_UNAVAILABLE");
+    REQUIRE(call("STAMP") == "OFF");
+    REQUIRE(call("S " + third + " 1 1 3 req_3 ai") == "ERR disabled_by_default");
     REQUIRE(call("CALLS") == "2");
     REQUIRE(channel.write("STOP", 3000));
     wait_child(child, 0);
@@ -257,17 +275,21 @@ int wmain(int argc, wchar_t** argv) {
     child = start_child(name5, L"idle");
     channel = accept_peer(server, child.get(), 3000, status);
     REQUIRE(channel && status == AcceptStatus::Authenticated);
+    const auto read_before = GetTickCount64();
     REQUIRE(!channel.read(bytes, 50, &read_status) && !channel && bytes.empty());
-    REQUIRE(read_status == ReadStatus::IoFailed);
+    const auto read_elapsed = GetTickCount64() - read_before;
+    REQUIRE(read_status == ReadStatus::TimedOut);
+    REQUIRE(read_elapsed >= 30 && read_elapsed < 2000);
+    REQUIRE(WaitForSingleObject(child.get(), 0) == WAIT_TIMEOUT);
     wait_child(child, 0);
 
     // No connected client: timeout closes the channel, not a hanging waiter.
     server = create_server(new_address()); REQUIRE(server);
     const auto before = GetTickCount64();
     REQUIRE(!accept_peer(server, GetCurrentProcess(), 75, status));
-    REQUIRE(status == AcceptStatus::IoFailed);
+    REQUIRE(status == AcceptStatus::TimedOut);
     const auto elapsed = GetTickCount64() - before;
-    REQUIRE(!server && elapsed < 3000);
+    REQUIRE(!server && elapsed >= 50 && elapsed < 3000);
     test_real_persistent_session();
     std::printf("native Worker channel: actual cross-process peer binding, bounds and timeout PASS\n");
     return 0;
