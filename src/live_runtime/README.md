@@ -44,3 +44,27 @@ Dedicated hosted Linux/Windows Debug and Release tests check actual wire
 JSON and canonical Base64, setup ordering, exact authority, bounded
 playback, stale generation, corrupted ticket, interruption, duplicate
 acknowledgment, focus/lock revocation and unexpected tool message.
+
+
+An explicit transport terminal callback also accepts only the exact session
+captured at socket creation. Abrupt close without GoAway (including the
+documented Gemini inactivity close), transport failure or local timeout
+takes the same closed path: revoke that session's logical microphone and
+all outstanding/queued audio; no automatic reconnect, resumption, or
+billable keepalive. Old-socket close callbacks cannot terminate a newer
+confirmed session. Fake-clock tests exercise an immediate abrupt close and
+one after 120 seconds (the local session may expire earlier). Actual socket
+driver and physical device cancellation remain separately unimplemented.
+
+
+The receive framer mirrors text/binary fragment categories of a future
+WinHTTP WebSocket adapter. It assembles at most the codec's 16 KiB byte cap
+and 32 fragments, enforces one text/binary type per message and requires
+completion within two seconds (the backend timer calls tick). It captures
+the turn generation at the first fragment, never retags a partial message,
+drops a complete stale-generation result, and closes on fault, close,
+malformed framing, overflow or timer anomaly. The framer is one-shot per
+confirmed socket, has no automatic reconnect or network API, and wipes
+its owned partial message on every terminal path. Its tests split actual
+setup/audio JSON, reject mixed types, fragment and byte overflows, embedded
+NUL, partial-message timeout and stale retagging.
