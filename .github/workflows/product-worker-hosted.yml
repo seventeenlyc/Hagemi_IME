@@ -1,0 +1,58 @@
+name: Product Worker protected-launch isolated CI
+on:
+  push:
+    branches: ["ai/**"]
+    paths:
+      - "src/ipc/product_worker/**"
+      - "src/ai_worker/worker_main.cpp"
+      - "tests/test_windows_product_worker_host.cpp"
+      - "tests/test_product_worker_protocol.cpp"
+      - "scripts/test_product_worker_hosted.ps1"
+      - ".github/workflows/product-worker-hosted.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/ipc/product_worker/**"
+      - "src/ai_worker/worker_main.cpp"
+      - "tests/test_windows_product_worker_host.cpp"
+      - "tests/test_product_worker_protocol.cpp"
+      - "scripts/test_product_worker_hosted.ps1"
+      - ".github/workflows/product-worker-hosted.yml"
+permissions:
+  contents: read
+jobs:
+  protected-launch:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+    steps:
+      - name: Checkout exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Configure standard x64 production Worker and isolated host harness
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $build=Join-Path $env:RUNNER_TEMP 'hagemi-product-worker'
+          cmake -S . -B $build -A x64
+          if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
+          cmake --build $build --config ${{ matrix.configuration }} --target hagemi_worker test_windows_product_worker_host test_product_worker_protocol --parallel 2
+          if($LASTEXITCODE -ne 0){throw 'Native build failed'}
+          ctest --test-dir $build -C ${{ matrix.configuration }} -R '^product_worker_protocol$' --output-on-failure --no-tests=error
+          if($LASTEXITCODE -ne 0){throw 'Protocol tests failed'}
+      - name: Actual isolated protected launch with standard account and production Worker
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          ./scripts/test_product_worker_hosted.ps1 -Config ${{ matrix.configuration }}
