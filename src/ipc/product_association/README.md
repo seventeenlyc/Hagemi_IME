@@ -115,3 +115,19 @@ fake transport callback is still in flight, witnesses cancellation before
 the provider returns, and rejects stale messages after reauthorization.
 This is a backend timer test, not an OS focus classifier or production
 service. No real input, credentials, hardware or network.
+
+## Synthetic host selection lease
+
+HostSelectionLease consumes the strict ReplyGate once, holds only validated
+candidates, rechecks the current full stamp/session/revision/sequence/ID
+and focus/permission and enforces conservative TTL and a monotonic host
+clock on display, explicit selection and final consumption. The selection
+ticket contains no candidate text; a separate opaque display ticket is
+required for explicit selection, preventing delayed gestures selecting a
+new lease. The per-lease marker prevents
+cross-lease reuse even with the same binding. The host must serialize
+these operations with its authority changes and actual edit lock, erase
+display snapshots on invalidation and never defer the consumed text to a
+later edit. There is no actual TSF insertion, hotkey or UI call site.
+Cancellation/expiry is terminal, including same-revision supersession;
+no wire frame grants an edit. Tests are synthetic, without any user input.
