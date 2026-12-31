@@ -23,3 +23,6 @@ docs/MODERN_CURATED_SEED.md -text
 
 # Pre-registered separate holdout.
 tests/modern_dict_baseline/holdout.tsv -text
+
+# Byte-exact simplified base candidate lock.
+installer/simplified_base.lock.json -text

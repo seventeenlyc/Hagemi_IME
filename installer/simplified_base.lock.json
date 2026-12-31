@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "scope": "simplified_base_candidate_only",
+  "production_release_ready": false,
+  "complete_corresponding_source_verified": false,
+  "max_member_bytes": 67108864,
+  "max_total_bytes": 134217728,
+  "grammar_model": {
+    "variant": "hans",
+    "language": "zh-hans-t-essay-bgw",
+    "file": "zh-hans-t-essay-bgw.gram",
+    "contextual_suggestions": true,
+    "max_homophones": 7,
+    "max_homographs": 7
+  },
+  "licenses": {
+    "apache_2_0_pinyin_simp": {
+      "spdx": "Apache-2.0",
+      "repo_path": "installer/licenses/RIME_PINYIN_SIMP_APACHE-2.0.txt",
+      "package_target": "licenses/RIME_PINYIN_SIMP_APACHE-2.0.txt",
+      "size": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+      "upstream_repo": "rime/rime-pinyin-simp",
+      "upstream_commit": "615f87326eb3a03bc529c1e0c63b2f6bd30fa456",
+      "upstream_path": "LICENSE"
+    },
+    "lgpl_3_0_rime_recipe": {
+      "spdx": "LGPL-3.0-only",
+      "repo_path": "installer/licenses/RIME_RECIPE_LGPL-3.0.txt",
+      "package_target": "licenses/RIME_RECIPE_LGPL-3.0.txt",
+      "size": 7651,
+      "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+      "git_blob_sha1": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+      "upstream_repo": "rime/rime-essay-simp",
+      "upstream_commit": "dc06d4c96ae72ad46b29e3aa824a5d1e8f721fd0",
+      "upstream_path": "LICENSE"
+    }
+  },
+  "upstream_recipes": [
+    {
+      "id": "rime-pinyin-simp",
+      "role": "simplified_base",
+      "repo": "rime/rime-pinyin-simp",
+      "commit": "615f87326eb3a03bc529c1e0c63b2f6bd30fa456",
+      "license_key": "apache_2_0_pinyin_simp",
+      "license_file": {
+        "name": "LICENSE",
+        "blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+        "size": 11358
+      },
+      "files": [
+        {
+          "path": "pinyin_simp.dict.yaml",
+          "blob": "6f2e996d2792416cb7f41bb49967a1dec7060c92",
+          "size": 1266216,
+          "sha256": "e341598343a0f0f2035bb1aafc34a7f3bb7887deeecb3f60796262aaa2983e6b"
+        },
+        {
+          "path": "pinyin_simp.schema.yaml",
+          "blob": "eac8d5d08f0160667c607721f09600492794c189",
+          "size": 1917,
+          "sha256": "726772190a325ae4bf236915e7d62a23fedd8cf1da8a74370a20f87196c67775"
+        }
+      ]
+    },
+    {
+      "id": "rime-essay-simp",
+      "role": "simplified_vocabulary",
+      "repo": "rime/rime-essay-simp",
+      "commit": "dc06d4c96ae72ad46b29e3aa824a5d1e8f721fd0",
+      "license_key": "lgpl_3_0_rime_recipe",
+      "license_file": {
+        "name": "LICENSE",
+        "blob": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+        "size": 7651
+      },
+      "files": [
+        {
+          "path": "essay-zh-hans.txt",
+          "blob": "c3de118026871c566e1f6097a068cdf0f3e53c6f",
+          "size": 2883906,
+          "sha256": "93fc191743fc2b9b454a5cee0dde102afef1a566f4e7b32289f82580e4d8f3ac"
+        }
+      ]
+    },
+    {
+      "id": "rime-octagram-config",
+      "role": "grammar_config",
+      "repo": "lotem/rime-octagram-data",
+      "commit": "97064b16a044c0766770e5805cf614e0c20cb535",
+      "license_key": "lgpl_3_0_rime_recipe",
+      "license_file": {
+        "name": "LICENSE",
+        "blob": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+        "size": 7651
+      },
+      "files": [
+        {
+          "path": "grammar.yaml",
+          "blob": "32749f7df5387446b69ea2cf4e8fa1429c00c516",
+          "size": 775,
+          "sha256": "a58ce9ef1dc8106634ed305565a832c06ddec9c01796501b1a4adaeb77264129"
+        }
+      ]
+    },
+    {
+      "id": "rime-octagram-hans",
+      "role": "grammar_model",
+      "repo": "lotem/rime-octagram-data",
+      "commit": "f8ce3b534733e489a8470a7c2adf5a154e8ea069",
+      "license_key": "lgpl_3_0_rime_recipe",
+      "license_file": {
+        "name": "LICENSE",
+        "blob": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+        "size": 7651
+      },
+      "files": [
+        {
+          "path": "zh-hans-t-essay-bgw.gram",
+          "blob": "f7cca6501ebf1f01c8314d2a762a0138319926d3",
+          "size": 40925228,
+          "sha256": "d3cb2438c1fdcd6a855dd6ca8f5c1060a29273c6b64c2c2c69af67cd71b6aa7e"
+        }
+      ]
+    },
+    {
+      "id": "rime-prelude-support",
+      "role": "shared_support",
+      "repo": "rime/rime-prelude",
+      "commit": "f84155789a78912f7b7dada7549618a7146345b7",
+      "license_key": "lgpl_3_0_rime_recipe",
+      "license_file": {
+        "name": "LICENSE",
+        "blob": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+        "size": 7651
+      },
+      "files": [
+        {
+          "path": "default.yaml",
+          "blob": "b8d53af25d9fbc088ee1d4b780b7e6fafe3e6aa9",
+          "size": 1932,
+          "sha256": "dc8df4f766185579d1d8b0a68447fc823d422f5d6d6cce605305e1a5515678b9"
+        },
+        {
+          "path": "key_bindings.yaml",
+          "blob": "5ceb04cf9f3dcf1bf348e4f3b69ea8540413db1b",
+          "size": 3117,
+          "sha256": "ee2476598b4cae89068b823868196eb07b5f72007a600814fe5804b39008b3ed"
+        },
+        {
+          "path": "punctuation.yaml",
+          "blob": "6a920179a59edf69eecc4d0f8905b5edb002053b",
+          "size": 2107,
+          "sha256": "d6f89592149098f0a2d0ed3e5c83f49adb6226cdf1d967b0bc0d293f4e5c496a"
+        },
+        {
+          "path": "symbols.yaml",
+          "blob": "6b583d596d5865d797ee928a4a1eece7f922341e",
+          "size": 28473,
+          "sha256": "6d08969525bd66c67abf1791c99928079356bd0e673386c49c1959d2a52fdbba"
+        }
+      ]
+    },
+    {
+      "id": "rime-stroke-support",
+      "role": "reverse_lookup_support",
+      "repo": "rime/rime-stroke",
+      "commit": "f82e1d854e8bed022a743e6bbdeb798b6193ce07",
+      "license_key": "lgpl_3_0_rime_recipe",
+      "license_file": {
+        "name": "LICENSE",
+        "blob": "65c5ca88a67c30becee01c5a8816d964b03862f9",
+        "size": 7651
+      },
+      "files": [
+        {
+          "path": "stroke.dict.yaml",
+          "blob": "5a4a49a825d40d85709b197caade546f192a5bde",
+          "size": 3396330,
+          "sha256": "b3e93dce89c185f45c3d6e189b86b3a8626913352cc85e1094c786579a665791"
+        },
+        {
+          "path": "stroke.schema.yaml",
+          "blob": "63fe9658dd72c1c872023331b0a0230efd2bb666",
+          "size": 3056,
+          "sha256": "06f680cf7c9d9a69948681ee25e9f6aeccfde4d8d590f93e179d4c4b3caee879"
+        }
+      ]
+    }
+  ]
+}
