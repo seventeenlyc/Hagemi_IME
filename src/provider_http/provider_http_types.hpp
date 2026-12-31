@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+namespace hagemi::provider_runtime { class ProviderRuntimeCoordinator; }
+
 namespace hagemi::provider_http {
 
 // Hard non-overridable upper/lower bounds (prevents DWORD/int overflow and DoS).
@@ -255,10 +257,17 @@ public:
     }
 
     bool is_cancelled() const noexcept {
-        return cancelled_.load(std::memory_order_acquire);
+        return cancelled_.load(std::memory_order_acquire) ||
+               (parent_ != nullptr && parent_->is_cancelled());
     }
 
 private:
+    friend class hagemi::provider_runtime::ProviderRuntimeCoordinator;
+    // Only the coordinator's scoped execute frame can borrow a caller token;
+    // the borrowed parent must outlive this child. No public link constructor.
+    explicit CancelToken(const CancelToken* borrowed_parent) noexcept
+        : parent_(borrowed_parent) {}
+    const CancelToken* const parent_ = nullptr;
     std::atomic<bool> cancelled_{false};
 };
 

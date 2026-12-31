@@ -24,3 +24,21 @@
 ## 豆龙复核后的边界
 
 原 r1 真实 wire 测试的 parse_response 参数顺序无法编译，已按实际接口修正。固定 JSON 头文件通过显式 include 路径及 SHA-256 校验；真实两家协议分别验证确切候选，使用合成响应与内存凭据。新增最终 validated transport 边界复核；配置、上下文、最新请求与期限须在分发线性化点一致，已开始的同步离线回调不持状态锁，返回后再核验；不代表真实网络可中断。失败计数只更新当前配置、上下文与最新请求；发布候选时保存完整精确结果，展示前核对副本及实际单调期限。禁止将此模型作为真实网络、凭据或 TSF 的生产集成；切换真实传输仍需独立全程取消及总截止验证。
+
+## In-flight cooperative cancellation
+
+Each admitted request owns a scoped cancellation token linked to its caller's
+borrowed token. The fixed-capacity coordinator tracks only active scoped tokens
+under its state mutex. Reload (including invalid settings), context publication,
+focus invalidation and admission of a newer request signal all prior tokens
+before publishing the new state. Rejected requests do not supersede existing
+ones; rejected requests also do not occupy tracked session capacity. Caller
+tokens are never mutated and only the coordinator may construct a linked
+child token. Slot removal precedes token destruction,
+including exceptions. The transport must observe the token during I/O; transport
+callbacks must not retain references after returning. Existing generation checks
+remain the final authority for dropped-result classification and display, even
+if a transport ignores cancellation. This is tested with synthetic cooperative
+transport callbacks, not actual network cancellation or a real user credential.
+The existing synchronous WinHTTP backend remains compile-time disabled pending
+independent async transport and end-to-end deadline acceptance.

@@ -4,6 +4,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -288,6 +290,147 @@ void test_old_failure_does_not_pollute_new_generation() {
     REQUIRE(rt.execute(make_req(pw::ProviderKind::OpenAiCompatible, 4U, 1U, 2U)).ok);
 }
 
+// Revocation must reach a transport which has already started, not merely
+// discard its result on return. No real network or sleeps are necessary:
+// the fake transport changes the authoritative state at its exact entry.
+void test_transport_observes_revocation_and_supersession() {
+    enum class Change { Reload, InvalidConfig, Context, Focus, Superseded, Caller, Rejected, Full };
+    for (const auto change : {Change::Reload, Change::InvalidConfig, Change::Context,
+                              Change::Focus, Change::Superseded, Change::Caller, Change::Rejected, Change::Full}) {
+        auto store = make_store_with_keys();
+        auto codec = std::make_shared<FakeWireCodec>();
+        auto cfg = make_enabled_config();
+        if (change == Change::Full) cfg.limits.max_in_flight = 1U;
+        const bool rejected = change == Change::Rejected || change == Change::Full;
+        ph::CancelToken caller;
+        ProviderRuntimeCoordinator* rt_ptr = nullptr;
+        bool nested = false;
+        auto transport = std::make_shared<FakeTransport>(
+            [&](const ph::ValidatedHttpRequest&, const ph::CancelToken& active) {
+                REQUIRE(!active.is_cancelled());
+                if (!nested) {
+                    nested = true;
+                    switch (change) {
+                    case Change::Reload:
+                        REQUIRE(rt_ptr->update_config(cfg));
+                        break;
+                    case Change::InvalidConfig: {
+                        auto bad = cfg;
+                        bad.openai_path = "/v1/responses";
+                        REQUIRE(!rt_ptr->update_config(bad));
+                        break;
+                    }
+                    case Change::Context:
+                        REQUIRE(rt_ptr->update_host_context(valid_ctx(1U, 2U)));
+                        break;
+                    case Change::Focus:
+                        rt_ptr->invalidate_host_context();
+                        break;
+                    case Change::Superseded:
+                        REQUIRE(rt_ptr->execute(make_req(pw::ProviderKind::OpenAiCompatible, 2U)).ok);
+                        break;
+                    case Change::Caller:
+                        caller.cancel();
+                        break;
+                    case Change::Rejected:
+                        REQUIRE(rt_ptr->execute(make_req(pw::ProviderKind::OpenAiCompatible, 1U)).error ==
+                                RuntimeError::StaleResultDropped);
+                        break;
+                    case Change::Full:
+                        REQUIRE(rt_ptr->execute(make_req(pw::ProviderKind::OpenAiCompatible, 2U)).error ==
+                                RuntimeError::ConcurrencyLimitExceeded);
+                        break;
+                    }
+                    REQUIRE(active.is_cancelled() == !rejected);
+                    REQUIRE(caller.is_cancelled() == (change == Change::Caller));
+                }
+                ph::HttpResponse response;
+                if (active.is_cancelled()) {
+                    response.set_error(ph::HttpError::Cancelled);
+                } else {
+                    response.http_status = 200;
+                    response.body = "OK_OPENAI";
+                    response.bytes_received = response.body.size();
+                }
+                return response;
+            });
+        ProviderRuntimeCoordinator rt(store, codec, transport, cfg);
+        rt_ptr = &rt;
+        REQUIRE(rt.update_host_context(valid_ctx()));
+        auto result = rt.execute(make_req(pw::ProviderKind::OpenAiCompatible, 1U), caller);
+        if (change == Change::Reload || change == Change::InvalidConfig)
+            REQUIRE(result.error == RuntimeError::ConfigChangedDropped);
+        else if (change == Change::Caller)
+            REQUIRE(result.error == RuntimeError::Cancelled);
+        else if (rejected)
+            REQUIRE(result.ok);
+        else
+            REQUIRE(result.error == RuntimeError::StaleResultDropped);
+        REQUIRE(rt.in_flight_count() == 0U);
+        if (!rejected) REQUIRE(result.candidates.empty());
+        // A new generation is not contaminated by the cancelled old transport.
+        REQUIRE(rt.update_config(cfg));
+        REQUIRE(rt.update_host_context(valid_ctx(2U, 1U)));
+        REQUIRE(rt.execute(make_req(pw::ProviderKind::OpenAiCompatible, 1U, 2U)).ok);
+    }
+}
+
+void test_concurrent_revocation_releases_cooperative_transport() {
+    auto cfg = make_enabled_config();
+    cfg.limits.timeout_ms = 5000U;
+    std::mutex entered_mutex;
+    std::condition_variable entered_cv;
+    bool entered = false;
+    auto transport = std::make_shared<FakeTransport>(
+        [&](const ph::ValidatedHttpRequest&, const ph::CancelToken& active) {
+            {
+                std::lock_guard<std::mutex> lock(entered_mutex);
+                entered = true;
+            }
+            entered_cv.notify_one();
+            // Model a cooperative transport waiting on I/O. It must return on
+            // revocation without waiting for the original request deadline.
+            const auto watchdog = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (!active.is_cancelled() && std::chrono::steady_clock::now() < watchdog)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            REQUIRE(active.is_cancelled());
+            ph::HttpResponse r;
+            r.set_error(ph::HttpError::Cancelled);
+            return r;
+        });
+    ProviderRuntimeCoordinator rt(make_store_with_keys(), std::make_shared<FakeWireCodec>(), transport, cfg);
+    REQUIRE(rt.update_host_context(valid_ctx()));
+    RuntimeResult result;
+    std::thread worker([&] { result = rt.execute(make_req(pw::ProviderKind::OpenAiCompatible, 1U)); });
+    {
+        std::unique_lock<std::mutex> lock(entered_mutex);
+        REQUIRE(entered_cv.wait_for(lock, std::chrono::seconds(3), [&] { return entered; }));
+    }
+    REQUIRE(rt.in_flight_count() == 1U);
+    cfg.enabled = false;
+    REQUIRE(rt.update_config(cfg));
+    worker.join();
+    REQUIRE(rt.in_flight_count() == 0U);
+    REQUIRE(result.error == RuntimeError::ConfigChangedDropped && result.candidates.empty());
+}
+
+void test_rejected_requests_do_not_consume_session_slots() {
+    auto transport = std::make_shared<FakeTransport>();
+    ProviderRuntimeCoordinator rt(make_store_with_keys(), std::make_shared<FakeWireCodec>(), transport,
+                                  make_enabled_config());
+    for (std::uint64_t sid = 1; sid <= kHardMaxTrackedSessions + 1U; ++sid) {
+        REQUIRE(rt.update_host_context(valid_ctx(sid, 1U)));
+        auto invalid = make_req(pw::ProviderKind::OpenAiCompatible, 1U, sid);
+        invalid.pinyin = "bad?";
+        REQUIRE(rt.execute(invalid).error == RuntimeError::InvalidRequest);
+    }
+    REQUIRE(rt.total_requests_count() == 0U);
+    REQUIRE(transport->calls.load() == 0);
+    const auto sid = kHardMaxTrackedSessions + 2U;
+    REQUIRE(rt.update_host_context(valid_ctx(sid, 1U)));
+    REQUIRE(rt.execute(make_req(pw::ProviderKind::OpenAiCompatible, 1U, sid)).ok);
+}
+
 void test_scoped_keys_non_resetting_budget_and_mismatch() {
     auto store = make_store_with_keys();
     auto codec = std::make_shared<FakeWireCodec>();
@@ -358,6 +501,9 @@ int main() {
     test_openai_path_and_gemini_normalization();
     test_aba_config_generation_and_focus_loss_during_build();
     test_old_failure_does_not_pollute_new_generation();
+    test_transport_observes_revocation_and_supersession();
+    test_concurrent_revocation_releases_cooperative_transport();
+    test_rejected_requests_do_not_consume_session_slots();
     test_scoped_keys_non_resetting_budget_and_mismatch();
     test_remaining_deadline_and_concurrency();
     std::printf("test_provider_runtime: ALL CHECKS PASSED (Release-safe REQUIRE)\n");
