@@ -148,6 +148,22 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
             self.assertIn("dictionary: hagemi_pinyin_simp", schema_text)
             self.assertIn("contextual_suggestions: true", schema_text)
             self.assertNotIn("packs:", schema_text)
+            self.assertNotIn("import_preset: symbols", schema_text)
+            self.assertIn("'<': { commit: '《' }", schema_text)
+            self.assertIn("'>': { commit: '》' }", schema_text)
+            self.assertIn("'/': { commit: '／' }", schema_text)
+            self.assertIn("'/': { commit: '/' }", schema_text)
+            self.assertIn("'[': { commit: '【' }", schema_text)
+            self.assertIn("']': { commit: '】' }", schema_text)
+            # Zero multi-candidate symbol list popups in either full_shape or half_shape.
+            punct_block = schema_text.split("punctuator:\n", 1)[1].split("\nkey_binder:\n", 1)[0]
+            for pline in punct_block.splitlines():
+                stripped = pline.strip()
+                if ":" in stripped and stripped not in ("full_shape:", "half_shape:"):
+                    self.assertTrue(
+                        "{ commit:" in stripped or "{ pair:" in stripped,
+                        f"Punctuator line must direct-commit or pair without popup list: {pline}",
+                    )
 
             dict_text = (out_base / "hagemi_pinyin_simp.dict.yaml").read_text(encoding="utf-8")
             self.assertIn("vocabulary: essay-zh-hans", dict_text)
@@ -159,7 +175,11 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
             default_text = (out_base / "default.yaml").read_text(encoding="utf-8")
             self.assertIn("- schema: hagemi_pinyin_simp", default_text)
             self.assertNotIn("luna_pinyin", default_text)
+            self.assertIn("page_size: 9", default_text)
             self.assertIn("key_binder:", default_text)
+            self.assertIn("key_bindings:/windows_compatible_mode_switch", default_text)
+            self.assertIn("{ when: has_menu, accept: bracketleft, send: Page_Up }", default_text)
+            self.assertIn("{ when: has_menu, accept: bracketright, send: Page_Down }", default_text)
 
             # Upstream gram file copied byte-for-byte unchanged.
             self.assertEqual((out_base / "zh-hans-t-essay-bgw.gram").read_bytes(), b"SYNTHETIC_GRAM_BYTES")
