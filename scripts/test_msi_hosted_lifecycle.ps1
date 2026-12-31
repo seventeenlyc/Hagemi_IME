@@ -97,12 +97,13 @@ function Invoke-MsiExec([string[]]$Arguments, [string]$LogFile, [int[]]$AllowedE
     $allArgs = $Arguments + @('/qn', 'REBOOT=ReallySuppress', '/l*v', "`"$LogFile`"")
     $p = Start-Process -FilePath $msiexec -ArgumentList ($allArgs -join ' ') -PassThru -NoNewWindow
     try {
+        [void]$p.Handle
         if (-not $p.WaitForExit(240000)) {
             $p.Kill()
             $p.WaitForExit()
             throw "msiexec timeout: $($allArgs -join ' ')"
         }
-        $code = $p.ExitCode
+        $code = [int]$p.ExitCode
         if ($AllowedExitCodes -notcontains $code) {
             $tail = if (Test-Path -LiteralPath $LogFile) { (Get-Content -LiteralPath $LogFile -Tail 40) -join "`n" } else { '' }
             throw "msiexec failed with exit=$code (allowed=$($AllowedExitCodes -join ',')) for $($allArgs -join ' ')`n--- LOG TAIL ---`n$tail"

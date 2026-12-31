@@ -384,10 +384,44 @@ bool verify_hklm_registered(MSIHANDLE hInstall, const fs::path& root) {
         log_msi(hInstall, L"Missing expected profile under locale " + lang);
         return false;
       }
+      if (lang == L"0x00000804") {
+        reg_native::Key pk;
+        if (RegOpenKeyExW(lk.h, expected_profile[0].c_str(), 0, KEY_READ | view, &pk.h) !=
+            ERROR_SUCCESS) {
+          log_msi(hInstall, L"Missing 0x00000804 profile leaf key");
+          return false;
+        }
+        if (!reg_native::exact_subkeys(pk.h, std::array<std::wstring, 0>{})) {
+          log_msi(hInstall, L"Unexpected subkeys under 0x00000804 profile leaf");
+          return false;
+        }
+        bool desc_ok = true;
+        const std::wstring desc = reg_native::value(pk.h, L"Description", desc_ok);
+        DWORD enabled = 1, type = 0, bytes = sizeof(enabled);
+        const LONG en_rc = RegQueryValueExW(pk.h, L"Enable", nullptr, &type,
+                                            reinterpret_cast<BYTE*>(&enabled), &bytes);
+        const bool enable_ok =
+            reg_native::missing(en_rc) ||
+            (en_rc == ERROR_SUCCESS && type == REG_DWORD && bytes == sizeof(enabled) && enabled == 1);
+        if (!desc_ok || desc != HAGEMI_PRODUCT_NAME_W || !enable_ok) {
+          log_msi(hInstall, L"Invalid 0x00000804 profile metadata (Description='" + desc + L"')");
+          return false;
+        }
+      }
     }
   }
 
-  // Verify TSF COM profile manager sees Simplified Chinese (0x0804) profile.
+  // Windows Installer deferred Impersonate="no" custom actions run inside the
+  // Windows Installer service in Session 0 (NT AUTHORITY\SYSTEM), where the
+  // interactive desktop CTF/TSF profile manager COM server is unavailable.
+  // Interactive COM readback is verified in user sessions by HagemiIME-Launcher.
+  DWORD session_id = 0;
+  if (ProcessIdToSessionId(GetCurrentProcessId(), &session_id) && session_id == 0) {
+    log_msi(hInstall, L"Session 0 service context: verified HKLM dual-view COM + 5-locale TIP + 0x0804 metadata");
+    return true;
+  }
+
+  // Verify TSF COM profile manager sees Simplified Chinese (0x0804) profile in interactive sessions.
   const auto& clsid = hagemi::identity::kTextService;
   const auto& profile_id = hagemi::identity::kProfile;
   for (int tries = 0; tries < 20; ++tries) {
