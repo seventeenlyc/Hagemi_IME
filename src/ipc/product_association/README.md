@@ -84,3 +84,21 @@ call sites. This test uses the same deterministic fake provider with
 synthetic settings and clock, including expiry during a callback, simulated timer revocation and all
 denial branches. Actual focus event sources and timer behavior remain
 unverified; real provider and production focus gates remain OFF.
+
+## Native Windows cross-process association fixture
+
+Windows CTest additionally launches the exact test executable as a child and
+binds its private duplex message pipe to the two live process handles using
+the existing Worker channel. The child uses a new temporary fixture root,
+synthetic settings, an in-memory synthetic key and fake provider transport.
+A separate test-only harness controls synthetic focus/permission/stamp
+observations; those control records are not association protocol commands.
+Only the authenticated parent is assigned the suggestion role for this test.
+The actual strict association frames cross the Windows pipe, pass through
+the focus-bound dispatcher and real WorkerSession, and are checked by the
+parent's one-use reply gate. Tests cover denial before positive focus,
+same-revision supersession after a response crosses the pipe, revoke,
+reauthorization and refusal of old generations. No product endpoint is
+modified or enabled. Linux runs the existing portable tests only; it does
+not claim the native pipe test passed. No real provider, focus classifier,
+credentials, user input, device or public release is involved.
