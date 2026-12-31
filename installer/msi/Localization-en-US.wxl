@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="en-US" Language="1033">
+  <String Id="ProductName" Value="Hagemi IME" />
+  <String Id="DowngradeError" Value="A newer version of Hagemi IME is already installed. Setup will now exit." />
+  <String Id="MainFeatureTitle" Value="Hagemi IME Core Input Method" />
+  <String Id="MainFeatureDesc" Value="Installs Hagemi IME dual-architecture (x64/x86) TSF libraries, dictionaries, user-session launcher, and open-source licenses. User dictionaries are always preserved on uninstall." />
+  <String Id="AutoStartFeatureTitle" Value="Start automatically at Windows sign-in" />
+  <String Id="AutoStartFeatureDesc" Value="Starts the Hagemi IME service automatically in the signed-in standard user session (removed automatically on uninstall)." />
+  <String Id="LaunchAfterInstall" Value="Launch Hagemi IME now (first-run deployment and TIP setup in standard user session)" />
+  <String Id="ShortcutLaunchName" Value="Launch Hagemi IME" />
+  <String Id="ShortcutLaunchDesc" Value="Enable and start the Hagemi IME service in the current user session" />
+  <String Id="ShortcutDeployName" Value="Redeploy Hagemi IME Dictionaries" />
+  <String Id="ShortcutDeployDesc" Value="Recompile and apply Rime configuration and dictionaries for the current user" />
+  <String Id="ShortcutQuitName" Value="Quit Hagemi IME Service" />
+  <String Id="ShortcutQuitDesc" Value="Gracefully stop the Hagemi IME service for the current user" />
+</WixLocalization>

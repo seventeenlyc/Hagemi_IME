@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="zh-CN" Language="2052">
+  <String Id="ProductName" Value="Hagemi IME" />
+  <String Id="DowngradeError" Value="计算机上已安装更新版本的 Hagemi IME，安装程序将退出。" />
+  <String Id="MainFeatureTitle" Value="Hagemi IME 输入法主程序" />
+  <String Id="MainFeatureDesc" Value="安装 Hagemi IME 双架构（x64/x86）TSF 输入法组件、词库数据、启动器与开源许可文件。卸载时始终保留个人词库与用户设置。" />
+  <String Id="AutoStartFeatureTitle" Value="登录 Windows 时自动启动输入服务" />
+  <String Id="AutoStartFeatureDesc" Value="在当前系统登录用户会话时自动以普通用户权限启动 Hagemi IME 输入服务（卸载时自动清理）。" />
+  <String Id="LaunchAfterInstall" Value="立即启动 Hagemi IME（以普通用户权限完成首次部署并启用输入法）" />
+  <String Id="ShortcutLaunchName" Value="启动 Hagemi IME" />
+  <String Id="ShortcutLaunchDesc" Value="以普通用户权限启用并启动 Hagemi IME 输入法服务" />
+  <String Id="ShortcutDeployName" Value="重新部署 Hagemi IME 词库" />
+  <String Id="ShortcutDeployDesc" Value="重新编译并应用当前用户的 Rime 输入法配置与词库" />
+  <String Id="ShortcutQuitName" Value="退出 Hagemi IME 服务" />
+  <String Id="ShortcutQuitDesc" Value="优雅退出当前用户会话中的 Hagemi IME 后台服务" />
+</WixLocalization>
