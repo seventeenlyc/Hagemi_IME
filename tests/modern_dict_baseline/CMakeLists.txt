@@ -44,3 +44,11 @@ add_executable(hagemi_correction_probe correction_probe.cpp)
 target_include_directories(hagemi_correction_probe PRIVATE "${LIBRIME_INCLUDE_DIR}")
 target_link_libraries(hagemi_correction_probe PRIVATE "${LIBRIME_LIBRARY}")
 target_compile_options(hagemi_correction_probe PRIVATE /W4 /utf-8)
+
+add_executable(hagemi_settings_rime_probe settings_rime_probe.cpp)
+target_include_directories(hagemi_settings_rime_probe PRIVATE
+  "${LIBRIME_INCLUDE_DIR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../src/ime_settings"
+)
+target_link_libraries(hagemi_settings_rime_probe PRIVATE "${LIBRIME_LIBRARY}")
+target_compile_options(hagemi_settings_rime_probe PRIVATE /W4 /utf-8)
