@@ -94,6 +94,13 @@ SIMPLIFIED_BASE_REQUIRED_FILES = (
 
 SIMPLIFIED_BASE_LICENSE_NAME = "RIME_PINYIN_SIMP_APACHE-2.0.txt"
 
+ENGLISH_DICT_REQUIRED_FILES = (
+    "hagemi_english.dict.yaml",
+    "hagemi_english.schema.yaml",
+)
+
+ENGLISH_DICT_LICENSE_NAME = "SCOWL_ESDB_LICENSE.txt"
+
 HAGEMI_FLUENT_WEASEL_STYLE_BLOCK = """style:
   antialias_mode: default
   ascii_tip_follow_cursor: false
@@ -525,6 +532,7 @@ def stage_msi_payload(
     version: str,
     drop_legacy_first_run: bool = True,
     simplified_base_dir: Path | None = None,
+    english_dict_dir: Path | None = None,
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
     """Assemble a clean, audited flat MSI payload tree into a new destination directory."""
@@ -556,6 +564,27 @@ def stage_msi_payload(
         require(
             simp_license_src.is_file() and not _is_link_or_reparse(simp_license_src),
             f"Missing Apache-2.0 license for rime-pinyin-simp: {simp_license_src}",
+        )
+
+    en_files: dict[str, Path] = {}
+    en_license_src: Path | None = None
+    if english_dict_dir is not None:
+        require(
+            english_dict_dir.is_dir() and not _is_link_or_reparse(english_dict_dir),
+            f"English dictionary directory invalid: {english_dict_dir}",
+        )
+        for child in sorted(english_dict_dir.iterdir(), key=lambda p: p.name):
+            _ensure_safe_tree_path(english_dict_dir, child)
+            require(child.is_file(), f"Unexpected subdirectory in English dictionary: {child.name}")
+            _validate_rel_path(f"x64/data/{child.name}")
+            require(child.stat().st_size > 0, f"Empty file in English dictionary: {child.name}")
+            en_files[child.name] = child
+        for req_name in ENGLISH_DICT_REQUIRED_FILES:
+            require(req_name in en_files, f"Missing required English dictionary file: {req_name}")
+        en_license_src = repo_root / "installer" / "licenses" / ENGLISH_DICT_LICENSE_NAME
+        require(
+            en_license_src.is_file() and not _is_link_or_reparse(en_license_src),
+            f"Missing SCOWL ESDB license: {en_license_src}",
         )
 
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -614,6 +643,16 @@ def stage_msi_payload(
             updated_weasel = render_hagemi_weasel_yaml(weasel_yaml_path.read_text(encoding="utf-8"))
             weasel_yaml_path.write_text(updated_weasel, encoding="utf-8", newline="\n")
 
+        if english_dict_dir is not None:
+            data_dir = work / "x64" / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            for fname, src_file in sorted(en_files.items()):
+                shutil.copyfile(src_file, data_dir / fname)
+            assert en_license_src is not None
+            en_lic_dest = work / "licenses" / ENGLISH_DICT_LICENSE_NAME
+            en_lic_dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(en_license_src, en_lic_dest)
+
         # Install the MSI user-session launcher at x64/HagemiIME-Launcher.exe.
         launcher_dest = work / "x64" / "HagemiIME-Launcher.exe"
         launcher_dest.parent.mkdir(parents=True, exist_ok=True)
@@ -621,10 +660,12 @@ def stage_msi_payload(
 
         entries = audit_flat_payload(work)
         dict_base = "hagemi_pinyin_simp" if simplified_base_dir is not None else "legacy_preview"
+        en_dict_name = "hagemi_english" if english_dict_dir is not None else "none"
         manifest_obj = {
             "schema_version": 1,
             "installer": "windows-installer-msi",
             "dictionary_base": dict_base,
+            "english_dict": en_dict_name,
             "version": version,
             "upgrade_code": UPGRADE_CODE,
             "file_count": len(entries),
@@ -638,6 +679,7 @@ def stage_msi_payload(
         "destination": str(destination.resolve()),
         "version": version,
         "dictionary_base": dict_base,
+        "english_dict": en_dict_name,
         "file_count": len(entries) + 1,
         "payload_manifest_sha256": _sha256_bytes(manifest_bytes),
     }
@@ -1151,6 +1193,8 @@ def main(argv: list[str] | None = None) -> int:
     p_stage.add_argument("--version", required=True)
     p_stage.add_argument("--simplified-base", type=Path, default=None,
                          help="Optional staged native simplified Chinese base directory to replace legacy recipes")
+    p_stage.add_argument("--english-dict", type=Path, default=None,
+                         help="Optional built hagemi_english directory (length >= 4 English fallback dictionary)")
 
     p_gen = sub.add_parser("generate-project", help="Generate WiX v5 project files offline")
     p_gen.add_argument("--payload", type=Path, required=True)
@@ -1182,6 +1226,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(stage_msi_payload(
             args.source, args.launcher, args.dest, args.version,
             simplified_base_dir=args.simplified_base,
+            english_dict_dir=args.english_dict,
         ), sort_keys=True))
         return 0
     if args.command == "generate-project":

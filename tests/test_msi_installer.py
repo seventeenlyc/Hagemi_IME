@@ -253,11 +253,18 @@ class MsiInstallerTests(unittest.TestCase):
 
             launcher = t / "HagemiIME-Launcher.exe"
             launcher.write_bytes(make_minimal_pe("x64", False))
+            en_dir = t / "en_dict"
+            en_dir.mkdir()
+            (en_dir / "hagemi_english.dict.yaml").write_bytes(b"---\nname: hagemi_english\n...\nhello\thello\t500\n")
+            (en_dir / "hagemi_english.schema.yaml").write_bytes(b"schema:\n  schema_id: hagemi_english\n")
+
             staged = t / "staged"
             info = bmi.stage_msi_payload(
-                src, launcher, staged, "0.1.0", simplified_base_dir=simp, repo_root=REPO_ROOT
+                src, launcher, staged, "0.1.2",
+                simplified_base_dir=simp, english_dict_dir=en_dir, repo_root=REPO_ROOT,
             )
             self.assertEqual(info["dictionary_base"], "hagemi_pinyin_simp")
+            self.assertEqual(info["english_dict"], "hagemi_english")
             self.assertFalse((staged / "x64" / "data" / "luna_pinyin.schema.yaml").exists())
             self.assertFalse((staged / "x64" / "data" / "essay.txt").exists())
             self.assertTrue((staged / "x64" / "data" / "weasel.yaml").is_file())
@@ -278,16 +285,26 @@ class MsiInstallerTests(unittest.TestCase):
             self.assertTrue((staged / "x64" / "data" / "hagemi_pinyin_simp.schema.yaml").is_file())
             self.assertTrue((staged / "x64" / "data" / "zh-hans-t-essay-bgw.gram").is_file())
             self.assertTrue((staged / "x64" / "data" / "hagemi_modern_curated.dict.yaml").is_file())
+            self.assertTrue((staged / "x64" / "data" / "hagemi_english.dict.yaml").is_file())
+            self.assertTrue((staged / "x64" / "data" / "hagemi_english.schema.yaml").is_file())
             self.assertTrue((staged / "licenses" / bmi.SIMPLIFIED_BASE_LICENSE_NAME).is_file())
+            self.assertTrue((staged / "licenses" / bmi.ENGLISH_DICT_LICENSE_NAME).is_file())
 
             manifest = json.loads((staged / "payload-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["dictionary_base"], "hagemi_pinyin_simp")
+            self.assertEqual(manifest["english_dict"], "hagemi_english")
 
             # Missing required simplified file must fail closed
             (simp / "zh-hans-t-essay-bgw.gram").unlink()
             with self.assertRaises(bmi.MsiBuildError):
                 bmi.stage_msi_payload(
-                    src, launcher, t / "staged_bad", "0.1.0", simplified_base_dir=simp, repo_root=REPO_ROOT
+                    src, launcher, t / "staged_bad", "0.1.2", simplified_base_dir=simp, repo_root=REPO_ROOT
+                )
+            # Missing required English file must fail closed
+            (en_dir / "hagemi_english.schema.yaml").unlink()
+            with self.assertRaises(bmi.MsiBuildError):
+                bmi.stage_msi_payload(
+                    src, launcher, t / "staged_bad_en", "0.1.2", english_dict_dir=en_dir, repo_root=REPO_ROOT
                 )
 
 

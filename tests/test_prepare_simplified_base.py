@@ -184,7 +184,7 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
             # Upstream gram file copied byte-for-byte unchanged.
             self.assertEqual((out_base / "zh-hans-t-essay-bgw.gram").read_bytes(), b"SYNTHETIC_GRAM_BYTES")
 
-            # Pack-enabled schema arm matches deterministically and refuses existing output dir.
+            # Pack-enabled + English-enabled schema arm matches deterministically and refuses existing output dir.
             out_pack = root / "out_pack"
             rep_pack = psb.stage_simplified_candidate(
                 upstream,
@@ -192,10 +192,17 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
                 out_pack,
                 lock,
                 include_pack_in_schema=True,
+                include_english=True,
                 write_pack_file=True,
                 verify_upstream_pins=False,
             )
-            self.assertIn("packs: [hagemi_modern_curated]", (out_pack / "hagemi_pinyin_simp.schema.yaml").read_text(encoding="utf-8"))
+            pack_schema = (out_pack / "hagemi_pinyin_simp.schema.yaml").read_text(encoding="utf-8")
+            self.assertIn("packs: [hagemi_modern_curated]", pack_schema)
+            self.assertIn("- hagemi_english", pack_schema)
+            self.assertIn("- table_translator@english", pack_schema)
+            self.assertIn("initial_quality: 0.5", pack_schema)
+            self.assertIn("enable_completion: false", pack_schema)
+            self.assertNotIn("table_translator@english", schema_text)
             self.assertEqual(rep_base["pack_sha256"], rep_pack["pack_sha256"])
 
             with self.assertRaises(ValueError):

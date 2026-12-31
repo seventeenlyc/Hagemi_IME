@@ -87,6 +87,20 @@ if ($Mode -eq 'first-run') {
                 throw 'Compiled hagemi_modern_curated.table.bin missing after first-run'
             }
         }
+        if (Test-Path -LiteralPath (Join-Path $installedData 'hagemi_english.dict.yaml') -PathType Leaf) {
+            foreach ($rel in @('build\hagemi_english.table.bin', 'build\hagemi_english.prism.bin')) {
+                $ep = Join-Path $rimeDir $rel
+                if (-not (Test-Path -LiteralPath $ep -PathType Leaf) -or (Get-Item -LiteralPath $ep).Length -le 0) {
+                    throw "Compiled English dictionary artifact missing after first-run: $rel"
+                }
+            }
+            $compiledSchema = [IO.File]::ReadAllText((Join-Path $rimeDir 'build\hagemi_pinyin_simp.schema.yaml'), [Text.UTF8Encoding]::new($false))
+            foreach ($tok in @('table_translator@english', 'hagemi_english', 'initial_quality: 0.5')) {
+                if ($compiledSchema -notmatch [regex]::Escape($tok)) {
+                    throw "Compiled hagemi_pinyin_simp.schema.yaml missing English translator token: $tok"
+                }
+            }
+        }
         if (Test-Path -LiteralPath (Join-Path $rimeDir 'luna_pinyin.custom.yaml')) {
             throw 'Unexpected legacy luna_pinyin.custom.yaml seeded for simplified base'
         }

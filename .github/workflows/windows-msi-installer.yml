@@ -2,11 +2,13 @@ name: Windows Installer (MSI) Build & Hosted Lifecycle CI
 
 on:
   push:
-    branches: ["main", "ai/HAGEMI-IME-106-WINDOWS-MSI-INSTALLER", "ai/HAGEMI-IME-107-MSI-SIMPLIFIED-BASE", "ai/HAGEMI-IME-108-MSPINYIN-UI-UX"]
+    branches: ["main", "ai/HAGEMI-IME-106-WINDOWS-MSI-INSTALLER", "ai/HAGEMI-IME-107-MSI-SIMPLIFIED-BASE", "ai/HAGEMI-IME-108-MSPINYIN-UI-UX", "ai/HAGEMI-IME-109-ENGLISH-DICT"]
     paths:
       - ".github/workflows/windows-msi-installer.yml"
       - "installer/wix_toolchain.lock.json"
       - "installer/simplified_base.lock.json"
+      - "installer/english_dict.lock.json"
+      - "installer/licenses/SCOWL_ESDB_LICENSE.txt"
       - "installer/msi/**"
       - "weasel_config/**"
       - "data/dicts/curated/**"
@@ -16,9 +18,11 @@ on:
       - "patches/weasel-runtime-identity.patch"
       - "scripts/build_msi_installer.py"
       - "scripts/prepare_simplified_base.py"
+      - "scripts/prepare_english_dict.py"
       - "scripts/test_msi_hosted_lifecycle.ps1"
       - "scripts/test_msi_hosted_child.ps1"
       - "tests/test_msi_installer.py"
+      - "tests/test_prepare_english_dict.py"
       - "tests/test_msi_identity.cpp"
       - "tests/test_weasel_langbar_path.py"
       - "docs/WINDOWS_MSI_INSTALLER.md"
@@ -28,6 +32,8 @@ on:
       - ".github/workflows/windows-msi-installer.yml"
       - "installer/wix_toolchain.lock.json"
       - "installer/simplified_base.lock.json"
+      - "installer/english_dict.lock.json"
+      - "installer/licenses/SCOWL_ESDB_LICENSE.txt"
       - "installer/msi/**"
       - "weasel_config/**"
       - "data/dicts/curated/**"
@@ -37,9 +43,11 @@ on:
       - "patches/weasel-runtime-identity.patch"
       - "scripts/build_msi_installer.py"
       - "scripts/prepare_simplified_base.py"
+      - "scripts/prepare_english_dict.py"
       - "scripts/test_msi_hosted_lifecycle.ps1"
       - "scripts/test_msi_hosted_child.ps1"
       - "tests/test_msi_installer.py"
+      - "tests/test_prepare_english_dict.py"
       - "tests/test_msi_identity.cpp"
       - "tests/test_weasel_langbar_path.py"
       - "docs/WINDOWS_MSI_INSTALLER.md"
@@ -70,12 +78,15 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.12"
-      - name: Verify WiX v5 & simplified-base locks and run offline MSI contract tests
+      - name: Verify WiX v5, simplified-base & English-dict locks and run offline contract tests
         shell: bash
         run: |
           set -euo pipefail
           python scripts/build_msi_installer.py verify-lock
           python scripts/prepare_simplified_base.py --verify-lock
+          python scripts/prepare_english_dict.py --verify-lock
+          python tests/test_prepare_english_dict.py -v
+          python -O tests/test_prepare_english_dict.py -v
           python tests/test_msi_installer.py -v
           python -O tests/test_msi_installer.py -v
       - name: Parse hosted PowerShell scripts in Windows PowerShell 5.1
@@ -142,7 +153,7 @@ jobs:
 
           if (-not (Test-Path -LiteralPath (Join-Path $caBuild 'Release/HagemiMsiActions.dll'))) { throw 'Missing HagemiMsiActions.dll' }
           if (-not (Test-Path -LiteralPath (Join-Path $lnBuild 'Release/HagemiIME-Launcher.exe'))) { throw 'Missing HagemiIME-Launcher.exe' }
-      - name: Audit preview payload, fetch pinned WiX 5.0.2 offline feed, and build v0.1.0 + v0.1.1 MSIs
+      - name: Audit preview payload, fetch pinned WiX/SCOWL/simplified feeds, and build v0.1.1 + v0.1.2 MSIs
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -169,19 +180,26 @@ jobs:
           $simpStage = Join-Path $env:RUNNER_TEMP 'simp-staged'
           python scripts/prepare_simplified_base.py --fetch-upstream $simpUpstream
           if ($LASTEXITCODE -ne 0) { throw 'Simplified base upstream fetch failed' }
-          python scripts/prepare_simplified_base.py --stage-candidate --upstream-dir $simpUpstream --output-dir $simpStage --include-pack-in-schema
+          python scripts/prepare_simplified_base.py --stage-candidate --upstream-dir $simpUpstream --output-dir $simpStage --include-pack-in-schema --include-english
           if ($LASTEXITCODE -ne 0) { throw 'Simplified base staging failed' }
+
+          $enUpstream = Join-Path $env:RUNNER_TEMP 'scowl-upstream'
+          $enBuilt = Join-Path $env:RUNNER_TEMP 'english-built'
+          python scripts/prepare_english_dict.py --fetch-upstream $enUpstream
+          if ($LASTEXITCODE -ne 0) { throw 'SCOWL English upstream fetch failed' }
+          python scripts/prepare_english_dict.py --build --upstream-dir $enUpstream --output-dir $enBuilt
+          if ($LASTEXITCODE -ne 0) { throw 'English dictionary build failed' }
 
           $caDll = Join-Path $env:RUNNER_TEMP 'build-msi-ca/Release/HagemiMsiActions.dll'
           $launcherExe = Join-Path $env:RUNNER_TEMP 'build-msi-launcher/Release/HagemiIME-Launcher.exe'
           $msiOutDir = Join-Path $env:RUNNER_TEMP 'built-msis'
           New-Item -ItemType Directory -Path $msiOutDir -Force | Out-Null
 
-          foreach ($ver in @('0.1.0', '0.1.1')) {
+          foreach ($ver in @('0.1.1', '0.1.2')) {
             $staged = Join-Path $env:RUNNER_TEMP ("msi-stage-$ver")
             $proj = Join-Path $env:RUNNER_TEMP ("msi-proj-$ver")
             $msi = Join-Path $msiOutDir ("HagemiIME-$ver-x64.msi")
-            python scripts/build_msi_installer.py stage-payload --source $auditedGen --launcher $launcherExe --dest $staged --version $ver --simplified-base $simpStage
+            python scripts/build_msi_installer.py stage-payload --source $auditedGen --launcher $launcherExe --dest $staged --version $ver --simplified-base $simpStage --english-dict $enBuilt
             if ($LASTEXITCODE -ne 0) { throw "stage-payload $ver failed" }
             python scripts/build_msi_installer.py generate-project --payload $staged --custom-action-dll $caDll --version $ver --output $proj --culture zh-CN
             if ($LASTEXITCODE -ne 0) { throw "generate-project $ver failed" }
@@ -195,10 +213,10 @@ jobs:
           $evidence = Join-Path $env:RUNNER_TEMP 'msi-evidence'
           $logs = Join-Path $evidence 'logs'
           New-Item -ItemType Directory -Path $logs -Force | Out-Null
-          $msiV1 = Join-Path $env:RUNNER_TEMP 'built-msis\HagemiIME-0.1.0-x64.msi'
-          $msiV2 = Join-Path $env:RUNNER_TEMP 'built-msis\HagemiIME-0.1.1-x64.msi'
+          $msiV1 = Join-Path $env:RUNNER_TEMP 'built-msis\HagemiIME-0.1.1-x64.msi'
+          $msiV2 = Join-Path $env:RUNNER_TEMP 'built-msis\HagemiIME-0.1.2-x64.msi'
           $report = Join-Path $evidence 'msi-lifecycle-report.json'
-          ./scripts/test_msi_hosted_lifecycle.ps1 -MsiV1 $msiV1 -MsiV2 $msiV2 -LogDir $logs -ReportPath $report
+          ./scripts/test_msi_hosted_lifecycle.ps1 -MsiV1 $msiV1 -MsiV2 $msiV2 -Version1 '0.1.1' -Version2 '0.1.2' -LogDir $logs -ReportPath $report
           if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'Hosted MSI lifecycle failed' }
           Get-Content -LiteralPath $report -Raw
       - name: Prepare checksummed MSI package artifact after all 6 lifecycle scenes pass
@@ -208,11 +226,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $pkgDir = Join-Path $env:RUNNER_TEMP 'msi-verified-package'
           New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
-          $msiSrc = Join-Path $env:RUNNER_TEMP 'built-msis/HagemiIME-0.1.1-x64.msi'
-          $msiDst = Join-Path $pkgDir 'HagemiIME-0.1.1-x64.msi'
+          $msiSrc = Join-Path $env:RUNNER_TEMP 'built-msis/HagemiIME-0.1.2-x64.msi'
+          $msiDst = Join-Path $pkgDir 'HagemiIME-0.1.2-x64.msi'
           Copy-Item -LiteralPath $msiSrc -Destination $msiDst -Force
           $hash = (Get-FileHash -LiteralPath $msiDst -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sumLine = "$hash  HagemiIME-0.1.1-x64.msi`n"
+          $sumLine = "$hash  HagemiIME-0.1.2-x64.msi`n"
           [IO.File]::WriteAllText((Join-Path $pkgDir 'SHA256SUMS.txt'), $sumLine, [Text.UTF8Encoding]::new($false))
           Write-Host "Verified MSI ready: $msiDst ($((Get-Item -LiteralPath $msiDst).Length) bytes, sha256=$hash)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

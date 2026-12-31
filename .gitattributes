@@ -21,10 +21,12 @@ tests/modern_dict_baseline/synthetic_cases.tsv -text
 data/dicts/curated/modern_general.tsv -text
 data/dicts/curated/modern_tech.tsv -text
 data/dicts/curated/weight_demotions.tsv -text
+data/dicts/curated/english_modern.tsv -text
 docs/MODERN_CURATED_SEED.md -text
 
 # Pre-registered separate holdout.
 tests/modern_dict_baseline/holdout.tsv -text
 
-# Byte-exact simplified base candidate lock.
+# Byte-exact simplified base & English dictionary candidate locks.
 installer/simplified_base.lock.json -text
+installer/english_dict.lock.json -text

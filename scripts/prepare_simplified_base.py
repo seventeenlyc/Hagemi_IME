@@ -686,8 +686,27 @@ def render_glue_dict_yaml(demotions: list[tuple[str, str, int, str]] = ()) -> by
     return (header + body).encode("utf-8")
 
 
-def render_glue_schema_yaml(grammar_model: dict[str, Any], *, include_pack: bool = False) -> bytes:
+def render_glue_schema_yaml(
+    grammar_model: dict[str, Any],
+    *,
+    include_pack: bool = False,
+    include_english: bool = False,
+) -> bytes:
     packs_line = f"  packs: [{PACK_NAME}]\n" if include_pack else ""
+    english_dep_line = "    - hagemi_english\n" if include_english else ""
+    english_translator_line = "    - table_translator@english\n" if include_english else ""
+    english_block = (
+        "\n"
+        "english:\n"
+        "  dictionary: hagemi_english\n"
+        "  enable_completion: false\n"
+        "  enable_sentence: false\n"
+        "  enable_user_dict: false\n"
+        "  spelling_hints: 0\n"
+        "  initial_quality: 0.5\n"
+        if include_english
+        else ""
+    )
     text = (
         "# Hagemi_IME native simplified Chinese schema (GPL-3.0 glue over pinned upstream assets)\n"
         "# encoding: utf-8\n"
@@ -702,6 +721,7 @@ def render_glue_schema_yaml(grammar_model: dict[str, Any], *, include_pack: bool
         "    纯合规官方简体组合：rime-pinyin-simp (Apache-2.0) + rime-essay-simp (LGPL-3.0) + rime-octagram-data hans (LGPL-3.0)\n"
         "  dependencies:\n"
         "    - stroke\n"
+        f"{english_dep_line}"
         "\n"
         "switches:\n"
         "  - name: ascii_mode\n"
@@ -731,6 +751,7 @@ def render_glue_schema_yaml(grammar_model: dict[str, Any], *, include_pack: bool
         "  translators:\n"
         "    - punct_translator\n"
         "    - script_translator\n"
+        f"{english_translator_line}"
         "    - reverse_lookup_translator\n"
         "  filters:\n"
         "    - uniquifier\n"
@@ -855,6 +876,7 @@ def render_glue_schema_yaml(grammar_model: dict[str, Any], *, include_pack: bool
         "  import_preset: default\n"
         "  patterns:\n"
         "    reverse_lookup: \"^u[hspnz]+'?$\"\n"
+        f"{english_block}"
     )
     return text.encode("utf-8")
 
@@ -866,6 +888,7 @@ def stage_simplified_candidate(
     lock: dict[str, Any],
     *,
     include_pack_in_schema: bool = False,
+    include_english: bool = False,
     write_pack_file: bool = True,
     verify_upstream_pins: bool = True,
     demotions_override: list[tuple[str, str, int, str]] | None = None,
@@ -923,7 +946,11 @@ def stage_simplified_candidate(
             "weight demotion overlaps curated modern word")
 
     glue_dict = render_glue_dict_yaml(demotions)
-    glue_schema = render_glue_schema_yaml(lock["grammar_model"], include_pack=include_pack_in_schema)
+    glue_schema = render_glue_schema_yaml(
+        lock["grammar_model"],
+        include_pack=include_pack_in_schema,
+        include_english=include_english,
+    )
 
     output_dir.mkdir(exist_ok=False)
     plain_directory(output_dir)
@@ -1003,6 +1030,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, help="New destination directory for --stage-candidate")
     parser.add_argument("--include-pack-in-schema", action="store_true",
                         help="Declare translator/packs directly in hagemi_pinyin_simp.schema.yaml")
+    parser.add_argument("--include-english", action="store_true",
+                        help="Wire table_translator@english (hagemi_english, len>=4 fallback) into schema")
     parser.add_argument("--no-pack-file", action="store_true",
                         help="Do not write hagemi_modern_curated.dict.yaml into output-dir")
     args = parser.parse_args(argv)
@@ -1026,6 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.output_dir,
                 lock,
                 include_pack_in_schema=args.include_pack_in_schema,
+                include_english=args.include_english,
                 write_pack_file=not args.no_pack_file,
             )
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
