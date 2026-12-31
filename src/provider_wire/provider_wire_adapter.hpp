@@ -277,6 +277,9 @@ inline WireError validate_gemini_safety_ratings(const nlohmann::json& ratings) {
 }
 
 inline WireError parse_strict_json(const std::string& text, nlohmann::json& out_doc) {
+    // nlohmann 3.12.0 treats a raw zero byte as input end. An untrusted
+    // response may not hide trailing bytes after a valid JSON object.
+    if (text.find('\0') != std::string::npos) return WireError::JsonMalformed;
     StrictBoundsSax sax;
     bool sax_ok = false;
     try {
