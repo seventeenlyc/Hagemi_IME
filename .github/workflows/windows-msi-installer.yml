@@ -100,7 +100,6 @@ jobs:
 
           base_repo="$RUNNER_TEMP/hagemi-base-repo"
           git init --object-format=sha256 "$base_repo"
-          git -C "$base_repo" config core.autocrlf false
           git -C "$base_repo" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -C "$base_repo" fetch --no-tags --depth 1 origin "$BASE_SHA"
           git -C "$base_repo" checkout --detach FETCH_HEAD
