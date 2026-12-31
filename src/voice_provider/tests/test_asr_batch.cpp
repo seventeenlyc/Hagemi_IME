@@ -56,7 +56,7 @@ static std::vector<std::uint8_t> exact_wav(const AsrWireRequest& req) {
     REQUIRE(root.size()==2);
     REQUIRE(root["contents"].size()==1&&root["contents"][0]["role"]=="user");
     const auto& parts=root["contents"][0]["parts"];
-    REQUIRE(parts.size()==2 && parts[0].size()==1 && parts[0]["text"]==kTranscribePrompt);
+    REQUIRE(parts.size()==2 && parts[0].size()==1 && parts[0]["text"].is_string() && parts[0]["text"].get_ref<const std::string&>()==kTranscribePrompt);
     const auto& in=parts[1]["inlineData"];
     REQUIRE(parts[1].size()==1 && in.size()==2 && in["mimeType"]=="audio/wav");
     REQUIRE(root["generationConfig"]["candidateCount"]==1);
@@ -135,6 +135,9 @@ static void codec() {
         text="stale";
         REQUIRE(parse_gemini_transcript(bad,token,text)==AsrWireStatus::InvalidResponse && text.empty());
     }
+    auto nul=transcript_response().body;nul.push_back('\0');nul+="{}";
+    text="stale";
+    REQUIRE(parse_gemini_transcript(nul,token,text)==AsrWireStatus::InvalidResponse&&text.empty());
     REQUIRE(parse_gemini_transcript(R"({"promptFeedback":{"blockReason":"SAFETY"}})",token,text)==AsrWireStatus::SafetyBlocked);
     token.cancel();
     REQUIRE(build_gemini_asr_request("fixture-asr",pcm,token,req)==AsrWireStatus::Cancelled && req.body.empty());

@@ -121,7 +121,8 @@ inline AsrWireStatus parse_gemini_transcript(const std::string& raw,
         const ph::CancelToken& cancelled, std::string& transcript) noexcept {
     ph::wipe_string(transcript);
     if (cancelled.is_cancelled()) return AsrWireStatus::Cancelled;
-    if (raw.empty() || raw.size()>pw::WireLimits::kMaxResponseBytes) return AsrWireStatus::InvalidResponse;
+    if (raw.empty() || raw.size()>pw::WireLimits::kMaxResponseBytes || raw.find('\0')!=std::string::npos)
+        return AsrWireStatus::InvalidResponse;
     try {
         nlohmann::json root;
         if (pw::detail::parse_strict_json(raw,root)!=pw::WireError::Ok ||
