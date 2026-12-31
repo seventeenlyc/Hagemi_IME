@@ -9,6 +9,12 @@ namespace hagemi::agent_runtime {
 // these fields. This is not a cross-process execution credential.
 inline constexpr std::string_view kInsertionScope="hagemi.ime.agent.insertion.v1";
 
+// In-memory correlation only. The trusted planner transport retains this
+// ticket out-of-band; never accept a ticket parsed from the model JSON.
+struct PlannerTicket {
+    std::uint64_t instance=0,sequence=0;
+    explicit operator bool() const noexcept {return instance!=0&&sequence!=0;}
+};
 struct AgentPreview {
     ToolStatus tool_status=ToolStatus::InvalidPlan;
     ac::ProposalResult proposal;
@@ -25,7 +31,7 @@ struct CandidateAuthorization {
 // serialize final insertion with its authoritative context and user action.
 class LocalAgentRuntime {
 public:
-    explicit LocalAgentRuntime(const ac::IClock& clock):consent_(clock){}
+    explicit LocalAgentRuntime(const ac::IClock& clock):clock_(clock),consent_(clock_){}
     ~LocalAgentRuntime(){try{invalidate();}catch(...){}}
     LocalAgentRuntime(const LocalAgentRuntime&)=delete;
     LocalAgentRuntime& operator=(const LocalAgentRuntime&)=delete;
@@ -62,11 +68,74 @@ public:
         clear_context_locked();
     }
 
-    // Untrusted model JSON may choose one allowlisted pure tool. A preview
+    // Synchronous local plan only. Asynchronous planner responses must use
+    // preview_reply with a trusted transport ticket. A preview
     // carries the exact output bytes and fixed action summary for the host
     // confirmation. No automatic insertion or arbitrary mutation can occur.
     AgentPreview preview(const std::string& plan) {
         std::lock_guard<std::mutex> lock(mu_);
+        pending_={};
+        clock_.begin_observation();
+        auto out=preview_locked(plan);
+        if(clock_.rolled_back()){clear_context_locked();out={};out.proposal.status=ac::ConsentStatus::ClockRollback;}
+        return out;
+    }
+
+    // Admit only one latest outstanding asynchronous planner request. A new
+    // request revokes any previous preview/token, including when the request
+    // cannot be admitted. No model call is performed here.
+    static constexpr std::uint64_t kPlannerReplyBudgetMs=5000;
+    PlannerTicket begin_plan_request() {
+        std::lock_guard<std::mutex> lock(mu_);
+        pending_={};
+        consent_.invalidate_all();
+        if(!enabled_||!valid_||consent_.instance_id()==0||
+           sequence_==(std::numeric_limits<std::uint64_t>::max)())return {};
+        if(consent_.update_host_context(context_)!=ac::ConsentStatus::Ok)return {};
+        clock_.begin_observation();
+        const auto now=clock_.now_ms();
+        if(clock_.rolled_back()){clear_context_locked();return {};}
+        if(now>(std::numeric_limits<std::uint64_t>::max)()-kPlannerReplyBudgetMs)return {};
+        deadline_=now+kPlannerReplyBudgetMs;
+        pending_={consent_.instance_id(),++sequence_};
+        return pending_;
+    }
+
+    // Cancel only the exact pending transport request. A delayed cancellation
+    // for an older request must not cancel the newer one.
+    bool cancel_plan_request(PlannerTicket ticket) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if(!ticket||ticket.instance!=pending_.instance||ticket.sequence!=pending_.sequence)return false;
+        pending_={};
+        return true;
+    }
+
+    AgentPreview preview_reply(PlannerTicket ticket,const std::string& plan) {
+        std::lock_guard<std::mutex> lock(mu_);
+        AgentPreview out;
+        if(!enabled_){out.proposal.status=ac::ConsentStatus::ExecutionDisabled;return out;}
+        if(!valid_){out.proposal.status=ac::ConsentStatus::NoHostContext;return out;}
+        if(!ticket||ticket.instance!=pending_.instance||ticket.sequence!=pending_.sequence){
+            out.proposal.status=ac::ConsentStatus::TokenInvalid;return out;
+        }
+        pending_={}; // exact response is single-use even on parse failure
+        const auto now=clock_.now_ms();
+        if(clock_.rolled_back()){clear_context_locked();out.proposal.status=ac::ConsentStatus::ClockRollback;return out;}
+        if(now>=deadline_){out.proposal.status=ac::ConsentStatus::Expired;return out;}
+        out=preview_locked(plan);
+        (void)clock_.now_ms();
+        const bool monotonic=!clock_.rolled_back();
+        if(!monotonic||clock_.high_water()>=deadline_){
+            // A proposal might have been created while the deadline crossed.
+            // Revoke before returning; never expose that candidate.
+            clear_context_locked();
+            out={};out.proposal.status=monotonic?ac::ConsentStatus::Expired:ac::ConsentStatus::ClockRollback;
+        }
+        return out;
+    }
+
+private:
+    AgentPreview preview_locked(const std::string& plan) {
         AgentPreview out;
         if(!enabled_){out.proposal.status=ac::ConsentStatus::ExecutionDisabled;return out;}
         if(!valid_){out.proposal.status=ac::ConsentStatus::NoHostContext;return out;}
@@ -82,18 +151,25 @@ public:
         return out;
     }
 
+public:
     // Separate trusted human gesture; model output never enters this method.
     ac::ApprovalResult approve(const ac::DisplayPlan& shown) {
         std::lock_guard<std::mutex> lock(mu_);
         if(!enabled_)return {ac::ConsentStatus::ExecutionDisabled,{}};
         if(!valid_)return {ac::ConsentStatus::NoHostContext,{}};
-        return consent_.approve_proposal(shown,context_);
+        clock_.begin_observation();
+        auto out=consent_.approve_proposal(shown,context_);
+        if(clock_.rolled_back()){clear_context_locked();return {ac::ConsentStatus::ClockRollback,{}};}
+        return out;
     }
 
     ac::ConsentStatus dismiss(const std::string& proposal_id) {
         std::lock_guard<std::mutex> lock(mu_);
         if(!valid_)return ac::ConsentStatus::NoHostContext;
-        return consent_.revoke_or_cancel(proposal_id);
+        clock_.begin_observation();
+        const auto status=consent_.revoke_or_cancel(proposal_id);
+        if(clock_.rolled_back()){clear_context_locked();return ac::ConsentStatus::ClockRollback;}
+        return status;
     }
 
     CandidateAuthorization consume(const ac::ConsentToken& token,const std::string& actual_payload) {
@@ -101,7 +177,9 @@ public:
         CandidateAuthorization result;
         if(!enabled_){result.status=ac::ConsentStatus::ExecutionDisabled;return result;}
         if(!valid_){result.status=ac::ConsentStatus::NoHostContext;return result;}
+        clock_.begin_observation();
         auto auth=consent_.consume_and_authorize(token,actual_payload,context_);
+        if(clock_.rolled_back()){clear_context_locked();result.status=ac::ConsentStatus::ClockRollback;return result;}
         result.status=auth.status;
         if(auth.status==ac::ConsentStatus::Ok){
             result.context=context_;
@@ -111,7 +189,28 @@ public:
     }
 
 private:
+    // Both the planner and the inner consent model sample this adapter under
+    // mu_. Its high-water mark includes consent's internal samples; a reply
+    // cannot hide a deadline crossing or rollback between outer samples.
+    class CheckedClock final:public ac::IClock {
+    public:
+        explicit CheckedClock(const ac::IClock& source):source_(source){}
+        std::uint64_t now_ms() const noexcept override {
+            const auto now=source_.now_ms();
+            if(seen_&&now<high_water_)rollback_=true;
+            else {seen_=true;high_water_=now;}
+            return now;
+        }
+        void begin_observation() noexcept {rollback_=false;}
+        bool rolled_back() const noexcept {return rollback_;}
+        std::uint64_t high_water() const noexcept {return high_water_;}
+    private:
+        const ac::IClock& source_;
+        mutable std::uint64_t high_water_=0;
+        mutable bool seen_=false,rollback_=false;
+    };
     void clear_context_locked() {
+        pending_={};deadline_=0;
         consent_.invalidate_all();
         // Selection can contain user text in a future integration. Best-effort
         // overwrite only; no secure-erasure claim for model or allocator copies.
@@ -121,7 +220,10 @@ private:
         context_={};valid_=false;
     }
     std::mutex mu_;
+    CheckedClock clock_;
     ac::AgentConsentModel consent_;
+    PlannerTicket pending_;
+    std::uint64_t sequence_=0,deadline_=0;
     ac::ExecutionContext context_;
     std::string selection_;
     bool enabled_=false,valid_=false;

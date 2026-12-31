@@ -122,4 +122,126 @@ static void consent(){
     REQUIRE(runtime.publish_host(c,"")==ac::ConsentStatus::Ok);
     REQUIRE(runtime.consume(approval.token,"42").candidate.empty());
 }
-int main(){tools();consent();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+static void planner_binding(){
+    Clock clock; LocalAgentRuntime runtime(clock),other(clock);auto c=context();
+    const auto plan=calculation("add",20,22);
+    REQUIRE(!runtime.begin_plan_request());
+    runtime.set_enabled(true);
+    REQUIRE(!runtime.begin_plan_request());
+    REQUIRE(runtime.publish_host(c,"synthetic")==ac::ConsentStatus::Ok);
+    other.set_enabled(true);REQUIRE(other.publish_host(c,"synthetic")==ac::ConsentStatus::Ok);
+    auto first=runtime.begin_plan_request(), foreign=other.begin_plan_request();
+    REQUIRE(first&&foreign&&first.instance!=foreign.instance);
+    auto second=runtime.begin_plan_request();
+    REQUIRE(second&&second.sequence>first.sequence);
+    REQUIRE(!runtime.cancel_plan_request(first));
+    REQUIRE(runtime.preview_reply(first,plan).proposal.status==ac::ConsentStatus::TokenInvalid);
+    REQUIRE(runtime.preview_reply(foreign,plan).proposal.status==ac::ConsentStatus::TokenInvalid);
+    auto preview=runtime.preview_reply(second,plan);
+    REQUIRE(preview.proposal.status==ac::ConsentStatus::Ok&&preview.proposal.display_plan.immutable_payload=="42");
+    REQUIRE(runtime.preview_reply(second,plan).proposal.status==ac::ConsentStatus::TokenInvalid);
+    auto approval=runtime.approve(preview.proposal.display_plan);
+    REQUIRE(approval.status==ac::ConsentStatus::Ok);
+    auto third=runtime.begin_plan_request();
+    REQUIRE(third&&runtime.consume(approval.token,"42").candidate.empty());
+    REQUIRE(runtime.cancel_plan_request(third));
+    REQUIRE(runtime.preview_reply(third,plan).proposal.status==ac::ConsentStatus::TokenInvalid);
+    auto pending=runtime.begin_plan_request();
+    REQUIRE(runtime.publish_host(c,"changed")==ac::ConsentStatus::Ok);
+    REQUIRE(runtime.publish_host(c,"synthetic")==ac::ConsentStatus::Ok);
+    REQUIRE(runtime.preview_reply(pending,plan).proposal.status==ac::ConsentStatus::TokenInvalid);
+    pending=runtime.begin_plan_request();
+    c.revision++;
+    REQUIRE(runtime.publish_host(c,"synthetic")==ac::ConsentStatus::Ok);
+    REQUIRE(runtime.preview_reply(pending,plan).proposal.status==ac::ConsentStatus::TokenInvalid);
+    pending=runtime.begin_plan_request();
+    runtime.set_enabled(false);runtime.set_enabled(true);
+    REQUIRE(runtime.publish_host(c,"synthetic")==ac::ConsentStatus::Ok);
+    REQUIRE(runtime.preview_reply(pending,plan).proposal.status==ac::ConsentStatus::TokenInvalid);
+    pending=runtime.begin_plan_request();
+    REQUIRE(runtime.preview_reply(pending,"{}").tool_status==ToolStatus::InvalidPlan);
+    REQUIRE(runtime.preview_reply(pending,plan).proposal.status==ac::ConsentStatus::TokenInvalid);
+    pending=runtime.begin_plan_request();
+    clock.now+=LocalAgentRuntime::kPlannerReplyBudgetMs;
+    REQUIRE(runtime.preview_reply(pending,plan).proposal.status==ac::ConsentStatus::Expired);
+    pending=runtime.begin_plan_request();
+    --clock.now;
+    REQUIRE(runtime.preview_reply(pending,plan).proposal.status==ac::ConsentStatus::ClockRollback);
+    REQUIRE(!runtime.begin_plan_request());
+    ++clock.now;
+    REQUIRE(runtime.publish_host(c,"synthetic")==ac::ConsentStatus::Ok);
+    pending=runtime.begin_plan_request();
+    std::atomic<unsigned> winners{0};std::vector<std::thread> racers;
+    for(int i=0;i<8;++i)racers.emplace_back([&]{
+        auto result=runtime.preview_reply(pending,plan);
+        if(result.proposal.status==ac::ConsentStatus::Ok)++winners;
+        else REQUIRE(result.proposal.display_plan.proposal_id.empty());
+    });
+    for(auto& t:racers)t.join();
+    REQUIRE(winners==1);
+    pending=runtime.begin_plan_request();
+    preview=runtime.preview_reply(pending,plan);
+    REQUIRE(preview.proposal.status==ac::ConsentStatus::Ok);
+    approval=runtime.approve(preview.proposal.display_plan);
+    REQUIRE(approval.status==ac::ConsentStatus::Ok);
+    REQUIRE(runtime.consume(approval.token,"42").candidate=="42");
+    REQUIRE(runtime.consume(approval.token,"42").candidate.empty());
+    pending=runtime.begin_plan_request();runtime.invalidate();
+    REQUIRE(runtime.preview_reply(pending,plan).proposal.status==ac::ConsentStatus::NoHostContext);
+}
+struct CrossingClock final:ac::IClock {
+    mutable unsigned reads=0;
+    std::uint64_t now_ms()const noexcept override {
+        ++reads;
+        return reads==1?1000:reads<=3?5999:6000;
+    }
+};
+static void planner_crossing(){
+    CrossingClock clock;LocalAgentRuntime runtime(clock);
+    runtime.set_enabled(true);REQUIRE(runtime.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto ticket=runtime.begin_plan_request();
+    REQUIRE(ticket);
+    const auto result=runtime.preview_reply(ticket,calculation("add",20,22));
+    REQUIRE(result.proposal.status==ac::ConsentStatus::Expired);
+    REQUIRE(result.proposal.display_plan.proposal_id.empty());
+    REQUIRE(runtime.preview(calculation("add",20,22)).proposal.status==ac::ConsentStatus::NoHostContext);
+}
+struct HiddenCrossingClock final:ac::IClock {
+    mutable unsigned reads=0;
+    std::uint64_t now_ms()const noexcept override {
+        ++reads;
+        return reads==1?1000:reads==3?6000:5999;
+    }
+};
+static void planner_hidden_crossing(){
+    HiddenCrossingClock clock;LocalAgentRuntime runtime(clock);
+    runtime.set_enabled(true);REQUIRE(runtime.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto ticket=runtime.begin_plan_request();
+    REQUIRE(ticket);
+    auto result=runtime.preview_reply(ticket,calculation("add",20,22));
+    REQUIRE(clock.reads==4);
+    REQUIRE(result.proposal.status==ac::ConsentStatus::ClockRollback);
+    REQUIRE(result.proposal.display_plan.proposal_id.empty());
+    REQUIRE(result.proposal.display_plan.immutable_payload.empty());
+    REQUIRE(runtime.approve(result.proposal.display_plan).status!=ac::ConsentStatus::Ok);
+    REQUIRE(!runtime.begin_plan_request());
+}
+struct ApprovalRollbackClock final:ac::IClock {
+    mutable unsigned reads=0;
+    std::uint64_t now_ms()const noexcept override {
+        ++reads;
+        return reads<=3?1000:reads==4?2000:1500;
+    }
+};
+static void planner_approval_rollback(){
+    ApprovalRollbackClock clock;LocalAgentRuntime runtime(clock);
+    runtime.set_enabled(true);REQUIRE(runtime.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto ticket=runtime.begin_plan_request();
+    auto result=runtime.preview_reply(ticket,calculation("add",20,22));
+    REQUIRE(result.proposal.status==ac::ConsentStatus::Ok&&clock.reads==4);
+    auto approval=runtime.approve(result.proposal.display_plan);
+    REQUIRE(approval.status==ac::ConsentStatus::ClockRollback);
+    REQUIRE(approval.token.token_id.empty());
+    REQUIRE(runtime.consume(approval.token,"42").candidate.empty());
+}
+int main(){tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
