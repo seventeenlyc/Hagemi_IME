@@ -340,6 +340,7 @@ public:
             return resp;
         }
 
+        if (stopped()) return resp;
         DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         if (!WinHttpSetOption(session.h,
                               WINHTTP_OPTION_REDIRECT_POLICY,

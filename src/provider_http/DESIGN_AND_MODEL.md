@@ -36,5 +36,5 @@
 
 - 生产默认调用仍固定为真实 WinHTTP API，门禁仍关闭。仅内部编译期调用边界用于确定性合成故障注入；没有公开的 URL、代理、任意端口或故障注入运行时配置。
 - 托管 Windows 使用真实异步请求句柄及真实 closing 回调，覆盖接管 context 后发送前撤销、send/receive 同步拒绝（在 API 返回边界注入固定错误）；每个场景关闭后独立断言保留状态归零。发送前两种情形禁止实际 socket 请求，receive 拒绝使用本地合成 peer。
-- 检查所有 WinHttpCloseHandle 返回值，失败累计无敏感数据的计数，句柄不盲目重试且绝不因 close 失败提前释放 callback-owned state。模拟一次失败验证计数和不重试；测试另行释放其本身未关闭的真实临时 session。状态构造只允许静态 factory，避免绕开配额导致计数下溢。
+- 检查所有 WinHttpCloseHandle 返回值，失败累计无敏感数据的计数，句柄不盲目重试且绝不因 close 失败提前释放 callback-owned state。模拟一次失败验证计数、不重试和已注册 context 的 callback-owned state 确实保留；测试另行对未由假函数实际关闭的真实临时 request 执行唯一一次 OS close，最终通知释放配额。状态构造只允许静态 factory，避免绕开配额导致计数下溢。
 - 追加 setup 各同步 API 之间的取消/总截止检查；回环测试记录测量值，计时覆盖 session/connect/request 初始化、异步等待及请求/父句柄关闭，而非仅 mailbox。停滞场景 1s 总预算、5s 阶段超时、实际返回 <3s 的隔离验收门禁；取消同样 <3s。该实测不代表任意 OS stall 的硬实时保证；真实 HTTPS/认证/实际用户运行仍需独立授权及验收。

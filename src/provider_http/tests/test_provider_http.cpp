@@ -703,23 +703,48 @@ void test_winhttp_failure_cleanup() {
         require_callbacks_drained();
     }
     REQUIRE(WinHttpHandle::close_failure_count() == close_failures);
-    // Deterministic close failure diagnostic. The fake does not close the
-    // real session; explicitly dispose of it outside the wrapper afterward.
-    HINTERNET session = WinHttpOpen(L"HagemiCloseDiagnosticTest", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
-    REQUIRE(session != nullptr);
-    unsigned calls = 0;
+    // A real request with an attached callback owner, but no actual send.
+    // When a synthetic close fails, the wrapper must neither retry nor
+    // release the callback's last reference. The fixture then performs a
+    // real close and proves that the final notification releases the slot.
     {
-        WinHttpHandle holder(session);
-        holder.close_using([&](HINTERNET actual) noexcept -> BOOL {
-            REQUIRE(actual == session);
-            ++calls;
-            return FALSE;
-        });
-        REQUIRE(!holder);
+        using namespace hagemi::provider_http::detail;
+        WinHttpHandle session(WinHttpOpen(L"HagemiCloseDiagnosticTest", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
+        REQUIRE(session);
+        WinHttpHandle conn(WinHttpConnect(session.h, L"127.0.0.1", 1, 0));
+        REQUIRE(conn);
+        HINTERNET request = WinHttpOpenRequest(conn.h, L"POST", L"/synthetic", nullptr,
+                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+        REQUIRE(request != nullptr);
+        unsigned calls = 0;
+        {
+            WinHttpHandle holder(request);
+            auto state = AsyncWinHttpState::create();
+            REQUIRE(state);
+            state->headers = L"Content-Type: application/json\r\n";
+            state->upload = "{}";
+            CancelToken token;
+            const CancelAfterRegistration hook(token);
+            auto result = run_async_exchange(holder.h, state, 16, token,
+                                             steady_clock::now()+seconds(4), hook);
+            REQUIRE(result.error == HttpError::Cancelled && result.body.empty());
+            holder.close_using([&](HINTERNET actual) noexcept -> BOOL {
+                REQUIRE(actual == request);
+                ++calls;
+                return FALSE;
+            });
+            REQUIRE(!holder);
+            state.reset(); // only WinHTTP's callback ownership may remain
+            REQUIRE(AsyncWinHttpState::outstanding_count() == 1);
+        }
+        REQUIRE(calls == 1 && WinHttpHandle::close_failure_count() == close_failures + 1);
+        REQUIRE(AsyncWinHttpState::outstanding_count() == 1);
+        // The injected function never invoked WinHttpCloseHandle, so this is
+        // the one real OS close, not a production retry of an uncertain close.
+        REQUIRE(WinHttpCloseHandle(request));
+        require_callbacks_drained();
     }
-    REQUIRE(calls == 1 && WinHttpHandle::close_failure_count() == close_failures + 1);
-    REQUIRE(WinHttpCloseHandle(session));
 }
 
 void test_windows_async_loopback() {
