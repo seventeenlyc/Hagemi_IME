@@ -138,6 +138,20 @@ std::optional<std::wstring> canonical_dos_path(const fs::path& p) {
   return std::wstring(out, n);
 }
 
+bool is_local_system_current_process() noexcept {
+  HANDLE raw = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) return false;
+  ScopedHandle token(raw);
+  alignas(void*) std::array<BYTE, 256> buf{};
+  DWORD n = 0;
+  if (!GetTokenInformation(token.h, TokenUser, buf.data(),
+                           static_cast<DWORD>(buf.size()), &n)) {
+    return false;
+  }
+  const auto* user = reinterpret_cast<const TOKEN_USER*>(buf.data());
+  return IsValidSid(user->User.Sid) && IsWellKnownSid(user->User.Sid, WinLocalSystemSid);
+}
+
 bool is_medium_non_elevated_current_process() noexcept {
   HANDLE raw = nullptr;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) return false;
@@ -411,13 +425,15 @@ bool verify_hklm_registered(MSIHANDLE hInstall, const fs::path& root) {
     }
   }
 
-  // Windows Installer deferred Impersonate="no" custom actions run inside the
-  // Windows Installer service in Session 0 (NT AUTHORITY\SYSTEM), where the
-  // interactive desktop CTF/TSF profile manager COM server is unavailable.
+  // Windows Installer deferred Impersonate="no" custom actions run under
+  // NT AUTHORITY\SYSTEM (either Session 0 or the caller's session), where
+  // interactive desktop CTF/TSF profile manager COM enumeration is unavailable.
   // Interactive COM readback is verified in user sessions by HagemiIME-Launcher.
   DWORD session_id = 0;
-  if (ProcessIdToSessionId(GetCurrentProcessId(), &session_id) && session_id == 0) {
-    log_msi(hInstall, L"Session 0 service context: verified HKLM dual-view COM + 5-locale TIP + 0x0804 metadata");
+  const bool in_session_zero =
+      ProcessIdToSessionId(GetCurrentProcessId(), &session_id) && session_id == 0;
+  if (in_session_zero || is_local_system_current_process()) {
+    log_msi(hInstall, L"LocalSystem/Session-0 MSI service context: verified HKLM dual-view COM + 5-locale TIP + 0x0804 metadata");
     return true;
   }
 
