@@ -47,3 +47,22 @@ else()
 endif()
 add_test(NAME product_association_trusted_focus COMMAND test_trusted_focus_gate)
 set_tests_properties(product_association_trusted_focus PROPERTIES TIMEOUT 30)
+
+# Actual Windows-only cross-process transport test. Never substitute a Linux
+# fixture for this native test; no executable is included in product payloads.
+if(WIN32)
+  add_executable(test_windows_association_pipe tests/test_windows_association_pipe.cpp)
+  target_include_directories(test_windows_association_pipe PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+  target_include_directories(test_windows_association_pipe SYSTEM PRIVATE "${HAGEMI_PROVIDER_JSON_INCLUDE}")
+  target_compile_definitions(test_windows_association_pipe PRIVATE _WIN32_WINNT=0x0601 UNICODE _UNICODE)
+  target_link_libraries(test_windows_association_pipe PRIVATE Threads::Threads advapi32 bcrypt)
+  if(MSVC)
+    target_compile_options(test_windows_association_pipe PRIVATE /W4 /utf-8 /permissive-)
+  else()
+    target_compile_options(test_windows_association_pipe PRIVATE -Wall -Wextra -Wpedantic -municode)
+    target_link_options(test_windows_association_pipe PRIVATE -municode)
+  endif()
+  add_test(NAME product_association_native_pipe COMMAND test_windows_association_pipe)
+  set_tests_properties(product_association_native_pipe PROPERTIES TIMEOUT 60)
+endif()
