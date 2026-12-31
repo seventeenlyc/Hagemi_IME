@@ -298,6 +298,11 @@ jobs:
         env:
           HAGEMI_NATIVE_PROVIDER_FIXTURE: "1"
         run: ./scripts/build_weasel_native.ps1
+      - name: Actual protected native WeaselServer Worker status (no IME initialization)
+        if: runner.environment == 'github-hosted'
+        shell: powershell
+        timeout-minutes: 8
+        run: ./scripts/test_product_worker_hosted.ps1 -Config Release -ActualNativeServer
       - name: Verify actual pinned static data inventory (read-only)
         id: static_data
         shell: pwsh

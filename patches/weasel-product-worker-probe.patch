@@ -1,0 +1,51 @@
+diff --git a/WeaselServer/WeaselServer.cpp b/WeaselServer/WeaselServer.cpp
+index a814e8f..5bff415 100644
+--- a/WeaselServer/WeaselServer.cpp
++++ b/WeaselServer/WeaselServer.cpp
+@@ -5,6 +5,7 @@
+ #include "stdafx.h"
+ #include "resource.h"
+ #include "WeaselService.h"
++#include "HagemiProductWorkerProbe.hpp"
+ #include <WeaselIPC.h>
+ #include <WeaselUI.h>
+ #include <RimeWithWeasel.h>
+@@ -28,6 +29,15 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
+   int argc = 0;
+   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+   if (!argv) return ERROR_INVALID_PARAMETER;
++  // Explicit, zero-input protected Worker status only. This diagnostic
++  // never initializes Rime, logs, tray, normal IPC server, or user profile.
++  const auto ai_probe = hagemi::native_worker_probe::classify(argc, argv);
++  if (ai_probe != hagemi::native_worker_probe::Mode::NormalServer) {
++    LocalFree(argv);
++    if (ai_probe == hagemi::native_worker_probe::Mode::Reject)
++      return ERROR_INVALID_PARAMETER;
++    return HagemiProductWorkerStatus();
++  }
+   bool retired_update = false;
+   for (int i = 1; i < argc; ++i) {
+     if (_wcsicmp(argv[i], L"/update") == 0) retired_update = true;
+diff --git a/WeaselServer/WeaselServer.vcxproj b/WeaselServer/WeaselServer.vcxproj
+index 7ea72a8..935322a 100644
+--- a/WeaselServer/WeaselServer.vcxproj
++++ b/WeaselServer/WeaselServer.vcxproj
+@@ -491,6 +491,10 @@
+     </ClCompile>
+     <ClCompile Include="SystemTraySDK.cpp" />
+     <ClCompile Include="WeaselServer.cpp" />
++    <ClCompile Include="HagemiProductWorkerProbe.cpp">
++      <PrecompiledHeader>NotUsing</PrecompiledHeader>
++      <AdditionalIncludeDirectories>$(SolutionDir)hagemi\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++    </ClCompile>
+     <ClCompile Include="WeaselServerApp.cpp" />
+     <ClCompile Include="WeaselService.cpp" />
+     <ClCompile Include="WeaselTrayIcon.cpp" />
+@@ -500,6 +504,7 @@
+     <ClInclude Include="stdafx.h" />
+     <ClInclude Include="SystemTraySDK.h" />
+     <ClInclude Include="WeaselServerApp.h" />
++    <ClInclude Include="HagemiProductWorkerProbe.hpp" />
+     <ClInclude Include="WeaselService.h" />
+     <ClInclude Include="WeaselTrayIcon.h" />
+   </ItemGroup>

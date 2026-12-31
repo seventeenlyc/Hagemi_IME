@@ -28,6 +28,11 @@ subprocess.run([sys.executable, str(root / "tests" / "verify_dict_maintenance_ui
 runtime_gate_patch = root / "patches" / "weasel-shared-runtime-gate.patch"
 subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(runtime_gate_patch)], check=True)
 subprocess.run(["git", "-C", str(vendor), "apply", str(runtime_gate_patch)], check=True)
+worker_probe_patch = root / "patches" / "weasel-product-worker-probe.patch"
+subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(worker_probe_patch)], check=True)
+subprocess.run(["git", "-C", str(vendor), "apply", str(worker_probe_patch)], check=True)
+for name in ("HagemiProductWorkerProbe.hpp", "HagemiProductWorkerProbe.cpp"):
+    shutil.copyfile(root / "native" / name, vendor / "WeaselServer" / name)
 shutil.copyfile(root / "native" / "HagemiProductIdentity.hpp", vendor / "include" / "HagemiProductIdentity.hpp")
 check(root, vendor)
 shutil.copytree(root / "src", vendor / "hagemi" / "src")

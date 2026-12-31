@@ -35,7 +35,27 @@ layouts, exact copied binary hashes, untrusted filename outside the root,
 invalid parent handle, a user-writable image ACL fault and actual protected
 cross-process OFF/revoke/stop/relaunch, abrupt host exit with independent contained process-tree cleanup. No claim that outer cleanup alone proves the inner job independently. No installer, registration, real
 desktop or real user record is used. The synthetic server harness is not
-shipped. The server-side launcher is ready for an explicit backend call site;
-the actual upstream WeaselServer does not yet instantiate it. Do not claim
-end-to-end native product input or real provider readiness until the call
-site and role-bound suggestion protocol have separately passed review and CI.
+shipped.
+
+The upstream production `WeaselServer.exe` also exposes a zero-input,
+one-shot backend status command: `--hagemi-ai-worker-status`. It runs before
+ordinary startup, on the explicitly launched process only (not in an IME
+callback, tray, or existing service). It connects to the fixed protected
+production Worker, verifies OFF, revokes, and verifies clean stop. It returns
+0 on that exact OFF-only roundtrip; 5 on launch refusal; 31 on protocol or
+cleanup failure; 87 on malformed/mixed arguments; 50 for unsupported
+non-x64 builds. The normal server startup and TSF/UI path are unchanged.
+There is no settings lookup, prompt, microphone, network, credential access,
+normal IPC endpoint, Rime initialization, or persistent user state in this
+command. It cannot enable the provider or change an existing service.
+
+Foundation's native hosted build separately copies its real upstream
+`WeaselServer.exe`, exact production Worker (not the renamed provider
+fixture), and its explicit native DLL dependencies under the same two
+protected disposable layouts. It tests status/revoke/stop and repeated
+invocations, quoted exact argument handling, malformed/mixed command refusal,
+outside-root and writable-Worker refusal, and absence of new Hagemi/Rime
+profile directories. No installed MSI or existing desktop is changed.
+This is a backend diagnostic integration, not yet a suggestion request
+route from the real long-running server; no end-to-end typing or model
+provider readiness is established.
