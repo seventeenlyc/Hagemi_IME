@@ -58,6 +58,12 @@ public:
         clear_locked();
     }
 
+    // Readiness contains no response bytes and grants no authority.
+    bool has_completed(std::uint64_t ticket) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return ticket && ticket==latest_ && completed_ && completed_->ticket==ticket;
+    }
+
     // Poll only the owner's current ticket. Raw frame is NOT an authority
     // grant; caller must still run ReplyGate / HostSelectionLease against its
     // live binding, freshness and explicit selection policy before display.
