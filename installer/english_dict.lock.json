@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "scope": "english_dictionary_candidate",
+  "production_release_ready": false,
+  "min_word_length": 4,
+  "max_word_length": 28,
+  "max_scowl_level": 60,
+  "max_member_bytes": 33554432,
+  "upstream_source": {
+    "repo": "en-wl/wordlist",
+    "url": "https://github.com/en-wl/wordlist.git",
+    "branch": "v2",
+    "commit": "92f7c7b7943e0f51d29a267cb5f402d5ed78f28b",
+    "spdx": "HPND",
+    "license_file": "installer/licenses/SCOWL_ESDB_LICENSE.txt",
+    "package_license_target": "licenses/SCOWL_ESDB_LICENSE.txt",
+    "files": [
+      {
+        "path": "data/scowl-pre.txt",
+        "size": 14394793,
+        "git_blob_sha1": "283adaed583303d52dab741d0710093758e00e64",
+        "sha256": "a5fe3f11682a6ab9d31f2ea2a185833b1a01be7af83409c671bd0756a870f6c7"
+      },
+      {
+        "path": "data/hacker",
+        "size": 7321,
+        "git_blob_sha1": "fc14313860c694d1a82c1672df76bfdcad439aff",
+        "sha256": "31431b5f5d485b1e58d12651fcc0ba4e92cce8cc7aacce14fc24f5f3a2b165fa"
+      },
+      {
+        "path": "Copyright",
+        "size": 7178,
+        "git_blob_sha1": "efca59787cec3cae06819a52eb8397a5ee81c8ac",
+        "sha256": "9101b00a7d504f925073d1360c4745c58bd76329f163542ab01fb8de710ad96a"
+      }
+    ]
+  },
+  "licenses": [
+    {
+      "key": "scowl_esdb",
+      "spdx": "HPND",
+      "repo_path": "installer/licenses/SCOWL_ESDB_LICENSE.txt",
+      "package_target": "licenses/SCOWL_ESDB_LICENSE.txt",
+      "size": 7178,
+      "git_blob_sha1": "efca59787cec3cae06819a52eb8397a5ee81c8ac",
+      "sha256": "9101b00a7d504f925073d1360c4745c58bd76329f163542ab01fb8de710ad96a"
+    }
+  ]
+}
