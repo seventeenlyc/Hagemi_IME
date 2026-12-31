@@ -364,9 +364,8 @@ QueryOutcome QueryInput(RimeApi* api, const std::string& code, const std::string
 std::int64_t Percentile(std::vector<std::int64_t> values, double pct) {
   if (values.empty()) return 0;
   std::sort(values.begin(), values.end());
-  const std::size_t idx = (std::min)<std::size_t>(
-      values.size() - 1,
-      static_cast<std::size_t>((pct / 100.0) * static_cast<double>(values.size() - 1) + 0.5));
+  std::size_t idx = static_cast<std::size_t>((pct / 100.0) * static_cast<double>(values.size() - 1) + 0.5);
+  if (idx >= values.size()) idx = values.size() - 1;
   return values[idx];
 }
 
