@@ -1,4 +1,5 @@
-#include "asr_batch_session.hpp"
+#include "async_asr_owner.hpp"
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <iostream>
@@ -208,4 +209,88 @@ static void cancellation(bool explicit_cancel) {
     REQUIRE(session.start(next,"fixture-asr",h2)==BatchStatus::Ok);
     session.cancel();
 }
-int main(){codec();batch();cancellation(true);cancellation(false);std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
+template<class Predicate> static void wait_bounded(Predicate ready){
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!ready()){
+        REQUIRE(std::chrono::steady_clock::now()<until);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+static void async_owner(){
+    Clock clock;vs::VoiceSessionModel model(clock);
+    AsyncAsrOwner disabled(model);
+    auto confirm=prepare(model);vs::SessionHandle h;
+    REQUIRE(disabled.start(confirm,"fixture-asr",h)==BatchStatus::Disabled);
+    auto exchange=std::make_shared<Exchange>();AsyncAsrOwner owner(model,exchange);
+    REQUIRE(owner.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    const std::vector<std::uint8_t> pcm(3200,0x4e);
+    REQUIRE(owner.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(owner.request_finish(h,1)==BatchStatus::Ok);
+    REQUIRE(owner.request_finish(h,2)==BatchStatus::Busy);
+    REQUIRE(owner.append(h,2,meta(pcm.size()),pcm)==BatchStatus::Busy);
+    std::optional<AsrCompletion> completion;
+    wait_bounded([&]{completion=owner.poll(h);return completion.has_value();});
+    REQUIRE(completion->status==BatchStatus::Ok&&exchange->calls==1);
+    REQUIRE(!owner.poll(h)&&owner.can_display(h,completion->candidate));
+    std::string text;auto forged=completion->candidate;forged.text="forged";
+    REQUIRE(!owner.select(h,forged,text)&&text.empty());
+    REQUIRE(owner.select(h,completion->candidate,text)&&text=="合成语音测试");
+    REQUIRE(!owner.select(h,completion->candidate,text)&&text.empty());
+    auto old=h;confirm=prepare(model);
+    REQUIRE(owner.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    REQUIRE(!owner.cancel(old)&&owner.request_finish(old,1)==BatchStatus::Stale);
+    REQUIRE(owner.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    exchange->bad=true;REQUIRE(owner.request_finish(h,1)==BatchStatus::Ok);
+    wait_bounded([&]{completion=owner.poll(h);return completion.has_value();});
+    REQUIRE(completion->status==BatchStatus::InvalidResult&&completion->candidate.text.empty());
+    REQUIRE(!owner.poll(h));
+    confirm=prepare(model);exchange->bad=false;
+    REQUIRE(owner.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    REQUIRE(owner.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(owner.request_finish(h,1)==BatchStatus::Ok);
+    wait_bounded([&]{return !owner.draining()&&(completion=owner.poll(h)).has_value();});
+    REQUIRE(completion->status==BatchStatus::Ok);
+    clock.now=completion->candidate.expires_at_ms;
+    REQUIRE(!owner.can_display(h,completion->candidate));
+    REQUIRE(!owner.select(h,completion->candidate,text)&&text.empty());
+    REQUIRE(owner.cancel(h));owner.request_shutdown();
+    REQUIRE(owner.start(prepare(model),"fixture-asr",h)==BatchStatus::Disabled);
+}
+static void async_cancel(bool shutdown){
+    Clock clock;vs::VoiceSessionModel model(clock);
+    auto exchange=std::make_shared<BlockingExchange>();
+    AsyncAsrOwner owner(model,exchange);auto confirm=prepare(model);vs::SessionHandle h,h2;
+    REQUIRE(owner.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    std::vector<std::uint8_t> pcm(3200,0);
+    REQUIRE(owner.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(owner.request_finish(h,1)==BatchStatus::Ok);
+    exchange->await_entry(); // proves the exchange is actually blocked in the owner thread
+    REQUIRE(owner.draining()&&!owner.poll(h));
+    if(shutdown)owner.request_shutdown();else REQUIRE(owner.cancel(h));
+    // Cancel returns while the deliberately uncooperative exchange is blocked.
+    REQUIRE(owner.draining()&&!owner.poll(h));
+    auto next=prepare(model);
+    REQUIRE(owner.start(next,"fixture-asr",h2)==(shutdown?BatchStatus::Disabled:BatchStatus::Busy));
+    exchange->release();wait_bounded([&]{return !owner.draining();});
+    REQUIRE(exchange->cancelled&&!owner.poll(h));
+    if(!shutdown){
+        REQUIRE(owner.start(next,"fixture-asr",h2)==BatchStatus::Ok);
+        REQUIRE(!owner.cancel(h));
+        REQUIRE(owner.cancel(h2));
+    }
+}
+static void async_focus_loss(){
+    Clock clock;vs::VoiceSessionModel model(clock);
+    auto exchange=std::make_shared<BlockingExchange>();AsyncAsrOwner owner(model,exchange);
+    auto confirm=prepare(model);vs::SessionHandle h;
+    REQUIRE(owner.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    std::vector<std::uint8_t> pcm(3200,0);
+    REQUIRE(owner.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(owner.request_finish(h,1)==BatchStatus::Ok);
+    exchange->await_entry();model.on_focus_change("new_focus");exchange->release();
+    std::optional<AsrCompletion> completion;
+    wait_bounded([&]{completion=owner.poll(h);return completion.has_value();});
+    REQUIRE(completion->status==BatchStatus::Stale&&completion->candidate.text.empty());
+    REQUIRE(!owner.poll(h));REQUIRE(!owner.cancel(h));
+}
+int main(){codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}

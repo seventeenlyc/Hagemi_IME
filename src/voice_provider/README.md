@@ -48,3 +48,7 @@ output, duplicate/late result, exact session budget, expired selection and
 blocked exchange cancellation. Production Worker is unchanged and no real
 credentials or network are linked. CI is standalone Windows/Linux Debug and
 Release.
+
+## Explicit asynchronous batch owner
+
+`AsyncAsrOwner` wraps the real offline batch coordinator. Without an injected offline exchange it is disabled and starts no worker. An explicit finish request queues a single bounded utterance for the owner's joined thread; the trusted host can poll once without waiting for exchange. A returned candidate requires a fresh underlying consent check, and selection is one shot only after delivery. Cancellation is exact-handle, invalidates pending/results and requests cancellation even during a blocked exchange. A new utterance remains busy until the former exchange finishes returning; late results are discarded, including shutdown. Destruction/join must not run on a key/UI thread and a noncooperative exchange may delay it. No microphone, credential, network, real data, automatic commit or production connection. Hosted tests use blocked synthetic exchanges to prove cancellation and shutdown return while exchange remains blocked, exact stale cancellation refusal, duplicate finish/selection denial and expiry.
