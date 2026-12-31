@@ -24,3 +24,10 @@
 ## 豆龙独立 QA 补强
 
 原 r1 Debug/Release/UBSan 三组通过，但独立复现 WinHttpTransport(true) 可把未验收同步后端设为 active，空 body/缺少 JSON Content-Type 仍到 Fake，成功响应声明字节数与正文长度不符仍返回 ok。现强制未验收真实后端编译期能力关闭，runtime true 无效（Windows/Linux 均实测 Fake/禁用，不实际访问网络）；缺少 JSON 内容类型或空请求拒绝、成功响应声明大小需一致。临时密钥不复制进 ValidatedHttpRequest，借用只在同步可信调用内有效、不可移动/保留；请求移动先复制并清除原活跃字符，错误返回清空正文，移除清理过程可能分配的 shrink_to_fit；明确不保证清除调用者历史副本或系统内存。异常路径统一固定错误类别，取消与截止在调用前后检查。未来必须用真实异步取消/总时限和隔离测试重新批准编译期能力才能启用 WinHTTP，不允许把当前模型当可用云接口。最终 Linux Debug/Release/UBSan 三组通过；Windows/Linux CI 待验。
+
+## HAGEMI-IME-106: 异步 WinHTTP 候选实现（仍未开放真实云）
+
+- 上述同步适配限制现由异步候选替代。生产 `kLiveBackendReviewed=false` 保持不变，即使调用方传 true 也不会创建网络句柄；后续正式启用另行审核和授权。主机、443/HTTPS、POST、路径、代理、证书、重定向/自动认证/ Cookie 白名单不变。
+- `WINHTTP_FLAG_ASYNC`，每个请求单一驱动线程调用 Send/Receive/Read，回调仅投递单一完成事件；不会从回调递归调用 WinHTTP，不持有借用请求、父 cancel token 或协调器指针。等待使用同一 steady-clock deadline 和 5ms 轮询取消（不是每阶段重新计时）。过期/取消优先于就绪；中途失败清空响应；读上限每次最多剩余预算 + 1 字节以判断溢出。
+- 请求句柄由驱动线程 RAII 关闭（不并行操作同一 handle）；状态另由 WinHTTP 回调持有一份共享引用，直到最后的 HANDLE_CLOSING 通知。发送/读取缓冲区在取消后的异步收尾仍有效；请求头发送完成后擦除，upload 收到 response headers 后擦除，异常/取消时最后释放擦除。收尾未释放的状态计入全局 32 个上限；超限拒绝，不产生无界 detached thread 或堆积。OS 句柄关闭调用仍为同步，不能宣称任意 OS stall 下绝对硬实时。
+- 合成门禁：跨平台 mailbox 早到、误序、重复、迟到、取消/截止测试；Windows 测试只在 127.0.0.1 一次性监听随机端口，经过同一异步 Send/Receive/Read 与 close 收尾（合成 payload/无凭据），验证成功、超限、部分响应停滞的总截止、取消以及回调状态最终释放和容量限制。测试局部连接不经过生产 provider 白名单，也不将测试地址引入生产 transport 构造接口；不联通真实 API。真实 HTTPS、凭据、实际 Provider/TSF 集成另立门禁。WinHTTP 的 final callback/缓冲生命周期依据 Microsoft WinHttpCloseHandle、WinHttpSendRequest、WinHttpReadData 官方文档。
