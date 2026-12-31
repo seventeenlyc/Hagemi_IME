@@ -16,10 +16,17 @@ endif()
 set(HAGEMI_IME_SETTINGS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../src/ime_settings"
     CACHE PATH "Path to src/ime_settings headers")
 
-add_executable(HagemiIME-Settings WIN32
-  settings_app_win32.cpp
-  settings_app.rc
-)
+if(MSVC)
+  add_executable(HagemiIME-Settings WIN32
+    settings_app_win32.cpp
+    app.manifest
+  )
+else()
+  add_executable(HagemiIME-Settings WIN32
+    settings_app_win32.cpp
+    settings_app.rc
+  )
+endif()
 target_include_directories(HagemiIME-Settings PRIVATE
   "${HAGEMI_IME_SETTINGS_DIR}"
 )

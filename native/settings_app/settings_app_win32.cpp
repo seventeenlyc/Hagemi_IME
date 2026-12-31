@@ -1140,16 +1140,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         refresh_dict_list(st);
                         refresh_phrase_list(st);
                         st->mark_dirty();
-                        std::wstring msg = L"导入成功：";
+                        std::wstring status_msg = L"导入成功：";
                         if (!imp.entries.empty()) {
-                            msg += std::to_wstring(imp.entries.size()) + L" 条词条";
+                            status_msg += std::to_wstring(imp.entries.size()) + L" 条词条";
                         }
                         if (!imp.phrases.empty()) {
-                            if (!imp.entries.empty()) msg += L" + ";
-                            msg += std::to_wstring(imp.phrases.size()) + L" 条短语";
+                            if (!imp.entries.empty()) status_msg += L" + ";
+                            status_msg += std::to_wstring(imp.phrases.size()) + L" 条短语";
                         }
-                        msg += L"，请点击「保存并立即应用」使其生效。";
-                        st->set_status(msg, StatusKind::Ok);
+                        status_msg += L"，请点击「保存并立即应用」使其生效。";
+                        st->set_status(status_msg, StatusKind::Ok);
                     } else {
                         st->set_status(utf8_to_wide(imp.error_zh), StatusKind::Error);
                     }
