@@ -151,6 +151,15 @@ public:
         } catch (...) { out={}; invalidate_locked(); return BatchStatus::InvalidResult; }
     }
 
+    // The owner can distinguish an expired/revoked stored candidate from an
+    // unrelated/forged display value without copying the underlying text.
+    bool has_current_candidate(const vs::SessionHandle& handle) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!matches(handle) || !candidate_) return false;
+        if (!model_.candidate_is_current(*candidate_)) { invalidate_locked(); return false; }
+        return true;
+    }
+
     bool can_display(const vs::VirtualCandidate& candidate) {
         std::lock_guard<std::mutex> lock(mu_);
         if (!candidate_) return false;

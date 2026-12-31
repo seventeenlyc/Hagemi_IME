@@ -29,11 +29,19 @@ public:
                       const std::string& model,vs::SessionHandle& out){
         out={};std::lock_guard<std::mutex> lock(mu_);
         if(!enabled_||stopping_)return BatchStatus::Disabled;
-        if(active_.instance_id||pending_||running_)return BatchStatus::Busy;
-        auto status=session_.start(confirmation,model,out);
-        if(status!=BatchStatus::Ok)return status;
-        try{active_=out;}catch(...){session_.cancel();clear_locked();out={};return BatchStatus::WireRejected;}
-        return BatchStatus::Ok;
+        if(active_&&delivered_&&!session_.has_current_candidate(*active_))clear_locked();
+        if(active_||pending_||running_)return BatchStatus::Busy;
+        // Allocate the immutable shared handle before consuming confirmation.
+        // Handoff to the worker is a noexcept shared_ptr copy, not a string
+        // allocation after the caller has been promised one completion.
+        try{
+            auto owned=std::make_shared<vs::SessionHandle>();
+            const auto status=session_.start(confirmation,model,*owned);
+            if(status!=BatchStatus::Ok)return status;
+            out=*owned;
+            active_=std::move(owned);
+            return BatchStatus::Ok;
+        }catch(...){session_.cancel();clear_locked();out={};return BatchStatus::WireRejected;}
     }
     BatchStatus append(const vs::SessionHandle& h,std::uint64_t seq,
                        const vs::SyntheticAudioFrame& meta,const std::vector<std::uint8_t>& pcm){
@@ -67,12 +75,19 @@ public:
     }
     bool can_display(const vs::SessionHandle& h,const vs::VirtualCandidate& c){
         std::lock_guard<std::mutex> lock(mu_);
-        return matches(h)&&delivered_&&session_.can_display(c);
+        if(!matches(h)||!delivered_)return false;
+        if(session_.can_display(c))return true;
+        if(!session_.has_current_candidate(h))clear_locked();
+        return false;
     }
     bool select(const vs::SessionHandle& h,const vs::VirtualCandidate& c,std::string& text){
         ph::wipe_string(text);
         std::lock_guard<std::mutex> lock(mu_);
-        if(!matches(h)||!delivered_||!session_.select(c,text))return false;
+        if(!matches(h)||!delivered_)return false;
+        if(!session_.select(c,text)){
+            if(!session_.has_current_candidate(h))clear_locked();
+            return false;
+        }
         clear_locked();return true;
     }
     // Exact cancellation: late events for an older handle cannot affect a
@@ -91,8 +106,8 @@ public:
     }
 private:
     bool matches(const vs::SessionHandle& h)const noexcept{
-        return active_.instance_id&&active_.instance_id==h.instance_id&&
-            active_.kind==h.kind&&active_.session_seq==h.session_seq&&active_.session_label==h.session_label;
+        return active_&&active_->instance_id&&active_->instance_id==h.instance_id&&
+            active_->kind==h.kind&&active_->session_seq==h.session_seq&&active_->session_label==h.session_label;
     }
     void clear_locked()noexcept{
         if(completed_)ph::wipe_string(completed_->candidate.text);
@@ -100,21 +115,21 @@ private:
     }
     void run(){
         for(;;){
-            vs::SessionHandle h;std::uint64_t seq=0;
+            std::shared_ptr<const vs::SessionHandle> h;std::uint64_t seq=0;
             {
                 std::unique_lock<std::mutex> lock(mu_);
                 wake_.wait(lock,[this]{return stopping_||pending_!=0;});
                 if(stopping_)return;
-                // Copy the bounded handle before releasing the queue lock.
-                try{h=active_;}catch(...){session_.cancel();clear_locked();continue;}
+                // No allocation or raw reference to mutable owner state.
+                h=active_;
                 seq=pending_;pending_=0;running_=true;
             }
             AsrCompletion result;
-            try{result.status=session_.finish(h,seq,result.candidate);}
+            try{result.status=session_.finish(*h,seq,result.candidate);}
             catch(...){result.status=BatchStatus::ExchangeFailed;}
             {
                 std::lock_guard<std::mutex> lock(mu_);running_=false;
-                if(stopping_||!matches(h)){ph::wipe_string(result.candidate.text);continue;}
+                if(stopping_||active_!=h){ph::wipe_string(result.candidate.text);continue;}
                 if(result.status==BatchStatus::Ok&&!session_.can_display(result.candidate))
                     result.status=BatchStatus::Stale;
                 if(result.status!=BatchStatus::Ok){
@@ -128,7 +143,7 @@ private:
     const bool enabled_;
     std::mutex mu_;
     std::condition_variable wake_;
-    vs::SessionHandle active_;
+    std::shared_ptr<const vs::SessionHandle> active_;
     std::optional<AsrCompletion> completed_;
     std::uint64_t pending_=0;
     bool running_=false,stopping_=false,delivered_=false;
