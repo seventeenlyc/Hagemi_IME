@@ -3,6 +3,7 @@
 #pragma once
 #include "provider_runtime/provider_runtime_coordinator.hpp"
 #include "ai_worker/provider_worker_config.hpp"
+#include "ai_worker/provider_worker_session.hpp"
 #include "provider_wire/provider_wire_adapter.hpp"
 #include "config_store/in_memory_config_store.hpp"
 #include "app_settings/app_settings_store.hpp"
@@ -87,41 +88,50 @@ inline std::vector<std::string> suggest(const std::string& id, std::uint64_t seq
                                         const settings::AppSettingsStore* configured = nullptr,
                                         unsigned* calls = nullptr) {
     if (seq == 0U || epoch == 0U || !pw::is_valid_ascii_pinyin(pinyin)) return {};
-    settings::AppSettings authority;
-    if (configured) {
-        const auto loaded = configured->load();
-        if (!loaded.ok()) return {};
-        authority = loaded.settings;
-    } else {
-        // Compatibility-only synthetic authority, never a production selector.
-        authority.ai_features_enabled = true;
-        authority.cloud_calls_enabled = true;
-        const bool use_gemini = pinyin == "ai";
-        authority.provider = use_gemini ? settings::ProviderChoice::GeminiApi
-                                       : settings::ProviderChoice::OpenAiCompat;
-        authority.model_id = use_gemini ? "fixture-gemini" : "fixture-openai";
-    }
     pr::RuntimeLimits limits;
     limits.max_requests_per_session = 1;
     limits.max_total_requests = 1;
     limits.timeout_ms = 300;
     limits.candidate_ttl_ms = 250;
+    auto store = std::make_shared<cs::InMemoryConfigStore>();
+    const auto seed_key = [&](const char* service, const char* key) {
+        cs::SecretBuffer secret;
+        return cs::SecretBuffer::try_from_bytes(reinterpret_cast<const std::uint8_t*>(key),
+                                               std::char_traits<char>::length(key), secret) &&
+               store->write({service, "api_key"}, secret).status == cs::StoreStatus::Ok;
+    };
+    if (!seed_key("openai", kOpenAiFixtureKey) || !seed_key("gemini", kGeminiFixtureKey)) return {};
+    auto codec = std::make_shared<RealWire>();
+    auto transport = std::make_shared<FixtureTransport>(calls);
+    if (configured) {
+        // Explicit isolated settings path drives the same persistent in-process
+        // Worker authority intended for future IPC integration. The existing
+        // subprocess compatibility fixture still handles one request only.
+        ProviderWorkerSession session(*configured, store, codec, transport, limits);
+        if (session.reload() != WorkerReloadStatus::Applied ||
+            !session.update_host_context({epoch, seq, true, pw::ContextAuthState::AuthorizedMinimal}))
+            return {};
+        const auto view = session.current_view();
+        if (!view.enabled || view.model_id != (view.provider == pw::ProviderKind::Gemini
+                                               ? "fixture-gemini" : "fixture-openai"))
+            return {};
+        WorkerSuggestionRequest request{view.stamp, epoch, seq, seq, id, pinyin};
+        const auto result = session.execute(request);
+        return session.can_display_result(result, pr::detail::steady_now_ms())
+            ? result.candidates : std::vector<std::string>{};
+    }
+    // Compatibility-only synthetic authority, never a production selector.
+    settings::AppSettings authority;
+    authority.ai_features_enabled = true;
+    authority.cloud_calls_enabled = true;
+    const bool gemini = pinyin == "ai";
+    authority.provider = gemini ? settings::ProviderChoice::GeminiApi
+                               : settings::ProviderChoice::OpenAiCompat;
+    authority.model_id = gemini ? "fixture-gemini" : "fixture-openai";
     const auto config = make_bound_worker_config(authority, limits);
     if (!config.enabled) return {};
-    const bool gemini = config.gemini_enabled;
     const auto& model = config.bound_model_id;
-    if (model != (gemini ? "fixture-gemini" : "fixture-openai")) return {};
-    // Configuration preferences do not authorize reading surrounding text.
-    auto store = std::make_shared<cs::InMemoryConfigStore>();
-    cs::SecretBuffer secret;
-    const std::string key = gemini ? kGeminiFixtureKey : kOpenAiFixtureKey;
-    if (!cs::SecretBuffer::try_from_bytes(reinterpret_cast<const std::uint8_t*>(key.data()),
-                                          key.size(), secret) ||
-        store->write({gemini ? "gemini" : "openai","api_key"}, secret).status != cs::StoreStatus::Ok)
-        return {};
-    secret.clear();
-    pr::ProviderRuntimeCoordinator runtime(store, std::make_shared<RealWire>(),
-                                           std::make_shared<FixtureTransport>(calls), config);
+    pr::ProviderRuntimeCoordinator runtime(store, codec, transport, config);
     if (!runtime.update_host_context({epoch,seq,true,pw::ContextAuthState::AuthorizedMinimal})) return {};
     pr::RuntimeRequest request;
     request.session_id = epoch;

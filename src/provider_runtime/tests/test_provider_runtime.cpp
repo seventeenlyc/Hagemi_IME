@@ -2,6 +2,10 @@
 
 #include "../config_store/in_memory_config_store.hpp"
 #include "../ai_worker/provider_worker_config.hpp"
+#include "../ai_worker/provider_worker_session.hpp"
+
+#include <filesystem>
+#include <fstream>
 
 #include <atomic>
 #include <chrono>
@@ -609,6 +613,169 @@ void test_trusted_settings_worker_config() {
     REQUIRE(!hagemi::ai::make_bound_worker_config(s).enabled);
 }
 
+struct WorkerTempDir {
+    std::filesystem::path path;
+    WorkerTempDir() {
+        static std::atomic<unsigned> counter{0};
+        for (unsigned i = 0; i < 32; ++i) {
+            path = std::filesystem::temp_directory_path() /
+                ("hagemi_worker_authority_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())
+                 + "_" + std::to_string(counter.fetch_add(1)));
+            std::error_code ec;
+            if (std::filesystem::create_directory(path, ec)) return;
+        }
+        REQUIRE(false);
+    }
+    ~WorkerTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+void test_initially_disabled_bound_mode_cannot_downgrade() {
+    auto creds = std::make_shared<CountingStore>(make_store_with_keys());
+    auto codec = std::make_shared<FakeWireCodec>();
+    auto transport = std::make_shared<FakeTransport>();
+    RuntimeConfig disabled;
+    disabled.require_authority_binding = true;
+    auto invalid = make_enabled_config(); // two enabled providers, missing model
+    invalid.require_authority_binding = true;
+    for (auto initial : {disabled, invalid}) {
+        ProviderRuntimeCoordinator rt(creds, codec, transport, initial);
+        REQUIRE(rt.update_host_context(valid_ctx()));
+        REQUIRE(!rt.update_config(make_enabled_config()));
+        REQUIRE(!rt.execute(make_req(pw::ProviderKind::OpenAiCompatible, 1)).ok);
+    }
+    REQUIRE(creds->reads == 0 && transport->calls == 0);
+}
+
+void test_persistent_worker_session() {
+    namespace ai = hagemi::ai;
+    namespace as = hagemi::app_settings;
+    using namespace std::chrono;
+    WorkerTempDir temp;
+    const auto file = temp.path / "settings.cfg";
+    as::AppSettingsStore settings(temp.path, file);
+    auto credentials = std::make_shared<CountingStore>(make_store_with_keys());
+    auto wire = std::make_shared<FakeWireCodec>();
+    auto transport = std::make_shared<FakeTransport>();
+    ai::ProviderWorkerSession session(settings, credentials, wire, transport);
+    REQUIRE(!session.current_view().enabled);
+    REQUIRE(session.update_host_context(valid_ctx()));
+    ai::WorkerSuggestionRequest req{{}, 1, 1, 1, "req_1", "nihao"};
+    REQUIRE(session.execute(req).error == RuntimeError::DisabledByDefault);
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::SettingsUnavailable);
+    REQUIRE(credentials->reads == 0 && transport->calls == 0);
+    as::AppSettings config;
+    config.ai_features_enabled = true;
+    config.cloud_calls_enabled = true;
+    config.provider = as::ProviderChoice::OpenAiCompat;
+    config.model_id = "gpt-4o-mini";
+    REQUIRE(settings.save(config).ok());
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    auto view = session.current_view();
+    REQUIRE(view.enabled && view.stamp.complete() && view.model_id == "gpt-4o-mini");
+    req.stamp = view.stamp;
+    auto first = session.execute(req);
+    REQUIRE(first.ok && session.can_display_result(first, detail::steady_now_ms()));
+    REQUIRE(credentials->reads == 1 && transport->calls == 1);
+    // Same profile save/reload still revokes the prior generation.
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    REQUIRE(!session.can_display_result(first, detail::steady_now_ms()));
+    req.request_seq = 2;
+    req.request_id = "req_2";
+    REQUIRE(session.execute(req).error == RuntimeError::ConfigChangedDropped);
+    REQUIRE(credentials->reads == 1 && transport->calls == 1);
+    config.provider = as::ProviderChoice::GeminiApi;
+    config.model_id = "models/gemini-2.5-flash";
+    REQUIRE(settings.save(config).ok());
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    view = session.current_view();
+    REQUIRE(view.model_id == "gemini-2.5-flash" && view.provider == pw::ProviderKind::Gemini);
+    req.stamp = view.stamp;
+    auto second = session.execute(req);
+    REQUIRE(second.ok && transport->last_path == "/v1beta/models/gemini-2.5-flash:generateContent");
+    REQUIRE(credentials->reads == 2 && transport->calls == 2);
+    REQUIRE(session.can_display_result(second, detail::steady_now_ms()));
+    REQUIRE(session.revoke());
+    REQUIRE(!session.current_view().enabled && !session.can_display_result(second, detail::steady_now_ms()));
+    REQUIRE(session.execute(req).error == RuntimeError::DisabledByDefault);
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    REQUIRE(!session.can_display_result(second, detail::steady_now_ms()));
+    REQUIRE(session.execute(req).error == RuntimeError::ConfigChangedDropped);
+    req.stamp = session.current_view().stamp;
+    session.invalidate_host_context();
+    REQUIRE(session.execute(req).error == RuntimeError::StaleResultDropped);
+    REQUIRE(session.update_host_context(valid_ctx()));
+    req.stamp = session.current_view().stamp;
+    req.request_seq = 3;
+    req.request_id = "req_3";
+    auto third = session.execute(req);
+    REQUIRE(third.ok && session.can_display_result(third, detail::steady_now_ms()));
+    REQUIRE(credentials->reads == 3 && transport->calls == 3);
+    // A failed disk load revokes an already-produced candidate and profile.
+    { std::ofstream bad(file, std::ios::binary | std::ios::trunc); bad << "not settings"; REQUIRE(bad.good()); }
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::SettingsUnavailable);
+    REQUIRE(!session.current_view().enabled && !session.can_display_result(third, detail::steady_now_ms()));
+    REQUIRE(session.execute(req).error == RuntimeError::DisabledByDefault);
+    REQUIRE(credentials->reads == 3 && transport->calls == 3);
+    // Master OFF remains off; no credential reads.
+    config.ai_features_enabled = false;
+    REQUIRE(settings.save(config).ok());
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Disabled);
+    REQUIRE(!session.current_view().enabled);
+    REQUIRE(credentials->reads == 3 && transport->calls == 3);
+}
+
+void test_persistent_worker_reload_cancels_active() {
+    namespace ai = hagemi::ai;
+    namespace as = hagemi::app_settings;
+    using namespace std::chrono;
+    WorkerTempDir temp;
+    as::AppSettingsStore settings(temp.path, temp.path / "settings.cfg");
+    as::AppSettings config;
+    config.ai_features_enabled = true;
+    config.cloud_calls_enabled = true;
+    config.provider = as::ProviderChoice::OpenAiCompat;
+    config.model_id = "gpt-4o-mini";
+    REQUIRE(settings.save(config).ok());
+    auto credentials = std::make_shared<CountingStore>(make_store_with_keys());
+    auto wire = std::make_shared<FakeWireCodec>();
+    std::atomic<bool> entered{false}, saw_cancel{false};
+    auto transport = std::make_shared<FakeTransport>([&](const ph::ValidatedHttpRequest&,
+                                                       const ph::CancelToken& active) {
+        entered.store(true);
+        const auto limit = steady_clock::now() + seconds(2);
+        while (!active.is_cancelled() && steady_clock::now() < limit)
+            std::this_thread::sleep_for(milliseconds(2));
+        saw_cancel.store(active.is_cancelled());
+        ph::HttpResponse response;
+        response.set_error(active.is_cancelled() ? ph::HttpError::Cancelled : ph::HttpError::Timeout);
+        return response;
+    });
+    RuntimeLimits limits;
+    limits.timeout_ms = 3000;
+    ai::ProviderWorkerSession session(settings, credentials, wire, transport, limits);
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Applied);
+    REQUIRE(session.update_host_context(valid_ctx()));
+    ai::WorkerSuggestionRequest req{session.current_view().stamp, 1, 1, 1, "req_1", "ni"};
+    RuntimeResult result;
+    std::thread caller([&] { result = session.execute(req); });
+    auto limit = steady_clock::now() + seconds(1);
+    while (!entered.load() && steady_clock::now() < limit)
+        std::this_thread::sleep_for(milliseconds(2));
+    REQUIRE(entered.load());
+    config.ai_features_enabled = false;
+    REQUIRE(settings.save(config).ok());
+    REQUIRE(session.reload() == ai::WorkerReloadStatus::Disabled);
+    caller.join();
+    REQUIRE(saw_cancel.load() && !result.ok && result.candidates.empty());
+    REQUIRE(!session.can_display_result(result, detail::steady_now_ms()));
+    REQUIRE(credentials->reads == 1 && transport->calls == 1);
+    REQUIRE(session.execute(req).error == RuntimeError::DisabledByDefault);
+    REQUIRE(credentials->reads == 1 && transport->calls == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -622,6 +789,9 @@ int main() {
     test_remaining_deadline_and_concurrency();
     test_bound_worker_authority();
     test_trusted_settings_worker_config();
+    test_initially_disabled_bound_mode_cannot_downgrade();
+    test_persistent_worker_session();
+    test_persistent_worker_reload_cancels_active();
     std::printf("test_provider_runtime: ALL CHECKS PASSED (Release-safe REQUIRE)\n");
     return 0;
 }

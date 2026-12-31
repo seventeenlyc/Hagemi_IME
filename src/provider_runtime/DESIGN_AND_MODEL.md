@@ -49,3 +49,11 @@ independent async transport and end-to-end deadline acceptance.
 - `current_authority_stamp()` 在同一 runtime mutex 下观察 instance/config/context 三元组。调用方和 request 的 session/revision/request_seq 一并绑定。协调器在准入临界区原子复核：缺失/部分 stamp、旧实例/配置/上下文、错误 Provider/模型、试图加入周边文本全部拒绝；在消耗预算、占用追踪槽、读取凭据、调用 transport 之前拒绝。现有在途取消及展示二次核验照旧。Gemini 可在输入侧带一次 models/ 前缀，配置绑定和实际路由均为规范化单段。
 - 现有真实离线 Worker fixture 改用同一配置派生与请求绑定，实际显式 settings-root 路径选中配置指定模型，合成兼容入口不代表生产选择逻辑。真实 Worker 可执行程序目前仍是原 mock 入口，持久 authority/命名管道和真实 live gating 后续接入；stamp 是同进程防陈旧标识而非凭据或对外 IPC 身份认证。此切片未接真实账户/云端、未改变 UI/安装/字库。
 - 测试：缺 stamp、伪造实例/上下文、同配置 reload 生成新代次、模型/provider 篡改、禁用、双 provider 冲突和周边文本拒绝，无预算/credential read/query/transport 调用（计数型 store）；部分 stamp、include_context=false 但非空文本和未绑定降级也拒绝；新鲜请求正常，旧候选作废。设置适配校验无效 profile、Gemini 规范化、单一 provider、master off；原真实 wire 与 Worker executable synthetic Python 测试保留。所有测试仅合成输入。
+
+## HAGEMI-IME-109: 持久普通 Worker 权限会话（同进程闭环）
+
+- `ProviderWorkerSession` 持有私有、从构造即绑定模式且默认关闭的 runtime。调用方固定提供受信任的 AppSettingsStore（只读）及依赖，显式 reload 才可发布有效配置；不接受请求携带配置路径、provider/model、URL、凭据、焦点授权或周边文本。可信焦点更新单独调用。
+- reload 先在锁下关闭 wrapper 并撤销 runtime 的所有旧代次，再读真实设置文件、验证、发布单 provider/model；缺失、损坏、master/cloud 关闭、配置无效、runtime 拒绝均保持 OFF。显式 revoke 不写磁盘；后续可信 reload 才能恢复新代次。预算存在同一实例内且不因 reload 重置。
+- Worker 请求仅绑定 stamp + session/revision/sequence/id + 最小拼音；wrapper 锁下构建来自当前 profile 的请求，释放锁再调 runtime。reload/focus/revoke 介于二者间时 runtime 原子准入 stamp 检查拒绝，已准入则取消。返回候选再检查可展示性，显示/提交方仍须核验（不能将同进程 stamp 当作 IPC 身份认证）。
+- 显式隔离 settings-root 的真实 offline Worker fixture 通过此 session 走同一设置适配/业务路径，真实生产 Worker 仍为 mock；legacy 无配置模式保持合成测试。fixture 仅内存合成密钥和虚假 transport，真实 Live/WinHTTP 仍关闭，暂无正式命名管道/跨子进程权威。
+- 隔离测试创建独有临时目录和合成设置，无真实用户输入/文件/凭据；同配置 reload、provider 切换、显式 revoke、focus 丢失、损坏配置和 master OFF 下旧请求/候选失效，零额外凭据调用；活跃合成 transport 收到 reload 取消，初始 disabled/invalid bound 实例不能降级。后续需在实际 broker 中建立已认证、会话隔离的 IPC 和受控 Worker 启动，再进行独立真实云启用决策。
