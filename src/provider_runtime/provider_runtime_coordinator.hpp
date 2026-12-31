@@ -475,6 +475,13 @@ public:
                 return result;
             }
             provider_wire::WireRequestInput wire_in;
+            struct WireInputWiper {
+                provider_wire::WireRequestInput& input;
+                ~WireInputWiper() noexcept {
+                    provider_http::wipe_string(input.pinyin);
+                    provider_http::wipe_string(input.minimal_context);
+                }
+            } wire_input_wiper{wire_in};
             wire_in.request_id = req.request_id;
             wire_in.provider = req.provider;
             wire_in.model_id = normalized_model_id;
@@ -486,7 +493,16 @@ public:
             wire_in.max_output_tokens = req.max_output_tokens;
             wire_in.cancelled = cancel.is_cancelled();
 
-            const provider_wire::WireRequestResult wire_req = wire_codec_->build_request(wire_in);
+            auto wire_req = wire_codec_->build_request(wire_in);
+            provider_http::wipe_string(wire_in.pinyin);
+            provider_http::wipe_string(wire_in.minimal_context);
+            // Wire payload owns potentially sensitive pinyin/context bytes.
+            // Wipe errors before the object is released; success moves it
+            // into the single-use HttpRequest which erases it after send.
+            struct WireBodyWiper {
+                std::string& body;
+                ~WireBodyWiper() noexcept { provider_http::wipe_string(body); }
+            } wire_body_wiper{wire_req.body_json};
             if (!wire_req.ok || wire_req.error != provider_wire::WireError::Ok) {
                 cred_res.value.clear();
                 record_failure_for_gen(admitted_cfg_gen, admitted_ctx_gen, req, cancel);
@@ -547,7 +563,7 @@ public:
             http_req.method = provider_http::HttpMethod::Post;
             http_req.headers.push_back({"Content-Type", "application/json"});
             http_req.headers.push_back({"Accept", "application/json"});
-            http_req.body = wire_req.body_json;
+            http_req.body = std::move(wire_req.body_json);
             http_req.timeout_ms = static_cast<std::uint32_t>(remaining_ms);
             http_req.max_response_bytes = cfg.limits.max_response_bytes;
             http_req.ephemeral_api_key.assign(
@@ -573,7 +589,11 @@ public:
                     ? RuntimeError::Timeout : RuntimeError::None;
             });
             provider_http::ProviderHttpClient http_client(checked, http_policy);
-            const provider_http::HttpResponse http_resp = http_client.send(http_req, transport_cancel);
+            auto http_resp = http_client.send(http_req, transport_cancel);
+            struct ResponseBodyWiper {
+                std::string& body;
+                ~ResponseBodyWiper() noexcept { provider_http::wipe_string(body); }
+            } response_body_wiper{http_resp.body};
             result.http_status = http_resp.http_status;
             result.elapsed_ms = http_resp.elapsed_ms;
             if (auto err = check_active_state(admitted_cfg_gen, admitted_ctx_gen, req, cancel);

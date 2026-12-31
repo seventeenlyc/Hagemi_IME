@@ -491,6 +491,59 @@ void test_winhttp_disabled_by_default_and_non_windows_stub() {
     }
 }
 
+void test_one_shot_request_body_cleanup() {
+    const auto check_after = [](const HttpRequest& req) {
+        REQUIRE(req.body.empty());
+        REQUIRE(req.ephemeral_api_key.empty());
+    };
+    auto fake = std::make_shared<FakeTransport>(
+        [](const ValidatedHttpRequest& req, const CancelToken&) {
+            REQUIRE(req.body() == R"({"synthetic_audio":"test-only"})");
+            REQUIRE(!req.ephemeral_api_key().empty());
+            HttpResponse r;
+            r.http_status=200;
+            r.body="synthetic result";
+            return r;
+        });
+    ProviderHttpClient enabled(fake, enabled_policy());
+    auto req = base_request(ProviderHost::Gemini);
+    req.body=R"({"synthetic_audio":"test-only"})";
+    REQUIRE(enabled.send(req).ok());
+    check_after(req);
+    REQUIRE(fake->calls==1);
+    // A newly filled key cannot retry an already consumed body.
+    req.ephemeral_api_key="new-fixture-key";
+    REQUIRE(enabled.send(req).error==HttpError::InvalidState);
+    check_after(req);
+    REQUIRE(fake->calls==1);
+    req=base_request();
+    CancelToken cancelled; cancelled.cancel();
+    REQUIRE(enabled.send(req,cancelled).error==HttpError::Cancelled);
+    check_after(req);
+    req=base_request();
+    ProviderHttpClient disabled(fake);
+    REQUIRE(disabled.send(req).error==HttpError::DisabledByDefault);
+    check_after(req);
+    auto throwing=std::make_shared<FakeTransport>(
+        [](const ValidatedHttpRequest&,const CancelToken&)->HttpResponse { throw 1; });
+    ProviderHttpClient exception_client(throwing,enabled_policy());
+    req=base_request();
+    REQUIRE(exception_client.send(req).error==HttpError::TransportException);
+    check_after(req);
+
+    auto source=base_request();
+    source.body="tiny";
+    auto moved=std::move(source);
+    check_after(source);
+    REQUIRE(moved.body=="tiny");
+    auto target=base_request();
+    target=std::move(moved);
+    check_after(moved);
+    REQUIRE(target.body=="tiny");
+    target.wipe_payload();
+    check_after(target);
+}
+
 void test_async_mailbox() {
     using namespace std::chrono;
     using namespace hagemi::provider_http::detail;
@@ -851,6 +904,7 @@ int main() {
     test_response_limit_and_error_sanitization();
     test_exceptions_and_redacted_summary();
     test_winhttp_disabled_by_default_and_non_windows_stub();
+    test_one_shot_request_body_cleanup();
     test_async_mailbox();
 #ifdef _WIN32
     test_windows_async_loopback();
