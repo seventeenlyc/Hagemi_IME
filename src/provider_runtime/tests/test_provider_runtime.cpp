@@ -496,8 +496,29 @@ void test_remaining_deadline_and_concurrency() {
     REQUIRE(rt_ex.in_flight_count() == 0U);
 }
 
+class CountingStore final : public cs::IConfigStore {
+public:
+    explicit CountingStore(std::shared_ptr<cs::InMemoryConfigStore> inner) : inner_(std::move(inner)) {}
+    cs::ConfigOpResult write(const cs::ConfigKey& key, const cs::SecretBuffer& value) override {
+        return inner_->write(key, value);
+    }
+    cs::ConfigReadResult read(const cs::ConfigKey& key) const override {
+        ++reads;
+        return inner_->read(key);
+    }
+    cs::ConfigOpResult remove(const cs::ConfigKey& key) override { return inner_->remove(key); }
+    cs::ConfigStatusResult query_status(const cs::ConfigKey& key) const override {
+        ++queries;
+        return inner_->query_status(key);
+    }
+    mutable std::atomic<unsigned> reads{0};
+    mutable std::atomic<unsigned> queries{0};
+private:
+    std::shared_ptr<cs::InMemoryConfigStore> inner_;
+};
+
 void test_bound_worker_authority() {
-    auto store = make_store_with_keys();
+    auto store = std::make_shared<CountingStore>(make_store_with_keys());
     auto codec = std::make_shared<FakeWireCodec>();
     auto transport = std::make_shared<FakeTransport>();
     auto cfg = make_enabled_config();
@@ -509,12 +530,17 @@ void test_bound_worker_authority() {
     auto req = make_req(pw::ProviderKind::OpenAiCompatible, 1U);
     REQUIRE(rt.execute(req).error == RuntimeError::InvalidRequest);
     req.authority = rt.current_authority_stamp();
+    auto partial = req;
+    partial.authority.context_generation = 0;
+    REQUIRE(rt.execute(partial).error == RuntimeError::InvalidRequest);
     auto wrong_model = req;
     wrong_model.model_id = "other-model";
     REQUIRE(rt.execute(wrong_model).error == RuntimeError::InvalidModelId);
     auto context_req = req;
     context_req.include_context = true;
     context_req.minimal_context = "synthetic";
+    REQUIRE(rt.execute(context_req).error == RuntimeError::InvalidContext);
+    context_req.include_context = false; // even unsolicited context with flag off is rejected
     REQUIRE(rt.execute(context_req).error == RuntimeError::InvalidContext);
     auto wrong_provider = req;
     wrong_provider.provider = pw::ProviderKind::Gemini;
@@ -530,15 +556,22 @@ void test_bound_worker_authority() {
     REQUIRE(rt.update_config(cfg));
     REQUIRE(rt.execute(req).error == RuntimeError::ConfigChangedDropped);
     REQUIRE(rt.total_requests_count() == 0 && transport->calls == 0);
+    REQUIRE(store->reads == 0 && store->queries == 0);
     req.authority = rt.current_authority_stamp();
     auto result = rt.execute(req);
     REQUIRE(result.ok && transport->calls == 1 && rt.total_requests_count() == 1);
+    REQUIRE(store->reads == 1 && store->queries == 0);
     REQUIRE(rt.can_display_result(result, detail::steady_now_ms()));
     REQUIRE(rt.update_host_context(valid_ctx())); // exact same context, newer generation
     req.request_seq = 2U;
     req.request_id = "req_2";
     REQUIRE(rt.execute(req).error == RuntimeError::StaleResultDropped);
     REQUIRE(!rt.can_display_result(result, detail::steady_now_ms()));
+    // A trusted-but-buggy reload must not downgrade a once-bound instance.
+    REQUIRE(!rt.update_config(make_enabled_config()));
+    auto unbound = make_req(pw::ProviderKind::OpenAiCompatible, 2U);
+    REQUIRE(!rt.execute(unbound).ok);
+    REQUIRE(store->reads == 1 && store->queries == 0 && transport->calls == 1);
     cfg.gemini_enabled = true;
     REQUIRE(!rt.update_config(cfg)); // ambiguous provider selection is invalid
     REQUIRE(rt.total_requests_count() == 1 && transport->calls == 1);
@@ -550,6 +583,7 @@ void test_bound_worker_authority() {
     gem.authority = rt.current_authority_stamp();
     REQUIRE(rt.execute(gem).ok);
     REQUIRE(transport->last_path == "/v1beta/models/gemini-2.5-flash:generateContent");
+    REQUIRE(store->reads == 2 && store->queries == 0);
 }
 
 void test_trusted_settings_worker_config() {

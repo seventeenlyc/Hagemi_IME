@@ -81,7 +81,8 @@ public:
         : instance_id_(detail::allocate_runtime_instance_id()),
           config_store_(std::move(config_store)),
           wire_codec_(std::move(wire_codec)),
-          transport_(std::move(transport)) {
+          transport_(std::move(transport)),
+          authority_binding_required_(config.require_authority_binding) {
         if (instance_id_ != 0U && validate_runtime_config(config)) {
             config_ = std::move(config);
             config_valid_ = true;
@@ -141,7 +142,11 @@ public:
         }
         ++config_gen_;
         latest_result_ = RuntimeResult{};
-        if (!validate_runtime_config(next_config)) {
+        // Binding is a monotonic property of this runtime instance. A faulty
+        // trusted reload cannot reactivate the legacy unbound execution path.
+        authority_binding_required_ = authority_binding_required_ || next_config.require_authority_binding;
+        if ((authority_binding_required_ && !next_config.require_authority_binding) ||
+            !validate_runtime_config(next_config)) {
             config_.enabled = false;
             config_valid_ = false;
             return false;
@@ -739,6 +744,7 @@ private:
     std::shared_ptr<IWireCodec> wire_codec_;
     std::shared_ptr<provider_http::IHttpTransport> transport_;
     RuntimeConfig config_;
+    bool authority_binding_required_ = false;
     bool config_valid_ = false;
     bool exhausted_ = false;
     HostContextSnapshot host_ctx_;

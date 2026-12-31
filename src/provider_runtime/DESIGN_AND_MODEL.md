@@ -45,7 +45,7 @@ independent async transport and end-to-end deadline acceptance.
 
 ## HAGEMI-IME-108: 真实 Worker 接入前的设置与准入绑定
 
-- `RuntimeConfig.require_authority_binding` 打开时，有效配置须唯一选中 OpenAI 或 Gemini、绑定已规范化模型名；禁用时保持 fail-closed。Legacy 零网络模型测试仍可用未绑定模式。Worker 候选路径必须经 `ai_worker/provider_worker_config.hpp` 从可信 AppSettings 解码/校验后派生，禁止从拼音请求、环境变量、模型响应或自由 URL 决定 Provider/模型。
+- `RuntimeConfig.require_authority_binding` 打开时，有效配置须唯一选中 OpenAI 或 Gemini、绑定已规范化模型名；禁用时保持 fail-closed。Legacy 零网络模型测试仍可用未绑定模式；同一实例一旦要求绑定（包括无效/关闭配置），后续 unbound reload 永久拒绝降级并取消旧请求，只有新合法 bound 配置可恢复。Worker 候选路径必须经 `ai_worker/provider_worker_config.hpp` 从可信 AppSettings 解码/校验后派生，禁止从拼音请求、环境变量、模型响应或自由 URL 决定 Provider/模型。
 - `current_authority_stamp()` 在同一 runtime mutex 下观察 instance/config/context 三元组。调用方和 request 的 session/revision/request_seq 一并绑定。协调器在准入临界区原子复核：缺失/部分 stamp、旧实例/配置/上下文、错误 Provider/模型、试图加入周边文本全部拒绝；在消耗预算、占用追踪槽、读取凭据、调用 transport 之前拒绝。现有在途取消及展示二次核验照旧。Gemini 可在输入侧带一次 models/ 前缀，配置绑定和实际路由均为规范化单段。
 - 现有真实离线 Worker fixture 改用同一配置派生与请求绑定，实际显式 settings-root 路径选中配置指定模型，合成兼容入口不代表生产选择逻辑。真实 Worker 可执行程序目前仍是原 mock 入口，持久 authority/命名管道和真实 live gating 后续接入；stamp 是同进程防陈旧标识而非凭据或对外 IPC 身份认证。此切片未接真实账户/云端、未改变 UI/安装/字库。
-- 测试：缺 stamp、伪造实例/上下文、同配置 reload 生成新代次、模型/provider 篡改、禁用、双 provider 冲突和周边文本拒绝，无预算/transport 调用；新鲜请求正常，旧候选作废。设置适配校验无效 profile、Gemini 规范化、单一 provider、master off；原真实 wire 与 Worker executable synthetic Python 测试保留。所有测试仅合成输入。
+- 测试：缺 stamp、伪造实例/上下文、同配置 reload 生成新代次、模型/provider 篡改、禁用、双 provider 冲突和周边文本拒绝，无预算/credential read/query/transport 调用（计数型 store）；部分 stamp、include_context=false 但非空文本和未绑定降级也拒绝；新鲜请求正常，旧候选作废。设置适配校验无效 profile、Gemini 规范化、单一 provider、master off；原真实 wire 与 Worker executable synthetic Python 测试保留。所有测试仅合成输入。
