@@ -1,0 +1,208 @@
+#include "asr_batch_session.hpp"
+#include <condition_variable>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+using namespace hagemi::voice_provider;
+
+#define REQUIRE(e) do { if (!(e)) { std::cerr << "line " << __LINE__ << ": " << #e << "\n"; std::exit(1); } } while (0)
+
+struct Clock final : vs::IClock {
+    std::atomic<std::uint64_t> now{1000};
+    std::uint64_t now_ms() const noexcept override { return now.load(); }
+};
+static vs::SessionConfirmation prepare(vs::VoiceSessionModel& model, std::size_t max_frames=128) {
+    vs::SessionConfig config;
+    config.kind=vs::SessionKind::Asr; config.locale="zh-CN"; config.max_frames=max_frames;
+    config.max_duration_ms=10000;
+    vs::HostContext host;
+    host.session_id="fixture"; host.focus_id="fixture_focus";host.permission_epoch=1;host.revision=1;
+    host.asr_permission_granted=true;
+    REQUIRE(model.configure(config)==vs::VoiceStatus::Ok);
+    model.set_enabled(vs::SessionKind::Asr,true);
+    REQUIRE(model.update_host_context(host)==vs::VoiceStatus::Ok);
+    vs::SessionConfirmation confirm;
+    REQUIRE(model.request_confirmation(vs::SessionKind::Asr,confirm)==vs::VoiceStatus::Ok);
+    return confirm;
+}
+static vs::SyntheticAudioFrame meta(std::size_t bytes) {
+    return {vs::AudioEncoding::Pcm16Le,16000,1,16,bytes};
+}
+static ph::HttpResponse transcript_response() {
+    ph::HttpResponse r;
+    r.http_status=200;
+    r.body=R"({"candidates":[{"content":{"role":"model","parts":[{"text":"合成语音测试"}]},"finishReason":"STOP"}]})";
+    return r;
+}
+static std::vector<std::uint8_t> decode_b64(const std::string& encoded) {
+    const std::string alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    REQUIRE(encoded.size()%4==0);
+    std::vector<std::uint8_t> bytes;
+    for (std::size_t i=0;i<encoded.size();i+=4) {
+        const auto digit=[&](std::size_t j) {
+            if (encoded[j]=='=') return std::size_t(0);
+            const auto k=alphabet.find(encoded[j]); REQUIRE(k!=std::string::npos);return k;
+        };
+        const auto v=(digit(i)<<18)|(digit(i+1)<<12)|(digit(i+2)<<6)|digit(i+3);
+        bytes.push_back(static_cast<std::uint8_t>(v>>16));
+        if (encoded[i+2]!='=') bytes.push_back(static_cast<std::uint8_t>(v>>8));
+        if (encoded[i+3]!='=') bytes.push_back(static_cast<std::uint8_t>(v));
+    }
+    return bytes;
+}
+static std::vector<std::uint8_t> exact_wav(const AsrWireRequest& req) {
+    REQUIRE(req.path=="/v1beta/models/fixture-asr:generateContent");
+    const auto root=nlohmann::json::parse(req.body);
+    REQUIRE(root.size()==2);
+    REQUIRE(root["contents"].size()==1&&root["contents"][0]["role"]=="user");
+    const auto& parts=root["contents"][0]["parts"];
+    REQUIRE(parts.size()==2 && parts[0].size()==1 && parts[0]["text"]==kTranscribePrompt);
+    const auto& in=parts[1]["inlineData"];
+    REQUIRE(parts[1].size()==1 && in.size()==2 && in["mimeType"]=="audio/wav");
+    REQUIRE(root["generationConfig"]["candidateCount"]==1);
+    return decode_b64(in["data"].get<std::string>());
+}
+static std::uint32_t le(const std::vector<std::uint8_t>& v,std::size_t at,unsigned n) {
+    std::uint32_t x=0;for(unsigned i=0;i<n;++i)x|=std::uint32_t(v.at(at+i))<<(8*i);return x;
+}
+struct Exchange final : IOfflineAudioExchange {
+    unsigned calls=0;
+    std::size_t payload_bytes=0;
+    bool bad=false;
+    ph::HttpResponse exchange(const AsrWireRequest& req,const ph::CancelToken& token) override {
+        REQUIRE(!token.is_cancelled());
+        ++calls;
+        const auto wav=exact_wav(req); payload_bytes=wav.size()-44;
+        if (bad) { auto r=transcript_response();r.body=R"({"candidates":[{"finishReason":"SAFETY"}]})";return r; }
+        return transcript_response();
+    }
+};
+struct BlockingExchange final : IOfflineAudioExchange {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool entered=false, released=false;
+    bool cancelled=false;
+    ph::HttpResponse exchange(const AsrWireRequest&,const ph::CancelToken& token) override {
+        std::unique_lock<std::mutex> lock(mu);
+        entered=true;cv.notify_all();
+        cv.wait(lock,[&]{return released;});
+        cancelled=token.is_cancelled();
+        return transcript_response(); // deliberately late, even on cancel
+    }
+    void await_entry(){std::unique_lock<std::mutex> lock(mu);cv.wait(lock,[&]{return entered;});}
+    void release(){std::lock_guard<std::mutex> lock(mu);released=true;cv.notify_all();}
+};
+static void codec() {
+    ph::CancelToken token;
+    AsrWireRequest req;
+    const std::vector<std::uint8_t> pcm={0,1,0xfe,0xff,3,4};
+    REQUIRE(build_gemini_asr_request("models/fixture-asr",pcm,token,req)==AsrWireStatus::Ok);
+    const auto wav=exact_wav(req);
+    REQUIRE(wav.size()==44+pcm.size());
+    REQUIRE(std::string(wav.begin(),wav.begin()+4)=="RIFF");
+    REQUIRE(std::string(wav.begin()+8,wav.begin()+16)=="WAVEfmt ");
+    REQUIRE(le(wav,4,4)==36+pcm.size() && le(wav,16,4)==16 && le(wav,20,2)==1);
+    REQUIRE(le(wav,22,2)==1 && le(wav,24,4)==16000 && le(wav,28,4)==32000 &&
+        le(wav,32,2)==2 && le(wav,34,2)==16 && le(wav,40,4)==pcm.size());
+    REQUIRE(std::equal(pcm.begin(),pcm.end(),wav.begin()+44));
+    REQUIRE(build_gemini_asr_request("fixture-asr",std::vector<std::uint8_t>(kMaxPcmBytes),token,req)==AsrWireStatus::Ok);
+    REQUIRE(req.body.size()<kMaxBodyBytes && exact_wav(req).size()==kMaxPcmBytes+44);
+    // Prove the body/path fit the existing strict HTTP contract without any
+    // transport call. The only key is a synthetic validation placeholder.
+    ph::HttpRequest http;
+    http.host=ph::ProviderHost::Gemini;http.path=req.path;http.body=req.body;
+    http.headers={{"Content-Type","application/json"}};
+    http.ephemeral_api_key="synthetic-test-only";
+    ph::HttpSecurityPolicy policy;
+    REQUIRE(ph::validate_request(http,policy,nullptr,nullptr)==ph::HttpError::DisabledByDefault);
+    policy.enabled=true;
+    REQUIRE(ph::validate_request(http,policy,nullptr,nullptr)==ph::HttpError::None);
+    ph::wipe_string(http.body);
+    REQUIRE(build_gemini_asr_request("models/../bad",pcm,token,req)==AsrWireStatus::InvalidModel && req.body.empty());
+    REQUIRE(build_gemini_asr_request("fixture-asr",{1},token,req)==AsrWireStatus::InvalidAudio && req.body.empty());
+    REQUIRE(build_gemini_asr_request("fixture-asr",std::vector<std::uint8_t>(kMaxPcmBytes+2),token,req)==AsrWireStatus::InvalidAudio);
+    std::string text;
+    REQUIRE(parse_gemini_transcript(transcript_response().body,token,text)==AsrWireStatus::Ok && text=="合成语音测试");
+    for (const auto* bad : {
+        R"({"candidates":[{"content":{"parts":[{"text":"a","text":"b"}]},"finishReason":"STOP"}]})",
+        R"({"candidates":[{"content":{"parts":[{"functionCall":{"name":"bad"}}]},"finishReason":"STOP"}]})",
+        R"({"candidates":[{"content":{"parts":[{"text":"a","thought":true}]},"finishReason":"STOP"}]})",
+        R"({"candidates":[{"content":{"parts":[{"text":"a"},{"text":"b"}]},"finishReason":"STOP"}]})",
+        R"({"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"MAX_TOKENS"}]})",
+        R"({"candidates":[{"content":{"parts":[{"text":"a\u202e"}]},"finishReason":"STOP"}]})",
+        R"({"candidates":[{"content":{"parts":[{"text":" "}]},"finishReason":"STOP"}]})"
+    }) {
+        text="stale";
+        REQUIRE(parse_gemini_transcript(bad,token,text)==AsrWireStatus::InvalidResponse && text.empty());
+    }
+    REQUIRE(parse_gemini_transcript(R"({"promptFeedback":{"blockReason":"SAFETY"}})",token,text)==AsrWireStatus::SafetyBlocked);
+    token.cancel();
+    REQUIRE(build_gemini_asr_request("fixture-asr",pcm,token,req)==AsrWireStatus::Cancelled && req.body.empty());
+    REQUIRE(parse_gemini_transcript(transcript_response().body,token,text)==AsrWireStatus::Cancelled && text.empty());
+}
+static void batch() {
+    Clock clock; vs::VoiceSessionModel model(clock);
+    auto exchange=std::make_shared<Exchange>();
+    AsrBatchSession disabled(model);
+    auto confirm=prepare(model);
+    vs::SessionHandle h;
+    REQUIRE(disabled.start(confirm,"fixture-asr",h)==BatchStatus::Disabled);
+    AsrBatchSession session(model,exchange);
+    REQUIRE(session.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    const std::vector<std::uint8_t> pcm(3200,0x21);
+    REQUIRE(session.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(session.append(h,2,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(exchange->calls==0);
+    vs::VirtualCandidate candidate;
+    REQUIRE(session.finish(h,1,candidate)==BatchStatus::Ok);
+    REQUIRE(exchange->calls==1 && exchange->payload_bytes==6400 && session.can_display(candidate));
+    REQUIRE(!candidate.direct_commit_allowed);
+    vs::VirtualCandidate other;
+    REQUIRE(session.finish(h,2,other)==BatchStatus::Busy && other.text.empty()&&exchange->calls==1);
+    auto forged=candidate;forged.text="fake";
+    std::string selected;
+    REQUIRE(!session.select(forged,selected)&&selected.empty());
+    REQUIRE(session.select(candidate,selected)&&selected=="合成语音测试");
+    REQUIRE(!session.select(candidate,selected)&&selected.empty());
+    REQUIRE(!session.can_display(candidate));
+
+    confirm=prepare(model);
+    REQUIRE(session.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    for (std::uint64_t i=1;i<=50;++i) REQUIRE(session.append(h,i,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(session.append(h,51,meta(pcm.size()),pcm)==BatchStatus::OverBudget);
+    REQUIRE(session.finish(h,1,candidate)==BatchStatus::Stale && candidate.text.empty() && exchange->calls==1);
+    confirm=prepare(model);
+    REQUIRE(session.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    REQUIRE(session.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    exchange->bad=true;
+    REQUIRE(session.finish(h,1,candidate)==BatchStatus::InvalidResult && candidate.text.empty());
+    confirm=prepare(model);exchange->bad=false;
+    REQUIRE(session.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    REQUIRE(session.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(session.finish(h,1,candidate)==BatchStatus::Ok);
+    clock.now.store(candidate.expires_at_ms);
+    REQUIRE(!session.can_display(candidate) && !session.select(candidate,selected) && selected.empty());
+}
+static void cancellation(bool explicit_cancel) {
+    Clock clock;vs::VoiceSessionModel model(clock);
+    auto exchange=std::make_shared<BlockingExchange>();
+    AsrBatchSession session(model,exchange);
+    auto confirm=prepare(model);
+    vs::SessionHandle h;
+    REQUIRE(session.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    std::vector<std::uint8_t> pcm(3200,0);
+    REQUIRE(session.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    vs::VirtualCandidate result;
+    BatchStatus status=BatchStatus::Ok;
+    std::thread thread([&]{status=session.finish(h,1,result);});
+    exchange->await_entry();
+    if (explicit_cancel) session.cancel(); else model.on_focus_change("different");
+    auto next=prepare(model);vs::SessionHandle h2;
+    REQUIRE(session.start(next,"fixture-asr",h2)==BatchStatus::Busy);
+    exchange->release();thread.join();
+    REQUIRE(status==(explicit_cancel?BatchStatus::Cancelled:BatchStatus::Stale) && result.text.empty());
+    REQUIRE(exchange->cancelled==explicit_cancel);
+    REQUIRE(session.start(next,"fixture-asr",h2)==BatchStatus::Ok);
+    session.cancel();
+}
+int main(){codec();batch();cancellation(true);cancellation(false);std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
