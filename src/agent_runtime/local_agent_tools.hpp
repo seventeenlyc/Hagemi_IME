@@ -68,7 +68,8 @@ inline ToolResult result(std::string summary,std::string value) {
 // the host selection. No external effect is produced by this function.
 inline ToolResult run_local_tool(const std::string& untrusted_plan,
                                  const std::string& trusted_selection) noexcept {
-    if(untrusted_plan.empty()||untrusted_plan.size()>kMaxPlanBytes)return {};
+    if(untrusted_plan.empty()||untrusted_plan.size()>kMaxPlanBytes||
+       untrusted_plan.find('\0')!=std::string::npos)return {};
     try {
         nlohmann::json obj;
         if(pw::detail::parse_strict_json(untrusted_plan,obj)!=pw::WireError::Ok||!obj.is_object())return {};

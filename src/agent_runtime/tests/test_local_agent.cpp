@@ -44,6 +44,8 @@ static void tools(){
         R"({"tool":"count_codepoints","scope":"admin"})",
         R"({"tool":"normalize_ascii_spaces","path":"C:/data"})"
     })REQUIRE(!run_local_tool(p,"fixture").ok());
+    auto nul=calculation("add",20,22);nul.push_back('\0');nul+=R"({"tool":"shell"})";
+    REQUIRE(run_local_tool(nul,"fixture").status==ToolStatus::InvalidPlan);
     REQUIRE(run_local_tool(R"({"tool":"normalize_ascii_spaces"})","  你好  world  ").candidate=="你好 world");
     REQUIRE(run_local_tool(R"({"tool":"ascii_case","mode":"upper"})","你好 Abc").candidate=="你好 ABC");
     REQUIRE(run_local_tool(R"({"tool":"ascii_case","mode":"lower"})","你好 AbC").candidate=="你好 abc");
@@ -60,6 +62,9 @@ static void consent(){
     auto wrong=c;wrong.scope="external_shell";
     REQUIRE(runtime.publish_host(wrong,"")==ac::ConsentStatus::InvalidInput);
     REQUIRE(runtime.publish_host(c,"synthetic")==ac::ConsentStatus::Ok);
+    auto nul=plan;nul.push_back('\0');nul+="{}";
+    REQUIRE(runtime.preview(nul).tool_status==ToolStatus::InvalidPlan);
+    REQUIRE(runtime.preview(nul).proposal.display_plan.proposal_id.empty());
     auto preview=runtime.preview(plan);
     REQUIRE(preview.tool_status==ToolStatus::Ok && preview.proposal.status==ac::ConsentStatus::Ok);
     const auto shown=preview.proposal.display_plan;
