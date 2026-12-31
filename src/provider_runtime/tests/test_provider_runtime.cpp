@@ -1,6 +1,7 @@
 #include "provider_runtime_coordinator.hpp"
 
 #include "../config_store/in_memory_config_store.hpp"
+#include "../ai_worker/provider_worker_config.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -495,6 +496,85 @@ void test_remaining_deadline_and_concurrency() {
     REQUIRE(rt_ex.in_flight_count() == 0U);
 }
 
+void test_bound_worker_authority() {
+    auto store = make_store_with_keys();
+    auto codec = std::make_shared<FakeWireCodec>();
+    auto transport = std::make_shared<FakeTransport>();
+    auto cfg = make_enabled_config();
+    cfg.gemini_enabled = false;
+    cfg.require_authority_binding = true;
+    cfg.bound_model_id = "gpt-4o-mini";
+    ProviderRuntimeCoordinator rt(store, codec, transport, cfg);
+    REQUIRE(rt.update_host_context(valid_ctx()));
+    auto req = make_req(pw::ProviderKind::OpenAiCompatible, 1U);
+    REQUIRE(rt.execute(req).error == RuntimeError::InvalidRequest);
+    req.authority = rt.current_authority_stamp();
+    auto wrong_model = req;
+    wrong_model.model_id = "other-model";
+    REQUIRE(rt.execute(wrong_model).error == RuntimeError::InvalidModelId);
+    auto context_req = req;
+    context_req.include_context = true;
+    context_req.minimal_context = "synthetic";
+    REQUIRE(rt.execute(context_req).error == RuntimeError::InvalidContext);
+    auto wrong_provider = req;
+    wrong_provider.provider = pw::ProviderKind::Gemini;
+    REQUIRE(rt.execute(wrong_provider).error == RuntimeError::ProviderDisabled);
+    auto wrong_instance = req;
+    ++wrong_instance.authority.instance_id;
+    REQUIRE(rt.execute(wrong_instance).error == RuntimeError::StaleResultDropped);
+    auto wrong_context = req;
+    ++wrong_context.authority.context_generation;
+    REQUIRE(rt.execute(wrong_context).error == RuntimeError::StaleResultDropped);
+    // Even a valid request and valid unchanged provider/model must be rejected
+    // when authority advanced before execution. No budget or transport call.
+    REQUIRE(rt.update_config(cfg));
+    REQUIRE(rt.execute(req).error == RuntimeError::ConfigChangedDropped);
+    REQUIRE(rt.total_requests_count() == 0 && transport->calls == 0);
+    req.authority = rt.current_authority_stamp();
+    auto result = rt.execute(req);
+    REQUIRE(result.ok && transport->calls == 1 && rt.total_requests_count() == 1);
+    REQUIRE(rt.can_display_result(result, detail::steady_now_ms()));
+    REQUIRE(rt.update_host_context(valid_ctx())); // exact same context, newer generation
+    req.request_seq = 2U;
+    req.request_id = "req_2";
+    REQUIRE(rt.execute(req).error == RuntimeError::StaleResultDropped);
+    REQUIRE(!rt.can_display_result(result, detail::steady_now_ms()));
+    cfg.gemini_enabled = true;
+    REQUIRE(!rt.update_config(cfg)); // ambiguous provider selection is invalid
+    REQUIRE(rt.total_requests_count() == 1 && transport->calls == 1);
+
+    cfg.openai_enabled = false;
+    cfg.bound_model_id = "gemini-2.5-flash"; // canonical single segment
+    REQUIRE(rt.update_config(cfg));
+    auto gem = make_req(pw::ProviderKind::Gemini, 2U);
+    gem.authority = rt.current_authority_stamp();
+    REQUIRE(rt.execute(gem).ok);
+    REQUIRE(transport->last_path == "/v1beta/models/gemini-2.5-flash:generateContent");
+}
+
+void test_trusted_settings_worker_config() {
+    namespace as = hagemi::app_settings;
+    as::AppSettings s;
+    auto cfg = hagemi::ai::make_bound_worker_config(s);
+    REQUIRE(!cfg.enabled && cfg.require_authority_binding);
+    s.ai_features_enabled = true;
+    s.cloud_calls_enabled = true;
+    s.provider = as::ProviderChoice::GeminiApi;
+    s.model_id = "models/gemini-2.5-flash";
+    cfg = hagemi::ai::make_bound_worker_config(s);
+    REQUIRE(cfg.enabled && cfg.require_authority_binding &&
+            cfg.gemini_enabled && !cfg.openai_enabled && cfg.bound_model_id == "gemini-2.5-flash");
+    s.model_id = "models/../invalid";
+    cfg = hagemi::ai::make_bound_worker_config(s);
+    REQUIRE(!cfg.enabled && cfg.bound_model_id.empty() && !cfg.gemini_enabled);
+    s.provider = as::ProviderChoice::OpenAiCompat;
+    s.model_id = "gpt-4o-mini";
+    cfg = hagemi::ai::make_bound_worker_config(s);
+    REQUIRE(cfg.enabled && cfg.openai_enabled && !cfg.gemini_enabled && cfg.bound_model_id == "gpt-4o-mini");
+    s.ai_features_enabled = false;
+    REQUIRE(!hagemi::ai::make_bound_worker_config(s).enabled);
+}
+
 }  // namespace
 
 int main() {
@@ -506,6 +586,8 @@ int main() {
     test_rejected_requests_do_not_consume_session_slots();
     test_scoped_keys_non_resetting_budget_and_mismatch();
     test_remaining_deadline_and_concurrency();
+    test_bound_worker_authority();
+    test_trusted_settings_worker_config();
     std::printf("test_provider_runtime: ALL CHECKS PASSED (Release-safe REQUIRE)\n");
     return 0;
 }

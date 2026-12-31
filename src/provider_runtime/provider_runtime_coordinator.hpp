@@ -107,6 +107,18 @@ public:
         return context_gen_;
     }
 
+    // Obtain all three authority fields under one lock. Callers bind the
+    // exact stamp to the request before releasing their trusted settings/focus
+    // transaction. Admission re-checks it under the same runtime mutex.
+    RuntimeAuthorityStamp current_authority_stamp() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (exhausted_ || instance_id_ == 0 || !config_valid_ || !config_.enabled ||
+            !host_ctx_.valid_focus || host_ctx_.session_id == 0 ||
+            host_ctx_.context_auth != provider_wire::ContextAuthState::AuthorizedMinimal)
+            return {};
+        return {instance_id_, config_gen_, context_gen_};
+    }
+
     std::size_t in_flight_count() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return in_flight_;
@@ -265,6 +277,27 @@ public:
                 result.set_error(RuntimeError::DisabledByDefault);
                 return result;
             }
+            if (config_.require_authority_binding || !req.authority.empty()) {
+                if (!req.authority.complete()) {
+                    result.set_error(RuntimeError::InvalidRequest);
+                    return result;
+                }
+                if (req.authority.instance_id != instance_id_ ||
+                    req.authority.context_generation != admitted_ctx_gen) {
+                    result.set_error(RuntimeError::StaleResultDropped);
+                    return result;
+                }
+                if (req.authority.config_generation != admitted_cfg_gen) {
+                    result.set_error(RuntimeError::ConfigChangedDropped);
+                    return result;
+                }
+            }
+            // This first authoritative Worker path is deliberately pinyin-only.
+            // UI preferences alone do not grant consent to read surrounding text.
+            if (config_.require_authority_binding && (req.include_context || !req.minimal_context.empty())) {
+                result.set_error(RuntimeError::InvalidContext);
+                return result;
+            }
             if (req.provider == provider_wire::ProviderKind::OpenAiCompatible) {
                 if (!config_.openai_enabled) {
                     result.set_error(RuntimeError::ProviderDisabled);
@@ -328,6 +361,11 @@ public:
                 }
             } else {
                 normalized_model_id = req.model_id;
+            }
+
+            if (config_.require_authority_binding && normalized_model_id != config_.bound_model_id) {
+                result.set_error(RuntimeError::InvalidModelId);
+                return result;
             }
 
             provider_wire::WireRequestInput pre_in;

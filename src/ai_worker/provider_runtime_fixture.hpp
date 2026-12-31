@@ -2,6 +2,7 @@
 // contains no network transport or platform credential access.
 #pragma once
 #include "provider_runtime/provider_runtime_coordinator.hpp"
+#include "ai_worker/provider_worker_config.hpp"
 #include "provider_wire/provider_wire_adapter.hpp"
 #include "config_store/in_memory_config_store.hpp"
 #include "app_settings/app_settings_store.hpp"
@@ -86,23 +87,31 @@ inline std::vector<std::string> suggest(const std::string& id, std::uint64_t seq
                                         const settings::AppSettingsStore* configured = nullptr,
                                         unsigned* calls = nullptr) {
     if (seq == 0U || epoch == 0U || !pw::is_valid_ascii_pinyin(pinyin)) return {};
-    bool gemini = pinyin == "ai"; // compatibility selector for the legacy hosted native fixture
-    std::string model = gemini ? "fixture-gemini" : "fixture-openai";
+    settings::AppSettings authority;
     if (configured) {
         const auto loaded = configured->load();
-        if (!loaded.ok() || !loaded.settings.effective_cloud_calls()) return {};
-        gemini = loaded.settings.provider == settings::ProviderChoice::GeminiApi;
-        model = loaded.settings.model_id;
-        // Only known synthetic model profiles are valid for this fixture.
-        // The selected provider comes from the decoded settings, not the pinyin.
-        if (gemini) {
-            std::string normalized;
-            if (!pr::normalize_gemini_model_id(model, normalized) ||
-                normalized != "fixture-gemini") return {};
-        } else if (loaded.settings.provider != settings::ProviderChoice::OpenAiCompat ||
-                   model != "fixture-openai") return {};
-        // Configuration preferences do not authorize reading any surrounding text.
+        if (!loaded.ok()) return {};
+        authority = loaded.settings;
+    } else {
+        // Compatibility-only synthetic authority, never a production selector.
+        authority.ai_features_enabled = true;
+        authority.cloud_calls_enabled = true;
+        const bool use_gemini = pinyin == "ai";
+        authority.provider = use_gemini ? settings::ProviderChoice::GeminiApi
+                                       : settings::ProviderChoice::OpenAiCompat;
+        authority.model_id = use_gemini ? "fixture-gemini" : "fixture-openai";
     }
+    pr::RuntimeLimits limits;
+    limits.max_requests_per_session = 1;
+    limits.max_total_requests = 1;
+    limits.timeout_ms = 300;
+    limits.candidate_ttl_ms = 250;
+    const auto config = make_bound_worker_config(authority, limits);
+    if (!config.enabled) return {};
+    const bool gemini = config.gemini_enabled;
+    const auto& model = config.bound_model_id;
+    if (model != (gemini ? "fixture-gemini" : "fixture-openai")) return {};
+    // Configuration preferences do not authorize reading surrounding text.
     auto store = std::make_shared<cs::InMemoryConfigStore>();
     cs::SecretBuffer secret;
     const std::string key = gemini ? kGeminiFixtureKey : kOpenAiFixtureKey;
@@ -111,14 +120,6 @@ inline std::vector<std::string> suggest(const std::string& id, std::uint64_t seq
         store->write({gemini ? "gemini" : "openai","api_key"}, secret).status != cs::StoreStatus::Ok)
         return {};
     secret.clear();
-    pr::RuntimeConfig config;
-    config.enabled = true;  // compile-time synthetic transport only
-    config.gemini_enabled = gemini;
-    config.openai_enabled = !gemini;
-    config.limits.max_requests_per_session = 1;
-    config.limits.max_total_requests = 1;
-    config.limits.timeout_ms = 300;
-    config.limits.candidate_ttl_ms = 250;
     pr::ProviderRuntimeCoordinator runtime(store, std::make_shared<RealWire>(),
                                            std::make_shared<FixtureTransport>(calls), config);
     if (!runtime.update_host_context({epoch,seq,true,pw::ContextAuthState::AuthorizedMinimal})) return {};
@@ -130,6 +131,7 @@ inline std::vector<std::string> suggest(const std::string& id, std::uint64_t seq
     request.provider = gemini ? pw::ProviderKind::Gemini : pw::ProviderKind::OpenAiCompatible;
     request.model_id = model;
     request.pinyin = pinyin;
+    request.authority = runtime.current_authority_stamp();
     const auto result = runtime.execute(request);
     return runtime.can_display_result(result, pr::detail::steady_now_ms()) ? result.candidates : std::vector<std::string>{};
 }

@@ -93,6 +93,11 @@ struct RuntimeConfig {
     bool enabled = false;
     bool openai_enabled = false;
     bool gemini_enabled = false;
+    // Production-candidate Worker requests are admitted only against one
+    // trusted provider/model and an exact generation/instance stamp. Legacy
+    // in-process synthetic model tests can retain unbound configuration.
+    bool require_authority_binding = false;
+    std::string bound_model_id;
     // Matches actual provider_wire Chat Completions contract.
     std::string openai_path = "/v1/chat/completions";
     // Strictly scoped credential keys (arbitrary service/name rejected).
@@ -113,6 +118,14 @@ inline bool is_valid_credential_key_for_provider(provider_wire::ProviderKind pro
 }
 
 inline bool validate_runtime_config(const RuntimeConfig& cfg) noexcept {
+    if (cfg.require_authority_binding && cfg.enabled) {
+        if (cfg.openai_enabled == cfg.gemini_enabled ||
+            !provider_wire::is_valid_identifier(cfg.bound_model_id, provider_wire::WireLimits::kMaxModelIdLen) ||
+            (cfg.gemini_enabled && (!provider_wire::is_valid_gemini_model(cfg.bound_model_id) ||
+                cfg.bound_model_id.find('/') != std::string::npos))) return false;
+    } else if (!cfg.bound_model_id.empty()) {
+        return false;
+    }
     if (cfg.openai_path != "/v1/chat/completions") {
         return false;
     }
@@ -192,6 +205,18 @@ struct HostContextSnapshot {
     provider_wire::ContextAuthState context_auth = provider_wire::ContextAuthState::Unknown;
 };
 
+struct RuntimeAuthorityStamp {
+    std::uint64_t instance_id = 0;
+    std::uint64_t config_generation = 0;
+    std::uint64_t context_generation = 0;
+    bool empty() const noexcept {
+        return instance_id == 0 && config_generation == 0 && context_generation == 0;
+    }
+    bool complete() const noexcept {
+        return instance_id != 0 && config_generation != 0 && context_generation != 0;
+    }
+};
+
 struct RuntimeRequest {
     std::uint64_t session_id = 0U;
     std::uint64_t revision_id = 0U;
@@ -203,6 +228,7 @@ struct RuntimeRequest {
     bool include_context = false;
     std::string minimal_context;
     std::size_t max_output_tokens = provider_wire::WireLimits::kDefaultOutputTokens;
+    RuntimeAuthorityStamp authority;
 };
 
 struct RuntimeResult {
