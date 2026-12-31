@@ -25,6 +25,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -252,29 +253,58 @@ void EnsureNativeChineseMode(RimeApi* api, RimeSessionId session) {
   }
 }
 
-std::string NativeSimplifiedControl(RimeApi* api) {
+std::string QueryTop1(RimeApi* api, const std::string& pinyin) {
   const auto session = api->create_session();
   if (!session || !api->select_schema(session, kSchemaId)) {
-    throw std::runtime_error("Cannot initialize native simplified positive control.");
+    throw std::runtime_error("Cannot initialize simplified control session.");
   }
   EnsureNativeChineseMode(api, session);
-  for (char key : std::string("zhongguo")) {
+  for (char key : pinyin) {
     if (!api->process_key(session, key, 0)) {
-      throw std::runtime_error("Cannot type simplified positive control.");
+      api->destroy_session(session);
+      throw std::runtime_error("Cannot type simplified control: " + pinyin);
     }
   }
   RIME_STRUCT(RimeContext, context);
   if (!api->get_context(session, &context)) {
-    throw std::runtime_error("Cannot read simplified positive control.");
+    api->destroy_session(session);
+    throw std::runtime_error("Cannot read simplified control: " + pinyin);
   }
   std::string result;
   if (context.menu.num_candidates > 0 && context.menu.candidates && context.menu.candidates[0].text) {
     result = context.menu.candidates[0].text;
   }
   if (!api->free_context(&context) || !api->destroy_session(session)) {
-    throw std::runtime_error("Simplified positive control cleanup failed.");
+    throw std::runtime_error("Simplified control cleanup failed.");
   }
   return result;
+}
+
+std::size_t VerifyDemotionControls(RimeApi* api) {
+  // Representative controls across chapter_noise, web_noise, variant_archaic,
+  // geo_archaic, fragment_noise, archaic_rare, and polyphone_fix.
+  const std::vector<std::pair<std::string, std::string>> controls = {
+      {"daode", u8"道德"},
+      {"shizhang", u8"市长"},
+      {"bazhang", u8"巴掌"},
+      {"qiwen", u8"气温"},
+      {"chongwen", u8"重温"},
+      {"chongzuo", u8"重做"},
+      {"jiujie", u8"纠结"},
+      {"shimo", u8"石墨"},
+      {"yiye", u8"一夜"},
+      {"hangyun", u8"航运"},
+      {"pianzhang", u8"篇章"},
+      {"deli", u8"得力"},
+  };
+  for (const auto& [pinyin, expected] : controls) {
+    const std::string actual = QueryTop1(api, pinyin);
+    if (actual != expected) {
+      throw std::runtime_error("Demotion control failed for '" + pinyin +
+                               "': expected '" + expected + "', got '" + actual + "'");
+    }
+  }
+  return controls.size();
 }
 
 }  // namespace
@@ -386,10 +416,11 @@ int wmain(int argc, wchar_t* argv[]) {
     if (deployed_bytes < seed_bytes) throw std::runtime_error("Deployment footprint underflow.");
     const auto generated_bytes = deployed_bytes - seed_bytes;
 
-    if (NativeSimplifiedControl(rime) != u8"中国") {
+    if (QueryTop1(rime, "zhongguo") != u8"中国") {
       throw std::runtime_error("Native simplified Chinese positive control failed.");
     }
-    std::cerr << "CONTROL deploy_success=1 native_zh_hans=1\n";
+    const std::size_t demotions_verified = VerifyDemotionControls(rime);
+    std::cerr << "CONTROL deploy_success=1 native_zh_hans=1 demotions_verified=" << demotions_verified << "\n";
 
     std::cout << "id\tcategory\texpected_word\trank\ttop1\n";
     std::map<std::string, CategoryStats> stats;

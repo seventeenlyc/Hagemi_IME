@@ -7,6 +7,7 @@ Independent Slice 1 candidate for moving the default Chinese base from `rime-lun
 - **Word-level simplified grammar model**: `lotem/rime-octagram-data` (`master @ 97064b16...` `grammar.yaml` + `hans @ f8ce3b53...` `zh-hans-t-essay-bgw.gram`, 40,925,228 B, **LGPL-3.0**), paired with the already bundled `lotem/librime-octagram @ 57d18b9` plugin in pinned `librime 1.19.0`.
 - **Shared support assets**: pinned `rime/rime-prelude` (`default.yaml`, `key_bindings.yaml`, `punctuation.yaml`, `symbols.yaml`) and `rime/rime-stroke` (`stroke.dict.yaml`, `stroke.schema.yaml`), matching `native-dependencies.lock.json` commits and blob hashes.
 - **Curated modern increment**: reuses the already reviewed 225 entries in `data/dicts/curated/{modern_general,modern_tech}.tsv`, filtering exact word texts already present in `pinyin_simp.dict.yaml` or `essay-zh-hans.txt` into an independent `hagemi_modern_curated.dict.yaml` pack.
+- **Curated weight demotions**: `data/dicts/curated/weight_demotions.tsv` (128 reviewed entries across chapter/web noise, archaic variants, historical/county place names, broken fragments, rare/archaic terms, and auto-encoded polyphone misfires) written into GPL-3.0 `hagemi_pinyin_simp.dict.yaml` so `librime` `EntryCollector::collection` overrides `essay-zh-hans.txt` weights without mutating any upstream file.
 
 ## Design Boundaries
 

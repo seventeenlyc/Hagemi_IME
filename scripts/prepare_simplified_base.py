@@ -56,6 +56,17 @@ CURATED_PINS: dict[str, tuple[str, int]] = {
     "modern_general.tsv": ("adf13f77932371a268941e2d6ea4ffde69927a93a6e5d110eebc7fff2e8dc83d", 90),
     "modern_tech.tsv": ("f4edb4d8e8ee403fb860eaa64ce8b8c4088f5b2e0acb5805dce74fe8724ee5c1", 135),
 }
+DEMOTIONS_FILENAME = "weight_demotions.tsv"
+DEMOTIONS_PIN: tuple[str, int] = ("aa18c7ce580971d54a8479c24196cf62e2a90527a3400da1b29f83a118f70f2a", 128)
+ALLOWED_DEMOTION_CATEGORIES = frozenset({
+    "chapter_noise",
+    "web_noise",
+    "variant_archaic",
+    "geo_archaic",
+    "fragment_noise",
+    "archaic_rare",
+    "polyphone_fix",
+})
 
 PRELUDE_DEFAULT_BLOB = "b8d53af25d9fbc088ee1d4b780b7e6fafe3e6aa9"
 PRELUDE_DEFAULT_SIZE = 1932
@@ -473,22 +484,86 @@ def verify_staged_upstream_dir(upstream_dir: Path, lock: dict[str, Any]) -> dict
     return observed
 
 
-def collect_simplified_base_words(pinyin_simp_dict_bytes: bytes, essay_hans_bytes: bytes) -> set[str]:
-    """Collect exact existing simplified word texts from pinyin_simp.dict.yaml and essay-zh-hans.txt."""
+def parse_simplified_base_vocab(
+    pinyin_simp_dict_bytes: bytes,
+    essay_hans_bytes: bytes,
+) -> tuple[set[str], dict[str, int]]:
+    """Parse exact word sets from pinyin_simp.dict.yaml and word->weight map from essay-zh-hans.txt."""
     dict_lines = pinyin_simp_dict_bytes.decode("utf-8-sig", errors="strict").splitlines()
     end = [i for i, line in enumerate(dict_lines) if line.strip() == "..."]
     require(len(end) == 1, "unexpected pinyin_simp.dict.yaml header delimiter")
     require(any(line.strip() == "name: pinyin_simp" for line in dict_lines[:end[0]]),
             "unexpected pinyin_simp.dict.yaml name header")
-    words: set[str] = set()
-    for source in (dict_lines[end[0] + 1:], essay_hans_bytes.decode("utf-8-sig", errors="strict").splitlines()):
-        for line in source:
-            if line and not line.startswith("#"):
-                word = line.split("\t", 1)[0].strip()
-                if word:
-                    words.add(word)
-    require(len(words) > 0, "empty simplified base vocabulary")
-    return words
+    ps_words: set[str] = set()
+    for line in dict_lines[end[0] + 1:]:
+        if line and not line.startswith("#"):
+            word = line.split("\t", 1)[0].strip()
+            if word:
+                ps_words.add(word)
+    essay_weights: dict[str, int] = {}
+    for line in essay_hans_bytes.decode("utf-8-sig", errors="strict").splitlines():
+        if line and not line.startswith("#"):
+            parts = line.split("\t")
+            word = parts[0].strip()
+            if word:
+                wt = int(parts[1]) if len(parts) >= 2 and parts[1].strip().isdigit() else 0
+                prev = essay_weights.get(word)
+                essay_weights[word] = wt if prev is None else max(prev, wt)
+    require(len(ps_words) > 0 and len(essay_weights) > 0, "empty simplified base vocabulary")
+    return ps_words, essay_weights
+
+
+def collect_simplified_base_words(pinyin_simp_dict_bytes: bytes, essay_hans_bytes: bytes) -> set[str]:
+    """Collect exact existing simplified word texts from pinyin_simp.dict.yaml and essay-zh-hans.txt."""
+    ps_words, essay_weights = parse_simplified_base_vocab(pinyin_simp_dict_bytes, essay_hans_bytes)
+    return ps_words | set(essay_weights)
+
+
+def load_weight_demotions(curated_dir: Path) -> tuple[list[tuple[str, str, int, str]], str]:
+    """Load and strictly validate curated archaic/rare weight demotion overrides."""
+    from modern_dict_build import PINYIN_SYLLABLES
+
+    curated_dir = plain_directory(Path(curated_dir))
+    expected_sha, expected_count = DEMOTIONS_PIN
+    raw = read_stable(curated_dir / DEMOTIONS_FILENAME, 1024 * 1024)
+    actual_sha = sha256_bytes(raw)
+    require(actual_sha == expected_sha and raw.endswith(b"\n") and b"\r" not in raw and not raw.startswith(b"\xef\xbb\xbf"),
+            f"demotions pin mismatch: {DEMOTIONS_FILENAME}")
+    lines = raw.decode("utf-8", errors="strict").splitlines()
+    require(len(lines) == expected_count, f"demotions row count mismatch: expected {expected_count}, got {len(lines)}")
+    rows: list[tuple[str, str, int, str]] = []
+    seen: set[str] = set()
+    for line in lines:
+        cols = line.split("\t")
+        require(len(cols) == 4, f"invalid demotions column count: {line!r}")
+        word, pinyin, weight_str, category = cols
+        syllables = pinyin.split(" ")
+        require(
+            re.fullmatch(r"[\u4e00-\u9fff]{2,8}", word) is not None
+            and len(syllables) == len(word)
+            and all(s in PINYIN_SYLLABLES for s in syllables)
+            and re.fullmatch(r"[0-9]{1,3}", weight_str) is not None
+            and 1 <= int(weight_str) <= 100
+            and category in ALLOWED_DEMOTION_CATEGORIES
+            and word not in seen,
+            f"invalid or duplicate demotion entry: {word!r}",
+        )
+        seen.add(word)
+        rows.append((word, pinyin, int(weight_str), category))
+    return rows, actual_sha
+
+
+def validate_demotions_against_upstream(
+    demotions: list[tuple[str, str, int, str]],
+    ps_words: set[str],
+    essay_weights: dict[str, int],
+) -> None:
+    """Guarantee every demotion cleanly overrides essay-zh-hans via EntryCollector::collection."""
+    for word, _pinyin, weight, _cat in demotions:
+        require(word not in ps_words, f"demotion word exists in pinyin_simp (cannot override via main table): {word}")
+        require(word in essay_weights, f"demotion word absent from essay-zh-hans: {word}")
+        require(weight < essay_weights[word],
+                f"demotion weight {weight} is not strictly lower than essay-zh-hans weight {essay_weights[word]}: {word}")
 
 
 def load_curated_entries(curated_dir: Path) -> list[tuple[str, str, int]]:
@@ -551,9 +626,11 @@ def project_simplified_default_yaml(raw_default: bytes) -> bytes:
     return projected
 
 
-def render_glue_dict_yaml() -> bytes:
-    return (
+def render_glue_dict_yaml(demotions: list[tuple[str, str, int, str]] = ()) -> bytes:
+    header = (
         "# Hagemi_IME native simplified Chinese base dictionary (GPL-3.0 glue over pinned upstream assets)\n"
+        "# Main-table demotion entries override essay-zh-hans weights via librime EntryCollector::collection\n"
+        "# without modifying any upstream file.\n"
         "---\n"
         f"name: {DICT_NAME}\n"
         'version: "0.1.0-candidate"\n'
@@ -563,7 +640,12 @@ def render_glue_dict_yaml() -> bytes:
         "import_tables:\n"
         "  - pinyin_simp\n"
         "...\n"
-    ).encode("utf-8")
+    )
+    body = "".join(
+        f"{word}\t{pinyin}\t{weight}\n"
+        for word, pinyin, weight, _cat in sorted(demotions, key=lambda r: (r[0], r[1]))
+    )
+    return (header + body).encode("utf-8")
 
 
 def render_glue_schema_yaml(grammar_model: dict[str, Any], *, include_pack: bool = False) -> bytes:
@@ -683,6 +765,7 @@ def stage_simplified_candidate(
     include_pack_in_schema: bool = False,
     write_pack_file: bool = True,
     verify_upstream_pins: bool = True,
+    demotions_override: list[tuple[str, str, int, str]] | None = None,
 ) -> dict[str, Any]:
     """Assemble an isolated simplified Rime shared-data directory from verified inputs."""
     validate_lock_schema(lock)
@@ -718,10 +801,25 @@ def stage_simplified_candidate(
     projected_default = project_simplified_default_yaml(default_bytes)
 
     curated_rows = load_curated_entries(curated_dir)
-    base_words = collect_simplified_base_words(dict_bytes, essay_bytes)
+    ps_words, essay_weights = parse_simplified_base_vocab(dict_bytes, essay_bytes)
+    base_words = ps_words | set(essay_weights)
     pack_bytes, included_rows, skipped_words = build_curated_pack_for_simplified(curated_rows, base_words)
 
-    glue_dict = render_glue_dict_yaml()
+    if demotions_override is not None:
+        demotions = demotions_override
+        demotions_sha = sha256_bytes(
+            "".join(f"{w}\t{p}\t{n}\t{c}\n" for w, p, n, c in demotions).encode("utf-8")
+        )
+        validate_demotions_against_upstream(demotions, ps_words, essay_weights)
+    else:
+        demotions, demotions_sha = load_weight_demotions(curated_dir)
+        if verify_upstream_pins:
+            validate_demotions_against_upstream(demotions, ps_words, essay_weights)
+
+    require({w for w, _, _, _ in demotions}.isdisjoint({w for w, _, _ in curated_rows}),
+            "weight demotion overlaps curated modern word")
+
+    glue_dict = render_glue_dict_yaml(demotions)
     glue_schema = render_glue_schema_yaml(lock["grammar_model"], include_pack=include_pack_in_schema)
 
     output_dir.mkdir(exist_ok=False)
@@ -775,6 +873,8 @@ def stage_simplified_candidate(
         "curated_included": len(included_rows),
         "curated_exact_text_skipped": len(skipped_words),
         "skipped_words": skipped_words,
+        "demotion_count": len(demotions),
+        "demotions_sha256": demotions_sha,
         "pack_sha256": sha256_bytes(pack_bytes) if write_pack_file else None,
         "pack_bytes": len(pack_bytes) if write_pack_file else 0,
         "schema_sha256": written[f"{SCHEMA_ID}.schema.yaml"][1],

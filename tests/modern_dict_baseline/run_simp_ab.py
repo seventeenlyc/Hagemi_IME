@@ -117,8 +117,8 @@ def parse_simp_report(raw: bytes, machine_logs: bytes, cases: list[dict[str, str
         counts["top10"] += rank > 0
 
     logs = machine_logs.decode("utf-8", errors="replace").splitlines()
-    require(logs.count("CONTROL deploy_success=1 native_zh_hans=1") == 1,
-            "Missing native simplified Chinese positive control")
+    require(logs.count("CONTROL deploy_success=1 native_zh_hans=1 demotions_verified=12") == 1,
+            "Missing native simplified Chinese or 12-case demotion positive control")
     metrics = [
         re.fullmatch(
             r"METRIC deploy_ms=(\d+) generated_bytes=(\d+) schema=" + re.escape(SCHEMA_ID) + r" cases=(\d+)",
@@ -267,6 +267,9 @@ def main() -> None:
         "curated_total": pack_stage["curated_total"],
         "curated_included": pack_stage["curated_included"],
         "curated_exact_text_skipped": pack_stage["curated_exact_text_skipped"],
+        "demotion_count": pack_stage["demotion_count"],
+        "demotions_sha256": pack_stage["demotions_sha256"],
+        "demotions_controls_verified": 12,
         "skipped_words": pack_stage["skipped_words"],
         "base_arm": base_report,
         "pack_arm": pack_report,

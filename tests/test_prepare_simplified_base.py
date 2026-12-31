@@ -152,6 +152,9 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
             dict_text = (out_base / "hagemi_pinyin_simp.dict.yaml").read_text(encoding="utf-8")
             self.assertIn("vocabulary: essay-zh-hans", dict_text)
             self.assertIn("- pinyin_simp", dict_text)
+            self.assertIn("崇左\tchong zuo\t30", dict_text)
+            self.assertIn("十章\tshi zhang\t5", dict_text)
+            self.assertEqual(rep_base["demotion_count"], 128)
 
             default_text = (out_base / "default.yaml").read_text(encoding="utf-8")
             self.assertIn("- schema: hagemi_pinyin_simp", default_text)
@@ -188,6 +191,39 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
         lock = psb.load_json_strict(psb.LOCK_PATH)
         with self.assertRaises(ValueError):
             psb.verify_grammar_yaml(b"hans:\n  grammar:\n    language: wrong-model\n", lock["grammar_model"])
+
+    def test_demotions_validation_and_negative_guards(self) -> None:
+        demotions, digest = psb.load_weight_demotions(ROOT / "data" / "dicts" / "curated")
+        self.assertEqual(len(demotions), 128)
+        self.assertEqual(digest, psb.DEMOTIONS_PIN[0])
+
+        # Valid override: absent from pinyin_simp, present in essay-zh-hans with higher weight.
+        psb.validate_demotions_against_upstream(
+            [("崇左", "chong zuo", 30, "geo_archaic")],
+            {"中国", "重做"},
+            {"崇左": 677},
+        )
+        # Reject word already in pinyin_simp.
+        with self.assertRaises(ValueError):
+            psb.validate_demotions_against_upstream(
+                [("重做", "chong zuo", 30, "geo_archaic")],
+                {"中国", "重做"},
+                {"重做": 165},
+            )
+        # Reject word missing from essay-zh-hans.
+        with self.assertRaises(ValueError):
+            psb.validate_demotions_against_upstream(
+                [("崇左", "chong zuo", 30, "geo_archaic")],
+                {"中国"},
+                {"其他": 500},
+            )
+        # Reject non-demoting weight (>= essay weight).
+        with self.assertRaises(ValueError):
+            psb.validate_demotions_against_upstream(
+                [("崇左", "chong zuo", 677, "geo_archaic")],
+                {"中国"},
+                {"崇左": 677},
+            )
 
 
 if __name__ == "__main__":

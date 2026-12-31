@@ -16,7 +16,7 @@ BASE_LOG = (
     "I20261231 12:00:01.000000 1000 octagram.cc:29] use grammar: zh-hans-t-essay-bgw\n"
     "I20261231 12:00:01.100000 1000 gram_db.cc:14] loading gram db: C:\\tmp\\shared\\zh-hans-t-essay-bgw.gram\n"
     "I20261231 12:00:01.200000 1000 gram_db.cc:44] found double array image of size 40920000.\n"
-    "CONTROL deploy_success=1 native_zh_hans=1\n"
+    "CONTROL deploy_success=1 native_zh_hans=1 demotions_verified=12\n"
     "METRIC deploy_ms=420 generated_bytes=1234567 schema=hagemi_pinyin_simp cases=2\n"
     "SUMMARY category=common_legacy total=1 top1=1 top10=1\n"
     "SUMMARY category=tech_modern total=1 top1=1 top10=1\n"
@@ -29,7 +29,7 @@ PACK_LOG = (
     "I20261231 12:00:01.000000 1000 octagram.cc:29] use grammar: zh-hans-t-essay-bgw\n"
     "I20261231 12:00:01.100000 1000 gram_db.cc:14] loading gram db: C:\\tmp\\shared\\zh-hans-t-essay-bgw.gram\n"
     "I20261231 12:00:01.200000 1000 gram_db.cc:44] found double array image of size 40920000.\n"
-    "CONTROL deploy_success=1 native_zh_hans=1\n"
+    "CONTROL deploy_success=1 native_zh_hans=1 demotions_verified=12\n"
     "METRIC deploy_ms=450 generated_bytes=1245678 schema=hagemi_pinyin_simp cases=2\n"
     "SUMMARY category=common_legacy total=1 top1=1 top10=1\n"
     "SUMMARY category=tech_modern total=1 top1=1 top10=1\n"
@@ -99,6 +99,8 @@ class TestSimpABContract(unittest.TestCase):
             rsa.parse_simp_report(SAMPLE_TSV, m.replace(b"schema=hagemi_pinyin_simp", b"schema=luna_pinyin"), SAMPLE_CASES)
         with self.assertRaises(ValueError):
             rsa.parse_simp_report(SAMPLE_TSV, m.replace(b"native_zh_hans=1", b"zh_hans_conversion=1"), SAMPLE_CASES)
+        with self.assertRaises(ValueError):
+            rsa.parse_simp_report(SAMPLE_TSV, m.replace(b"demotions_verified=12", b"demotions_verified=11"), SAMPLE_CASES)
 
 
 if __name__ == "__main__":
