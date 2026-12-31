@@ -92,8 +92,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     env:
-      BASE_SHA: b7e5eeaae721dbf85fc045feedec6fe3d499d24a18d538d3c87ed52585252f90
-      PREVIEW_SHA256: 7ee9c19e06bb908fcbe190eebe9a9f8de38a4ba1fdff9c25a19e01723d84fe58
+      BASE_SHA: b4d3b6841a40a8241d2e8f8bbd55d64371a022479a0632ee80163b4a1c9f51f1
+      PREVIEW_SHA256: 800e5551f185bd65a0f49ca27fc257c3985b34118a41edba529aacb2c16f96fa
     steps:
       - name: Checkout review commit and pinned runtime source commit
         shell: bash
@@ -118,8 +118,8 @@ jobs:
       - name: Download independently verified native preview artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: preview-b7e5eeaae721dbf85fc045feedec6fe3d499d24a18d538d3c87ed52585252f90
-          run-id: 52840291447
+          name: preview-b4d3b6841a40a8241d2e8f8bbd55d64371a022479a0632ee80163b4a1c9f51f1
+          run-id: 52928389363
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/hagemi-preview-archive
       - name: Build native MSI Custom Action DLL and user-session launcher (x64 /MT)
@@ -144,7 +144,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $env:RUNNER_TEMP 'hagemi-preview-archive/HagemiIME-preview-b7e5eeaae721-windows-x86-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'hagemi-preview-archive/HagemiIME-preview-b4d3b6841a40-windows-x86-x64.zip'
           if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:PREVIEW_SHA256) {
             throw 'Pinned preview ZIP SHA-256 mismatch'
           }
