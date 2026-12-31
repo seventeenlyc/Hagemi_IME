@@ -83,7 +83,7 @@ struct LiveBoundsSax:pw::detail::StrictBoundsSax {
     }
 };
 inline bool parse(const std::string& raw,nlohmann::json& root){
-    if(raw.empty()||raw.size()>kMaxJsonBytes)return false;
+    if(raw.empty()||raw.size()>kMaxJsonBytes||raw.find('\0')!=std::string::npos)return false;
     LiveBoundsSax sax;
     if(!nlohmann::json::sax_parse(raw,&sax)||sax.error!=pw::WireError::Ok)return false;
     root=nlohmann::json::parse(raw,nullptr,false);

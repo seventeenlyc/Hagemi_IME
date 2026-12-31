@@ -103,6 +103,12 @@ public:
             (phase_!=LivePhase::Receiving&&phase_!=LivePhase::InterruptedAwaitEnd)){
             terminate_locked();return LiveStatus::OutOfOrder;
         }
+        // Count all valid received audio, even data discarded after interruption.
+        // This is the session receive budget, separate from the playback queue.
+        if(e.pcm.size()>kMaxPlaybackSessionBytes-total_bytes_){
+            terminate_locked();return LiveStatus::OverBudget;
+        }
+        total_bytes_+=e.pcm.size();
         // Discard all queued and outstanding PCM on interruption. Old
         // generation tickets can never be used or acknowledged afterwards.
         if(e.interrupted){
@@ -114,10 +120,9 @@ public:
             if(e.turn_complete)phase_=LivePhase::Ready;
             return LiveStatus::Interrupted; // discard late PCM, no playback
         }
-        if(generation_complete_&&!e.pcm.empty()){terminate_locked();return LiveStatus::OutOfOrder;}
+        if(generation_complete_&&(!e.pcm.empty()||e.generation_complete)){terminate_locked();return LiveStatus::OutOfOrder;}
         if(!e.pcm.empty()){
             if(e.pcm.size()>kMaxPlaybackQueueBytes-queued_bytes_||
-                e.pcm.size()>kMaxPlaybackSessionBytes-total_bytes_||
                 queue_.size()+(outstanding_?1U:0U)>=kMaxPlaybackChunks||
                 sequence_==std::numeric_limits<std::uint64_t>::max()){
                 terminate_locked();return LiveStatus::OverBudget;
@@ -125,7 +130,7 @@ public:
             const auto bytes=e.pcm.size();
             try{queue_.push_back(PlaybackTicket{active_,generation_,++sequence_,std::move(e.pcm)});}
             catch(...){terminate_locked();return LiveStatus::Rejected;}
-            queued_bytes_+=bytes;total_bytes_+=bytes;
+            queued_bytes_+=bytes;
         }
         if(e.generation_complete)generation_complete_=true;
         if(e.turn_complete)phase_=LivePhase::Ready;

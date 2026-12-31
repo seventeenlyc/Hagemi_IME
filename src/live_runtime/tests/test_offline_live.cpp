@@ -36,6 +36,10 @@ static void codec(){
     auto e=parse_server_message(audio);
     REQUIRE(e.kind==EventKind::Content&&e.pcm==std::vector<std::uint8_t>({1,2,3,4}));
     REQUIRE(parse_server_message(done).turn_complete);
+    auto nul=std::string(ack);nul.push_back('\0');nul+="{}";
+    REQUIRE(parse_server_message(nul).kind==EventKind::Invalid);
+    nul=audio;nul.push_back('\0');nul+="{}";
+    REQUIRE(parse_server_message(nul).kind==EventKind::Invalid);
     REQUIRE(parse_server_message(R"({"usageMetadata":{"totalTokenCount":5}})").kind==EventKind::Usage);
     REQUIRE(parse_server_message(R"({"goAway":{"timeLeft":"10s"}})").kind==EventKind::GoAway);
     for(const auto* bad:{
@@ -103,7 +107,31 @@ static void bounds(){
     REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
     turn(s,h,1,wire);gen=s.current_generation();
     REQUIRE(s.server_message(h,gen,audio)==LiveStatus::Ok);
-    REQUIRE(s.server_message(h,gen,R"({"toolCall":{}})")==LiveStatus::Rejected);
+    auto nul=std::string(audio);nul.push_back('\0');nul+="{}";
+    const auto outstanding=s.take_playback(h);REQUIRE(outstanding&&s.can_play(*outstanding));
+    REQUIRE(s.server_message(h,gen,nul)==LiveStatus::Rejected&&!s.can_play(*outstanding));
     REQUIRE(!s.take_playback(h)&&s.phase()==LivePhase::Closed);
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
+    turn(s,h,1,wire);gen=s.current_generation();
+    REQUIRE(s.server_message(h,gen,R"({"serverContent":{"interrupted":true}})")==LiveStatus::Interrupted);
+    for(unsigned i=0;i<100;++i)REQUIRE(s.server_message(h,gen,max_chunk)==LiveStatus::Interrupted);
+    REQUIRE(s.server_message(h,gen,max_chunk)==LiveStatus::OverBudget&&s.phase()==LivePhase::Closed);
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
+    turn(s,h,1,wire);gen=s.current_generation();
+    REQUIRE(s.server_message(h,gen,R"({"serverContent":{"generationComplete":true}})")==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,gen,R"({"serverContent":{"generationComplete":true}})")==LiveStatus::OutOfOrder);
+    REQUIRE(s.phase()==LivePhase::Closed);
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
+    turn(s,h,1,wire);gen=s.current_generation();
+    REQUIRE(s.server_message(h,gen,audio)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,gen,done)==LiveStatus::Ok);
+    REQUIRE(s.begin_turn(h,wire)==LiveStatus::Busy);
+    const auto pending=s.take_playback(h);REQUIRE(pending);
+    REQUIRE(s.begin_turn(h,wire)==LiveStatus::Busy);
+    REQUIRE(s.acknowledge_playback(*pending));
+    REQUIRE(s.begin_turn(h,wire)==LiveStatus::Ok);
 }
 int main(){codec();lifecycle();bounds();std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}
