@@ -1,0 +1,159 @@
+name: IME Settings Center & Real-Rime Verification CI
+on:
+  push:
+    branches: ["main", "ai/HAGEMI-IME-111-IME-SETTINGS"]
+    paths:
+      - "src/ime_settings/**"
+      - "native/settings_app/**"
+      - "tests/modern_dict_baseline/settings_rime_probe.cpp"
+      - "tests/modern_dict_baseline/CMakeLists.txt"
+      - "docs/IME_SETTINGS_CENTER.md"
+      - ".github/workflows/ime-settings-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/ime_settings/**"
+      - "native/settings_app/**"
+      - "tests/modern_dict_baseline/settings_rime_probe.cpp"
+      - "tests/modern_dict_baseline/CMakeLists.txt"
+      - "docs/IME_SETTINGS_CENTER.md"
+      - ".github/workflows/ime-settings-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-and-ui-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build and test src/ime_settings (Debug & Release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S src/ime_settings -B build-ime-settings-dbg -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build-ime-settings-dbg --config Debug --parallel 2
+          ctest --test-dir build-ime-settings-dbg -C Debug --output-on-failure --no-tests=error
+
+          cmake -S src/ime_settings -B build-ime-settings-rel -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-ime-settings-rel --config Release --parallel 2
+          ctest --test-dir build-ime-settings-rel -C Release --output-on-failure --no-tests=error
+      - name: Build native Windows HagemiIME-Settings.exe (x64 /MT /W4)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S native/settings_app -B build-settings-app -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Settings app configure failed' }
+          cmake --build build-settings-app --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Settings app build failed' }
+          $exe = Get-Item -LiteralPath 'build-settings-app/Release/HagemiIME-Settings.exe'
+          Write-Host "Built $($exe.FullName) ($($exe.Length) bytes)"
+
+  hosted-real-rime-settings-verify:
+    needs: core-and-ui-build
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact revision (SHA-256-aware)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256
+          elif [ "${#GITHUB_SHA}" -eq 40 ]; then
+            git init --object-format=sha1
+          else
+            echo "Unsupported Git object ID length" >&2; exit 1
+          fi
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Download and verify pinned librime 1.19.0 x64 binary archive
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $rimeStage = Join-Path $env:RUNNER_TEMP 'hagemi-settings-librime'
+          New-Item -ItemType Directory -Path $rimeStage -Force | Out-Null
+          $env:HAGEMI_RIME_STAGE = $rimeStage
+          @'
+          import hashlib, json, os, pathlib, subprocess, urllib.request
+          lock = json.loads(pathlib.Path("native-dependencies.lock.json").read_text(encoding="utf-8"))
+          entry = next(a for a in lock["archives"] if a["name"] == "rime-1.19.0-Windows-msvc-x64.7z")
+          stage = pathlib.Path(os.environ["HAGEMI_RIME_STAGE"])
+          archive = stage / entry["name"]
+          req = urllib.request.Request(entry["url"], headers={"User-Agent": "Hagemi-IME-CI"})
+          with urllib.request.urlopen(req, timeout=120) as resp, archive.open("xb") as out:
+              out.write(resp.read())
+          raw = archive.read_bytes()
+          if len(raw) != entry["size"] or hashlib.sha256(raw).hexdigest() != entry["digest"]:
+              raise ValueError("pinned librime archive size or sha256 mismatch")
+          out_dir = stage / "extracted"
+          out_dir.mkdir()
+          subprocess.run(["7z", "x", str(archive), f"-o{out_dir}", "-y"], check=True)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned librime fetch failed' }
+      - name: Stage simplified base + SCOWL English shared data and run real-librime settings probe
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rimeExtracted = Join-Path $env:RUNNER_TEMP 'hagemi-settings-librime\extracted'
+          $upDir = Join-Path $env:RUNNER_TEMP 'hagemi-settings-upstream'
+          $sharedDir = Join-Path $env:RUNNER_TEMP 'hagemi-settings-shared'
+          $enUp = Join-Path $env:RUNNER_TEMP 'hagemi-settings-scowl'
+          $enOut = Join-Path $env:RUNNER_TEMP 'hagemi-settings-english'
+
+          python scripts/prepare_simplified_base.py --fetch-upstream $upDir
+          if ($LASTEXITCODE -ne 0) { throw 'Simplified fetch failed' }
+          python scripts/prepare_simplified_base.py --stage-candidate --upstream-dir $upDir --output-dir $sharedDir --include-pack-in-schema --include-english --correction-profile smart
+          if ($LASTEXITCODE -ne 0) { throw 'Simplified staging failed' }
+          python scripts/prepare_english_dict.py --fetch-upstream $enUp
+          if ($LASTEXITCODE -ne 0) { throw 'SCOWL fetch failed' }
+          python scripts/prepare_english_dict.py --build --upstream-dir $enUp --output-dir $enOut
+          if ($LASTEXITCODE -ne 0) { throw 'English build failed' }
+          Copy-Item -LiteralPath (Join-Path $enOut 'hagemi_english.dict.yaml') -Destination $sharedDir
+          Copy-Item -LiteralPath (Join-Path $enOut 'hagemi_english.schema.yaml') -Destination $sharedDir
+
+          cmake -S tests/modern_dict_baseline -B build-settings-probe -G "Visual Studio 17 2022" -A x64 `
+            "-DLIBRIME_INCLUDE_DIR=$rimeExtracted/dist/include" `
+            "-DLIBRIME_LIBRARY=$rimeExtracted/dist/lib/rime.lib"
+          if ($LASTEXITCODE -ne 0) { throw 'Settings probe configure failed' }
+          cmake --build build-settings-probe --config Release --target hagemi_settings_rime_probe --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Settings probe build failed' }
+
+          $probeDir = Join-Path $env:RUNNER_TEMP 'hagemi-settings-probe-run'
+          New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
+          Copy-Item -LiteralPath 'build-settings-probe/Release/hagemi_settings_rime_probe.exe' -Destination $probeDir
+          Copy-Item -LiteralPath (Join-Path $rimeExtracted 'dist/lib/rime.dll') -Destination $probeDir
+
+          $probeExe = Join-Path $probeDir 'hagemi_settings_rime_probe.exe'
+          & $probeExe $sharedDir (Join-Path $probeDir 'user_full') --full-enabled
+          if ($LASTEXITCODE -ne 0) { throw 'Real-librime settings probe (--full-enabled) failed' }
+
+          & $probeExe $sharedDir (Join-Path $probeDir 'user_off') --toggles-off
+          if ($LASTEXITCODE -ne 0) { throw 'Real-librime settings probe (--toggles-off) failed' }
