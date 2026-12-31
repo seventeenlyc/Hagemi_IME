@@ -59,6 +59,7 @@ if ($Mode -eq 'first-run') {
     $installedData = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'HagemiIME\x64\data'
     if (Test-Path -LiteralPath (Join-Path $installedData 'hagemi_pinyin_simp.schema.yaml') -PathType Leaf) {
         foreach ($rel in @(
+            'build\weasel.yaml',
             'build\hagemi_pinyin_simp.schema.yaml',
             'build\hagemi_pinyin_simp.table.bin',
             'build\hagemi_pinyin_simp.prism.bin'
@@ -66,6 +67,18 @@ if ($Mode -eq 'first-run') {
             $p = Join-Path $rimeDir $rel
             if (-not (Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item -LiteralPath $p).Length -le 0) {
                 throw "Compiled simplified artifact missing after first-run: $rel"
+            }
+        }
+        $compiledWeasel = [IO.File]::ReadAllText((Join-Path $rimeDir 'build\weasel.yaml'), [Text.UTF8Encoding]::new($false))
+        foreach ($tok in @('hagemi_fluent_light', 'hagemi_fluent_dark', 'horizontal: true', 'inline_preedit: true')) {
+            if ($compiledWeasel -notmatch [regex]::Escape($tok)) {
+                throw "Compiled build\weasel.yaml missing Fluent horizontal UI token: $tok"
+            }
+        }
+        $compiledDefault = [IO.File]::ReadAllText((Join-Path $rimeDir 'build\default.yaml'), [Text.UTF8Encoding]::new($false))
+        foreach ($tok in @('page_size: 9', 'bracketleft', 'bracketright')) {
+            if ($compiledDefault -notmatch [regex]::Escape($tok)) {
+                throw "Compiled build\default.yaml missing paging/page_size token: $tok"
             }
         }
         if (Test-Path -LiteralPath (Join-Path $installedData 'hagemi_modern_curated.dict.yaml') -PathType Leaf) {
