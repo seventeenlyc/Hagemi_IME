@@ -162,3 +162,26 @@ wire path, submits two newer requests while the first is
 blocked, checks cancellation and actual calls (middle never executed), verifies
 the latest exact reply, revokes a blocked request and joins. No real input,
 network, credentials, normal startup or UI integration.
+
+### Serialized host session (offline)
+`AssociationHostSession` composes the actual focus-bound queue and selection
+lease. The trusted caller supplies a current binding and a bounded TTL;
+poll returns only gated display candidates and an opaque display ticket, never
+raw wire bytes. Select requires the explicit gesture and current exact binding;
+consume checks the source focus authority again, and closes on any attempt.
+The caller must serialize composition changes, focus invalidation and the
+actual host edit lock with this owner, clear copied display on invalidation,
+and destroy/join off the input thread. Independent timer/reload checks are
+repeated before releasing results; this does not implement the actual TSF
+edit boundary, OS focus classifier or provider access. Default OFF.
+The fixture runs actual offline WorkerSession and pinned real wire, verifies
+cross-request same-slot display rejection, single consumption, no native
+gesture selection, source-only focus revoke, expiry, and mismatched binding.
+The queue test additionally isolates queue-only cancellation while focus
+remains valid and verifies a completed unconsumed reply is erased by a
+rejected submit. Readiness exposes no reply bytes and is not permission.
+
+The host owner retains the decoded effective deadline (including the worker's
+shorter TTL) across final display/select/consume clock checks, including after
+one-shot lease cleanup. Tests advance the host clock between samples while
+focus remains valid, independently rejecting all three boundary crossings.

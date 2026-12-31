@@ -1,0 +1,186 @@
+#include "association_host_session.hpp"
+#include "ai_worker/provider_runtime_fixture.hpp"
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <condition_variable>
+#include <atomic>
+namespace pa=hagemi::ipc::product_association;
+namespace fixture=hagemi::ai::fixture;
+namespace as=hagemi::app_settings;
+namespace cs=hagemi::config_store;
+namespace pw=hagemi::provider_wire;
+namespace pr=hagemi::provider_runtime;
+using namespace pa;
+#define REQUIRE(x) do { if(!(x)){std::cerr<<"fixture check failed at "<<__LINE__<<"\n";std::abort();} } while(false)
+
+struct TempSettings {
+    std::filesystem::path root;
+    TempSettings(){
+        const auto epoch=std::chrono::steady_clock::now().time_since_epoch().count();
+        for(unsigned i=0;i<32;++i){
+            auto path=std::filesystem::temp_directory_path()/("hagemi-assoc-fixture-"+std::to_string(epoch)+"-"+std::to_string(i));
+            std::error_code ec;
+            if(std::filesystem::create_directory(path,ec)){root=std::move(path);break;}
+        }
+        REQUIRE(!root.empty());
+    }
+    ~TempSettings(){
+        std::error_code ec;
+        std::filesystem::remove(root/"settings.cfg",ec);
+        std::filesystem::remove(root,ec);
+    }
+};
+class FakeClock final : public IFocusClock {
+public:
+    std::uint64_t now_ms() const noexcept override {
+        // Script only host-thread clock reads; background dispatcher keeps
+        // reading the same monotonic atomic clock until the final host check.
+        if(std::this_thread::get_id()==owner_&&armed_&&++reads_==2){
+            now.store(target_);armed_=false;stepped_=true;
+        }
+        return now.load();
+    }
+    void arm(std::uint64_t target){target_=target;reads_=0;armed_=true;stepped_=false;}
+    bool stepped() const noexcept {return stepped_;}
+    mutable std::atomic<std::uint64_t> now{1000};
+private:
+    const std::thread::id owner_=std::this_thread::get_id();
+    mutable bool armed_=false,stepped_=false;
+    mutable unsigned reads_=0;
+    std::uint64_t target_=0;
+};
+class CountTransport final : public ph::IHttpTransport {
+public:
+    ph::HttpResponse execute(const ph::ValidatedHttpRequest& r,const ph::CancelToken& token) override {
+        ++calls;
+        return inner_.execute(r,token);
+    }
+    std::atomic<unsigned> calls{0};
+private: fixture::FixtureTransport inner_;
+};
+int main(){
+    TempSettings temp;
+    as::AppSettingsStore settings(temp.root,temp.root/"settings.cfg");
+    auto secret_store=std::make_shared<cs::InMemoryConfigStore>();
+    cs::SecretBuffer secret;
+    REQUIRE(cs::SecretBuffer::try_from_string(fixture::kGeminiFixtureKey,secret));
+    REQUIRE(secret_store->write({"gemini","api_key"},secret).status==cs::StoreStatus::Ok);
+    secret.clear();
+    auto wire=std::make_shared<fixture::RealWire>();
+    auto transport=std::make_shared<CountTransport>();
+    pr::RuntimeLimits limits;limits.candidate_ttl_ms=200;
+    ai::ProviderWorkerSession worker(settings,secret_store,wire,transport,limits);
+    as::AppSettings synthetic;
+    synthetic.ai_features_enabled=true;synthetic.cloud_calls_enabled=true;
+    synthetic.provider=as::ProviderChoice::GeminiApi;synthetic.model_id="fixture-gemini";
+    REQUIRE(settings.save(synthetic).ok());
+    REQUIRE(worker.reload()==ai::WorkerReloadStatus::Applied);
+    TrustedFocusGate gate(worker);
+    FocusObservation obs{1,1000,1,4,5,DesktopState::NormalUnlocked,
+        FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+    REQUIRE(gate.observe(obs,1000)==FocusDecision::Authorized);
+    auto stamp=gate.current_stamp(4,5,1000);
+    REQUIRE(stamp.complete());
+    Request r{stamp,4,5,1,"synthetic-host-1","ai"};
+    auto authority=[&](){return HostSelectionAuthority{r.stamp,r.session_id,r.revision_id,r.request_seq,r.request_id,true};};
+    OfflineAssociationDispatcher dispatcher(worker,true);
+    FakeClock clock;
+    FocusBoundOfflineDispatcher bound(gate,dispatcher,clock);
+    std::vector<std::string> out{"stale"};
+    {
+        AssociationHostSession disabled(gate,bound,clock);
+        REQUIRE(!disabled.submit(r,500)&&!disabled.poll(authority(),out));
+        REQUIRE(out.empty()&&transport->calls==0);
+    }
+    AssociationHostSession session(gate,bound,clock,true);
+    auto wait_display=[&](){
+        std::optional<HostSelectionLease::DisplayTicket> display;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!(display=session.poll(authority(),out))&&std::chrono::steady_clock::now()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(display.has_value());
+        REQUIRE(out==std::vector<std::string>({"AI 助手","AI 输入法"}));
+        return *display;
+    };
+    REQUIRE(session.submit(r,500));
+    auto first=wait_display();
+    REQUIRE(!session.select(first,0,false,authority()));
+    REQUIRE(!session.select(first,8,true,authority()));
+    ++r.request_seq;r.request_id="synthetic-host-2";
+    REQUIRE(session.submit(r,500));
+    auto second=wait_display();
+    REQUIRE(!session.select(first,0,true,authority())); // old display same slot
+    auto selected=session.select(second,1,true,authority());
+    REQUIRE(selected.has_value());
+    REQUIRE(!session.poll(authority(),out)&&out.empty()); // selected not redisplayed
+    std::string text;
+    REQUIRE(session.consume(*selected,authority(),text)&&text=="AI 输入法");
+    REQUIRE(!session.consume(*selected,authority(),text)&&text.empty());
+    ++r.request_seq;r.request_id="synthetic-host-3";
+    REQUIRE(session.submit(r,500));
+    auto third=wait_display();
+    selected=session.select(third,0,true,authority());REQUIRE(selected.has_value());
+    // Only the source gate revokes; host claim still has old stamp/permission.
+    gate.invalidate(2,1001);clock.now=1001;
+    REQUIRE(!session.consume(*selected,authority(),text)&&text.empty());
+    REQUIRE(!session.submit(r,500));
+    obs={3,1002,2,4,6,DesktopState::NormalUnlocked,FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+    clock.now=1002;
+    REQUIRE(gate.observe(obs,1002)==FocusDecision::Authorized);
+    r.stamp=gate.current_stamp(4,6,1002);r.revision_id=6;
+    ++r.request_seq;r.request_id="synthetic-host-4";
+    REQUIRE(session.submit(r,10));
+    auto fourth=wait_display();
+    clock.now=1012;
+    REQUIRE(!session.select(fourth,0,true,authority()));
+    REQUIRE(!session.poll(authority(),out)&&out.empty());
+    ++r.request_seq;r.request_id="synthetic-host-5";
+    REQUIRE(session.submit(r,500));
+    auto fifth=wait_display();
+    auto invalid=authority();invalid.sequence++;
+    REQUIRE(!session.select(fifth,0,true,invalid));
+    REQUIRE(!session.poll(authority(),out)&&out.empty());
+    REQUIRE(transport->calls==5);
+    // Worker candidate TTL is <=200ms, host budget 700ms, focus freshness
+    // 1000ms. Advance 300ms only on the second host sample; no focus expiry
+    // or host deadline can explain these three denials.
+    auto fresh_request=[&](const char* id){
+        obs.sequence++;obs.sampled_at_ms=clock.now.load();
+        REQUIRE(gate.observe(obs,obs.sampled_at_ms)==FocusDecision::Authorized);
+        r.stamp=gate.current_stamp(4,6,obs.sampled_at_ms);
+        ++r.request_seq;r.request_id=id;
+        REQUIRE(session.submit(r,700));
+        return obs.sampled_at_ms+300;
+    };
+    auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    auto advance_to=fresh_request("synthetic-host-expiry-display");
+    do {
+        clock.arm(advance_to);
+        auto expired_display=session.poll(authority(),out);
+        REQUIRE(!expired_display&&out.empty());
+        if(!clock.stepped())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while(!clock.stepped()&&std::chrono::steady_clock::now()<end);
+    REQUIRE(clock.stepped()&&gate.allows(r,advance_to));
+    REQUIRE(!session.poll(authority(),out)&&out.empty());
+
+    advance_to=fresh_request("synthetic-host-expiry-select");
+    auto expiring_selection=wait_display();
+    clock.arm(advance_to);
+    REQUIRE(!session.select(expiring_selection,0,true,authority()));
+    REQUIRE(clock.stepped()&&gate.allows(r,advance_to));
+    REQUIRE(!session.poll(authority(),out)&&out.empty());
+
+    advance_to=fresh_request("synthetic-host-expiry-consume");
+    auto expiring_consumption=wait_display();
+    selected=session.select(expiring_consumption,0,true,authority());
+    REQUIRE(selected.has_value());
+    clock.arm(advance_to);
+    text="discard";
+    REQUIRE(!session.consume(*selected,authority(),text)&&text.empty());
+    REQUIRE(clock.stepped()&&gate.allows(r,advance_to));
+    REQUIRE(!session.consume(*selected,authority(),text)&&text.empty());
+    REQUIRE(transport->calls==8);
+    std::cout<<"Actual offline host session exact latest display and one-use explicit selection, focus revoke, deadline and binding PASS\n";
+}
