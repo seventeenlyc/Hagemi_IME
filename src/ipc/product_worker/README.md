@@ -111,3 +111,17 @@ once released, then an actual junction ancestor targeting the valid synthetic
 profile is refused. Only the owned junction is removed before restoring and
 checking the original bytes. The helper does not claim hostile same-user
 isolation.
+
+## Explicit asynchronous intent observation
+ProductWorkerBackend exposes a nonblocking, controller-owned refresh ticket.
+The single joined thread performs the protected query and OFF heartbeat.
+Only the latest ticket can expose the enum, for at most 2000 ms measured from
+before I/O, never renewed by a heartbeat. Replacement, revoke, stop and
+fault invalidate observations; no automatic query, provider authority,
+settings write or normal startup is added. A cached value records intent at
+the read, not a current permission, and can lag a concurrent settings edit.
+The disposable standard-account test runs actual backend queries for missing,
+disabled and requested config, checks old tickets and expiry despite continued
+heartbeats, revoke and shutdown invalidation, byte preservation and cleanup.
+The existing junction negative now first reads the owned fixture through the
+alias and verifies original bytes (positive reachability control).
