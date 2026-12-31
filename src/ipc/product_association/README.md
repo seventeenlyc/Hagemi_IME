@@ -131,3 +131,15 @@ display snapshots on invalidation and never defer the consumed text to a
 later edit. There is no actual TSF insertion, hotkey or UI call site.
 Cancellation/expiry is terminal, including same-revision supersession;
 no wire frame grants an edit. Tests are synthetic, without any user input.
+
+## Composed native pipe lifecycle probe
+
+The same test-only authenticated Windows child now owns TimedFocusAuthority;
+its synthetic idle expiry advances only the fixture clock and polls Worker
+state without calling the gate. The parent passes actual pipe replies
+through HostSelectionLease, produces a synthetic display/selection marker,
+then rechecks the child stamp before the simulated edit. Tests reject
+a selected candidate after timer expiry, recover a new generation, reject
+an old display gesture, consume the new exact candidate once, and count
+four offline transport calls. The portable cross-lease negative independently
+uses the same slot. No real TSF edit/UI/production channel is implemented.
