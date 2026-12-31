@@ -845,7 +845,7 @@ diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
 +  const auto parent = dir.substr(0, previous);
 +  const auto outer = parent.find_last_of(L"\\");
 +  if (outer != std::wstring::npos &&
-+      _wcsicmp(parent.substr(outer + 1).c_str(), L"active") == 0) {
++      (_wcsicmp(arch.c_str(), L"x64") == 0 || _wcsicmp(arch.c_str(), L"x86") == 0)) {
 +    if ((_wcsicmp(arch.c_str(), L"x64") == 0 && product_x64) ||
 +        (_wcsicmp(arch.c_str(), L"x86") == 0 && product_x86))
 +      return parent;

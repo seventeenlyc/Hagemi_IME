@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "tool": "WiX Toolset",
+  "pinned_version": "5.0.2",
+  "license": "MS-RL / WixToolset",
+  "transitive_dependencies": 0,
+  "production_release_ready": false,
+  "notes": "Zero-transitive-dependency WiX v5.0.2 SDK and extensions pinned by official NuGet catalog SHA-512 and independent SHA-256 for 100% offline local-feed MSI compilation.",
+  "packages": [
+    {
+      "id": "WixToolset.Sdk",
+      "version": "5.0.2",
+      "name": "wixtoolset.sdk.5.0.2.nupkg",
+      "url": "https://api.nuget.org/v3-flatcontainer/wixtoolset.sdk/5.0.2/wixtoolset.sdk.5.0.2.nupkg",
+      "size": 20063791,
+      "sha256": "e0f1f6003babb38772e5791b0f41705dd324c74dced9da5f6e67d20a411867d8",
+      "sha512": "57a4734d62848b7e57757c92632810e984ae6a2f5e685ddd3cdf800cb37af9d391caa39d276b86380d11fef7a544bb5b8911dd3a9f9c6301ed2addb3334dfdeb",
+      "source": "https://api.nuget.org/v3/catalog0/data/2024.10.05.01.27.59/wixtoolset.sdk.5.0.2.json"
+    },
+    {
+      "id": "WixToolset.UI.wixext",
+      "version": "5.0.2",
+      "name": "wixtoolset.ui.wixext.5.0.2.nupkg",
+      "url": "https://api.nuget.org/v3-flatcontainer/wixtoolset.ui.wixext/5.0.2/wixtoolset.ui.wixext.5.0.2.nupkg",
+      "size": 795434,
+      "sha256": "5ef2c707614b9f70b6bbadd2d4abcb4124efee215e9b16bfbc80113079a604c7",
+      "sha512": "5da662e69dfa6e9bdece714bef201a55085fd7dfd660c31b90aa35a9223574396617b7efcc7ff6e5d953a44bd10ba9503ba0e43ae746fed35cf516575e83c9f8",
+      "source": "https://api.nuget.org/v3/catalog0/data/2024.10.05.01.26.54/wixtoolset.ui.wixext.5.0.2.json"
+    },
+    {
+      "id": "WixToolset.Util.wixext",
+      "version": "5.0.2",
+      "name": "wixtoolset.util.wixext.5.0.2.nupkg",
+      "url": "https://api.nuget.org/v3-flatcontainer/wixtoolset.util.wixext/5.0.2/wixtoolset.util.wixext.5.0.2.nupkg",
+      "size": 888252,
+      "sha256": "dda1cc1b4d3b2305b1246f167c6af6fcded5000be84b3bbff3dda4f442bf4740",
+      "sha512": "ca4887333df3f54972d4aba2a6f1d0866e1c36d6cce89800df9dc86b2aab7534cb9c71203ba51a8bdc364ffd48697760c63ad0e8f8df11a890e2460c79d378df",
+      "source": "https://api.nuget.org/v3/catalog0/data/2024.10.05.01.27.27/wixtoolset.util.wixext.5.0.2.json"
+    }
+  ]
+}

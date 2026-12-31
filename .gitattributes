@@ -9,6 +9,7 @@ src/provider_wire/LICENSE-nlohmann-json.MIT -text
 # Preserve byte-pinned upstream archive metadata and evidence lock.
 installer/evidence/librime/* -text
 installer/deps_source.lock.json -text
+installer/wix_toolchain.lock.json -text
 
 # Byte-exact upstream default configuration used to verify product projection.
 tests/fixtures/rime-prelude-f841557-default.yaml -text
