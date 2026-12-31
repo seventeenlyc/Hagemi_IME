@@ -17,6 +17,9 @@ enable_testing()
 
 add_executable(test_provider_http tests/test_provider_http.cpp)
 target_link_libraries(test_provider_http PRIVATE provider_http Threads::Threads)
+if(WIN32)
+    target_link_libraries(test_provider_http PRIVATE ws2_32)
+endif()
 
 if(MSVC)
     target_compile_options(test_provider_http PRIVATE /W4 /permissive-)

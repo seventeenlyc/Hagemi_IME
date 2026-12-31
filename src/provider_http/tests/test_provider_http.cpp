@@ -1,3 +1,13 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
 #include "provider_http_transport.hpp"
 #include "winhttp_transport.hpp"
 
@@ -451,7 +461,7 @@ void test_winhttp_disabled_by_default_and_non_windows_stub() {
         auto req = base_request();
         REQUIRE(client.send(req).error == HttpError::DisabledByDefault);
     }
-    // Even explicitly enabled cannot activate the unreviewed synchronous backend.
+    // Even explicitly enabled cannot activate the not-yet-authorized live backend.
     {
         auto transport=std::make_shared<WinHttpTransport>(true);
         REQUIRE(!transport->live_backend_enabled());
@@ -481,6 +491,219 @@ void test_winhttp_disabled_by_default_and_non_windows_stub() {
     }
 }
 
+void test_async_mailbox() {
+    using namespace std::chrono;
+    using namespace hagemi::provider_http::detail;
+    CancelToken token;
+    {
+        AsyncHttpWait wait;
+        wait.complete({AsyncStage::Send, HttpError::None, 0});
+        REQUIRE(wait.wait(AsyncStage::Send, token, steady_clock::now()+seconds(1)).error == HttpError::None);
+        wait.complete({AsyncStage::Headers, HttpError::None, 0});
+        REQUIRE(wait.wait(AsyncStage::Read, token, steady_clock::now()+seconds(1)).error == HttpError::InvalidState);
+        wait.complete({AsyncStage::Read, HttpError::None, 1});
+        wait.complete({AsyncStage::Read, HttpError::None, 2});
+        REQUIRE(wait.wait(AsyncStage::Read, token, steady_clock::now()+seconds(1)).error == HttpError::InvalidState);
+    }
+    {
+        AsyncHttpWait wait;
+        const auto start = steady_clock::now();
+        REQUIRE(wait.wait(AsyncStage::Send, token, start+milliseconds(50)).error == HttpError::Timeout);
+        REQUIRE(steady_clock::now() - start < seconds(1));
+        wait.complete({AsyncStage::Send, HttpError::None, 0});
+        REQUIRE(wait.wait(AsyncStage::Send, token, start).error == HttpError::Timeout);
+    }
+    {
+        AsyncHttpWait wait;
+        CancelToken cancelled;
+        std::thread trigger([&] { std::this_thread::sleep_for(milliseconds(30)); cancelled.cancel(); });
+        const auto started = steady_clock::now();
+        auto result = wait.wait(AsyncStage::Read, cancelled, started+seconds(2));
+        trigger.join();
+        REQUIRE(result.error == HttpError::Cancelled);
+        REQUIRE(steady_clock::now() - started < seconds(1));
+        wait.complete({AsyncStage::Read, HttpError::None, 0});
+        REQUIRE(wait.wait(AsyncStage::Read, cancelled, started+seconds(2)).error == HttpError::Cancelled);
+    }
+}
+
+#ifdef _WIN32
+// Local-only, throwaway IPv4 socket. Real WinHTTP callbacks and handle
+// teardown are exercised without DNS, real credentials, TLS relaxation,
+// services, user input, or a production host override.
+class LoopbackPeer {
+public:
+    explicit LoopbackPeer(std::string reply, bool stall)
+        : response_(std::move(reply)), stall_(stall) {
+        listener_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        REQUIRE(listener_ != INVALID_SOCKET);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        REQUIRE(bind(listener_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        REQUIRE(listen(listener_, 1) == 0);
+        int len = sizeof(addr);
+        REQUIRE(getsockname(listener_, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+        port = ntohs(addr.sin_port);
+        thread_ = std::thread([this] { serve(); });
+    }
+    ~LoopbackPeer() {
+        stop_.store(true);
+        thread_.join();
+        closesocket(listener_);
+    }
+    unsigned short port = 0;
+    std::atomic<bool> response_sent{false};
+private:
+    void serve() {
+        fd_set ready;
+        FD_ZERO(&ready);
+        FD_SET(listener_, &ready);
+        timeval timeout{5, 0};
+        if (select(0, &ready, nullptr, nullptr, &timeout) != 1) return;
+        SOCKET client = accept(listener_, nullptr, nullptr);
+        if (client == INVALID_SOCKET) return;
+        DWORD limit = 3000;
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&limit), sizeof(limit));
+        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&limit), sizeof(limit));
+        std::string received;
+        char buf[1024];
+        bool complete = false;
+        while (received.size() < 16384) {
+            int n = recv(client, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            received.append(buf, static_cast<std::size_t>(n));
+            auto end = received.find("\r\n\r\n");
+            if (end != std::string::npos && received.size() >= end + 6) {
+                complete = true;
+                break;
+            }
+        }
+        std::size_t sent = 0;
+        if (complete) {
+            while (sent < response_.size()) {
+                int n = send(client, response_.data()+sent, static_cast<int>(response_.size()-sent), 0);
+                if (n <= 0) break;
+                sent += static_cast<std::size_t>(n);
+            }
+            response_sent.store(sent == response_.size());
+            if (stall_) {
+                auto limit_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!stop_.load() && std::chrono::steady_clock::now() < limit_at)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+        shutdown(client, SD_BOTH);
+        closesocket(client);
+    }
+    SOCKET listener_ = INVALID_SOCKET;
+    std::string response_;
+    bool stall_;
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+
+HttpResponse exchange_loopback(unsigned short port, std::size_t max_bytes,
+                               const CancelToken& cancel,
+                               std::chrono::milliseconds budget) {
+    using namespace hagemi::provider_http::detail;
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    WinHttpHandle session(WinHttpOpen(L"HagemiSyntheticTest", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
+    REQUIRE(session);
+    REQUIRE(WinHttpSetTimeouts(session.h, 5000, 5000, 5000, 5000));
+    WinHttpHandle conn(WinHttpConnect(session.h, L"127.0.0.1", port, 0));
+    REQUIRE(conn);
+    WinHttpHandle req(WinHttpOpenRequest(conn.h, L"POST", L"/synthetic", nullptr,
+                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
+    REQUIRE(req);
+    DWORD flags = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+    REQUIRE(WinHttpSetOption(req.h, WINHTTP_OPTION_DISABLE_FEATURE, &flags, sizeof(flags)));
+    auto state = AsyncWinHttpState::create();
+    REQUIRE(state);
+    state->headers = L"Content-Type: application/json\r\n";
+    state->upload = "{}";
+    return run_async_exchange(req.h, state, max_bytes, cancel, deadline);
+}
+
+void test_windows_async_loopback() {
+    using namespace std::chrono;
+    using hagemi::provider_http::detail::AsyncWinHttpState;
+    WSADATA data{};
+    REQUIRE(WSAStartup(MAKEWORD(2, 2), &data) == 0);
+    const std::string head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ";
+    CancelToken token;
+    {
+        LoopbackPeer peer(head+"4\r\n\r\ntest", false);
+        auto response = exchange_loopback(peer.port, 4, token, seconds(4));
+        REQUIRE(response.ok() && response.body == "test" && response.bytes_received == 4);
+    }
+    {
+        LoopbackPeer peer(head+"5\r\n\r\nextra", false);
+        auto response = exchange_loopback(peer.port, 4, token, seconds(4));
+        REQUIRE(response.error == HttpError::ResponseTooLarge && response.body.empty());
+    }
+    {
+        LoopbackPeer peer("HTTP/1.1 302 Found\r\nConnection: close\r\n"
+                          "Location: /must-not-follow\r\nContent-Length: 0\r\n\r\n", false);
+        auto response = exchange_loopback(peer.port, 16, token, seconds(4));
+        REQUIRE(response.error == HttpError::RedirectForbidden && response.body.empty());
+    }
+    {
+        LoopbackPeer peer("", true);
+        auto start = steady_clock::now();
+        auto response = exchange_loopback(peer.port, 16, token, milliseconds(1000));
+        REQUIRE(peer.response_sent.load()); // POST reached the peer; no response headers sent
+        REQUIRE(response.error == HttpError::Timeout && response.body.empty());
+        REQUIRE(steady_clock::now()-start < seconds(3));
+    }
+    {
+        LoopbackPeer peer(head+"8\r\n\r\nxx", true);
+        auto start = steady_clock::now();
+        auto response = exchange_loopback(peer.port, 16, token, milliseconds(1000));
+        REQUIRE(peer.response_sent.load()); // prove actual stalled receive
+        REQUIRE(response.error == HttpError::Timeout && response.body.empty());
+        REQUIRE(steady_clock::now()-start < seconds(3));
+    }
+    {
+        LoopbackPeer peer(head+"8\r\n\r\nxx", true);
+        CancelToken cancel;
+        std::thread trigger([&] {
+            auto limit = steady_clock::now()+seconds(2);
+            while (!peer.response_sent.load() && steady_clock::now()<limit)
+                std::this_thread::sleep_for(milliseconds(5));
+            std::this_thread::sleep_for(milliseconds(30));
+            cancel.cancel();
+        });
+        auto start = steady_clock::now();
+        auto response = exchange_loopback(peer.port, 16, cancel, seconds(4));
+        auto elapsed = steady_clock::now()-start;
+        trigger.join();
+        REQUIRE(peer.response_sent.load());
+        REQUIRE(response.error == HttpError::Cancelled && response.body.empty());
+        REQUIRE(elapsed < seconds(3));
+    }
+    // All callback-owned buffers must ultimately be released after their
+    // request handles close, including cancelled and deadline-aborted reads.
+    auto deadline = steady_clock::now()+seconds(4);
+    while (AsyncWinHttpState::outstanding_count() != 0 && steady_clock::now()<deadline)
+        std::this_thread::sleep_for(milliseconds(5));
+    REQUIRE(AsyncWinHttpState::outstanding_count() == 0);
+    {
+        std::vector<std::shared_ptr<AsyncWinHttpState>> held;
+        for (unsigned i = 0; i < AsyncWinHttpState::kMaxOutstanding; ++i) {
+            auto s = AsyncWinHttpState::create();
+            REQUIRE(s);
+            held.push_back(std::move(s));
+        }
+        REQUIRE(!AsyncWinHttpState::create());
+        held.clear();
+        REQUIRE(AsyncWinHttpState::outstanding_count() == 0);
+    }
+    REQUIRE(WSACleanup() == 0);
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -491,6 +714,10 @@ int main() {
     test_response_limit_and_error_sanitization();
     test_exceptions_and_redacted_summary();
     test_winhttp_disabled_by_default_and_non_windows_stub();
+    test_async_mailbox();
+#ifdef _WIN32
+    test_windows_async_loopback();
+#endif
     std::printf("test_provider_http: ALL CHECKS PASSED (Release-safe REQUIRE)\n");
     return 0;
 }
