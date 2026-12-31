@@ -10,6 +10,8 @@ namespace hagemi::ipc::product_association {
 struct HostSelectionAuthority {
     pr::RuntimeAuthorityStamp stamp;
     std::uint64_t session = 0, revision = 0, sequence = 0;
+    // Borrowed; backing storage must survive this call. Never retain this
+    // observation or use it across asynchronous edits.
     std::string_view request_id;
     bool focus_and_permission = false;
 };

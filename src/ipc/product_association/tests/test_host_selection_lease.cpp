@@ -29,7 +29,7 @@ int main() {
     REQUIRE(other.receive(frame,current,101));
     REQUIRE(!other.select(*display,0,true,current,102)); // stale display event
     auto d=other.visible(current,102,rows); REQUIRE(d);
-    auto other_ticket=other.select(*d,0,true,current,102);
+    auto other_ticket=other.select(*d,1,true,current,102);
     REQUIRE(other_ticket);
     REQUIRE(!other.consume(*ticket,current,103,text)&&text.empty());
     REQUIRE(!other.consume(*other_ticket,current,104,text));

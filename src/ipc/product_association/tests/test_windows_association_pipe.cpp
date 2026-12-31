@@ -1,5 +1,6 @@
 #include "ipc/worker_channel/windows_worker_channel.hpp"
-#include "trusted_focus_gate.hpp"
+#include "timed_focus_authority.hpp"
+#include "host_selection_lease.hpp"
 #include "ai_worker/provider_runtime_fixture.hpp"
 #include <array>
 #include <filesystem>
@@ -11,6 +12,9 @@
 #include <cwchar>
 #include <cerrno>
 #include <vector>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 namespace pa = hagemi::ipc::product_association;
 namespace wc = hagemi::ipc::worker_channel;
@@ -23,8 +27,8 @@ using namespace pa;
 namespace {
 class TestClock final : public IFocusClock {
 public:
-    std::uint64_t now_ms() const noexcept override { return tick; }
-    std::uint64_t tick = 1000;
+    std::uint64_t now_ms() const noexcept override { return tick.load(); }
+    std::atomic<std::uint64_t> tick{1000};
 };
 struct TempSettings {
     std::filesystem::path root;
@@ -106,38 +110,48 @@ int child_main(const std::wstring& name,DWORD parent_pid) {
     synthetic.provider=as::ProviderChoice::GeminiApi;synthetic.model_id="fixture-gemini";
     REQUIRE(settings.save(synthetic).ok());
     REQUIRE(worker.reload()==ai::WorkerReloadStatus::Applied);
-    TrustedFocusGate gate(worker);
-    OfflineAssociationDispatcher dispatcher(worker,true);
     TestClock clock;
-    FocusBoundOfflineDispatcher bound(gate,dispatcher,clock);
+    TimedFocusAuthority gate(worker,clock,true);
     FocusObservation obs{0,0,0,4,5,DesktopState::NormalUnlocked,
         FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
     bool positive=false;
     // These exact commands exist ONLY in the test executable. Test observations
     // are generated here, never parsed from the association request fields.
-    for (unsigned i=0;i<24;++i) {
+    for (unsigned i=0;i<40;++i) {
         std::string message,reply;
         REQUIRE(ch.read(message,5000));
         if (message=="TEST_STOP") return 0;
         ++clock.tick;
         if (message=="TEST_STAMP") {
-            reply=stamp_record(gate.current_stamp(4,5,clock.tick));
+            reply=stamp_record(gate.current_stamp(4,5));
         } else if (message=="TEST_CALLS") {
             reply=std::to_string(calls);
         } else if (message=="TEST_POSITIVE") {
             REQUIRE(!positive);
-            ++obs.sequence;++obs.focus_instance;obs.sampled_at_ms=clock.tick;
-            REQUIRE(gate.observe(obs,clock.tick)==FocusDecision::Authorized);
+            ++obs.sequence;++obs.focus_instance;obs.sampled_at_ms=clock.now_ms();
+            REQUIRE(gate.observe(obs)==FocusDecision::Authorized);
             positive=true;
-            reply=stamp_record(gate.current_stamp(4,5,clock.tick));
+            reply=stamp_record(gate.current_stamp(4,5));
         } else if (message=="TEST_REVOKE") {
             REQUIRE(positive);
-            gate.invalidate(++obs.sequence,clock.tick);
+            gate.invalidate(++obs.sequence);
             positive=false;
-            reply=stamp_record(gate.current_stamp(4,5,clock.tick));
+            reply=stamp_record(gate.current_stamp(4,5));
+        } else if (message=="TEST_EXPIRE") {
+            REQUIRE(positive&&worker.current_view().stamp.complete());
+            clock.tick.fetch_add(kFocusFreshnessMs);
+            // Observe the actual Worker authority without invoking any gate
+            // API. Only the independent timer can revoke this idle lease.
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+            while(worker.current_view().stamp.complete() &&
+                  std::chrono::steady_clock::now()<deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            REQUIRE(!worker.current_view().stamp.complete());
+            positive=false;
+            reply=stamp_record(worker.current_view().stamp);
         } else {
             ph::CancelToken cancel;
-            const auto status=bound.dispatch(SuggestionRole::AuthorizedSuggestion,message,cancel,reply);
+            const auto status=gate.dispatch(SuggestionRole::AuthorizedSuggestion,message,cancel,reply);
             if (status!=DispatchStatus::Reply) {
                 REQUIRE(reply.empty());
                 reply="REJECT";
@@ -198,6 +212,43 @@ void parent_main() {
     ReplyGate new_gate(third,1000,1500);
     REQUIRE(new_gate.receive(fresh,renewed,4,5,3,third.request_id,1001,candidates));
     REQUIRE(call("TEST_CALLS")=="3");
+    // True native-pipe reply -> host display -> explicit selection ticket.
+    // No edit is invoked; the synthetic host owner samples the exact child
+    // stamp again at the simulated edit boundary.
+    HostSelectionAuthority host{renewed,4,5,3,third.request_id,true};
+    HostSelectionLease lease(third,1000,1500);
+    REQUIRE(lease.receive(fresh,host,1001));
+    std::vector<std::string> visible;
+    auto display=lease.visible(host,1002,visible);
+    REQUIRE(display&&visible==std::vector<std::string>({"AI 助手","AI 输入法"}));
+    REQUIRE(!lease.select(*display,1,false,host,1002));
+    auto ticket=lease.select(*display,1,true,host,1002);
+    REQUIRE(ticket);
+    // Let the independent child timer expire while no dispatch is running.
+    REQUIRE(call("TEST_EXPIRE")=="OFF");
+    detail::wipe_candidates(visible);
+    candidates.clear();
+    REQUIRE(call(frame(third))=="REJECT"&&call("TEST_CALLS")=="3");
+    HostSelectionAuthority expired=host;expired.stamp={};expired.focus_and_permission=false;
+    std::string synthetic_edit;
+    REQUIRE(!lease.consume(*ticket,expired,1003,synthetic_edit)&&synthetic_edit.empty());
+
+    const auto recovered=parse_stamp(call("TEST_POSITIVE"));
+    REQUIRE(!same_authority(recovered,renewed));
+    const Request fourth{recovered,4,5,4,"synthetic-fourth","ai"};
+    const auto frame4=call(frame(fourth));
+    HostSelectionAuthority latest_host{recovered,4,5,4,fourth.request_id,true};
+    HostSelectionLease current(fourth,1004,1500);
+    REQUIRE(current.receive(frame4,latest_host,1005));
+    auto d4=current.visible(latest_host,1006,visible);
+    REQUIRE(d4&&visible.size()==2);
+    REQUIRE(!current.select(*display,1,true,latest_host,1006)); // old display event
+    auto t4=current.select(*d4,1,true,latest_host,1006); REQUIRE(t4);
+    latest_host.stamp=parse_stamp(call("TEST_STAMP"));
+    REQUIRE(current.consume(*t4,latest_host,1007,synthetic_edit)&&synthetic_edit=="AI 输入法");
+    detail::wipe_candidates(visible);
+    REQUIRE(!current.consume(*t4,latest_host,1008,synthetic_edit)&&synthetic_edit.empty());
+    REQUIRE(call("TEST_CALLS")=="4");
     REQUIRE(channel.write("TEST_STOP",3000));
     REQUIRE(WaitForSingleObject(child.process.get(),5000)==WAIT_OBJECT_0);
     DWORD exit_code=255;
