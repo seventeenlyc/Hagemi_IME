@@ -144,7 +144,7 @@ try{
             Run-Probe $hostPath '--abandon-child' 0
             Run-Probe $hostPath '--protected-test' 0
             Write-Host "Actual protected launch/role, writable-image denial, production OFF protocol, revoke/stop/relaunch and abrupt host contained cleanup PASS: $layout"
-            Write-Host "Actual protected read-only settings intent missing/disabled/requested/hardlink/malformed, byte preservation, OFF and fixture cleanup PASS: $layout"
+            Write-Host "Actual protected read-only settings intent missing/disabled/requested/hardlink/malformed, held rename/ancestor junction, byte preservation, OFF and fixture cleanup PASS: $layout"
         }
     }
 }finally{

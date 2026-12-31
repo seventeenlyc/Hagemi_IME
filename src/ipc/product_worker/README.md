@@ -102,3 +102,12 @@ readback, and removes its synthetic settings fixture. Normal server startup
 and the existing zero-input native status probe never query it.
 The same synthetic fixture checks a second hardlink is rejected and removes
 only that owned link before checking the original file remains unchanged.
+
+The Worker-specific directory guard requests FILE_LIST_DIRECTORY plus
+FILE_READ_ATTRIBUTES and omits delete sharing on every held canonical
+ancestor. The existing shared installer helper is unchanged. Hosted ordinary
+account checks root and ancestor rename denied while held, successful moves
+once released, then an actual junction ancestor targeting the valid synthetic
+profile is refused. Only the owned junction is removed before restoring and
+checking the original bytes. The helper does not claim hostile same-user
+isolation.
