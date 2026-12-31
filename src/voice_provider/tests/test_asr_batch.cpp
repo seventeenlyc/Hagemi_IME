@@ -233,7 +233,9 @@ static void async_owner(){
     REQUIRE(completion->status==BatchStatus::Ok&&exchange->calls==1);
     REQUIRE(!owner.poll(h)&&owner.can_display(h,completion->candidate));
     std::string text;auto forged=completion->candidate;forged.text="forged";
+    REQUIRE(!owner.can_display(h,forged));
     REQUIRE(!owner.select(h,forged,text)&&text.empty());
+    REQUIRE(owner.can_display(h,completion->candidate));
     REQUIRE(owner.select(h,completion->candidate,text)&&text=="合成语音测试");
     REQUIRE(!owner.select(h,completion->candidate,text)&&text.empty());
     auto old=h;confirm=prepare(model);
@@ -253,7 +255,16 @@ static void async_owner(){
     clock.now=completion->candidate.expires_at_ms;
     REQUIRE(!owner.can_display(h,completion->candidate));
     REQUIRE(!owner.select(h,completion->candidate,text)&&text.empty());
-    REQUIRE(owner.cancel(h));owner.request_shutdown();
+    REQUIRE(!owner.cancel(h)); // expired delivered owner state is reclaimed
+    confirm=prepare(model);REQUIRE(owner.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    REQUIRE(owner.append(h,1,meta(pcm.size()),pcm)==BatchStatus::Ok);
+    REQUIRE(owner.request_finish(h,1)==BatchStatus::Ok);
+    wait_bounded([&]{completion=owner.poll(h);return completion.has_value();});
+    REQUIRE(completion->status==BatchStatus::Ok);
+    auto expired=h;clock.now=completion->candidate.expires_at_ms;
+    // Start can directly reclaim a stale delivered lease without an extra cancel.
+    confirm=prepare(model);REQUIRE(owner.start(confirm,"fixture-asr",h)==BatchStatus::Ok);
+    REQUIRE(!owner.cancel(expired));REQUIRE(owner.cancel(h));owner.request_shutdown();
     REQUIRE(owner.start(prepare(model),"fixture-asr",h)==BatchStatus::Disabled);
 }
 static void async_cancel(bool shutdown){

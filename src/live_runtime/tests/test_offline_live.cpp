@@ -22,6 +22,7 @@ static vs::SessionConfirmation prepare(vs::VoiceSessionModel& m){
 static vs::SyntheticAudioFrame meta(std::size_t n){return {vs::AudioEncoding::Pcm16Le,16000,1,16,n};}
 constexpr auto ack=R"({"setupComplete":{}})";
 constexpr auto audio=R"({"serverContent":{"modelTurn":{"role":"model","parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQIDBA=="}}]}}})";
+constexpr auto audio_second=R"({"serverContent":{"modelTurn":{"role":"model","parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BQYHCA=="}}]}}})";
 constexpr auto done=R"({"serverContent":{"generationComplete":true,"turnComplete":true,"interactionStatus":"IDLE"}})";
 static void codec(){
     std::string wire;
@@ -338,7 +339,7 @@ static void playback_driver(){
     REQUIRE(driver.tick()==PlaybackProgress::Idle&&sink->starts==0);
     turn(s,h,1,wire);auto g=s.current_generation();
     REQUIRE(s.server_message(h,g,audio)==LiveStatus::Ok);
-    REQUIRE(s.server_message(h,g,audio)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,g,audio_second)==LiveStatus::Ok);
     REQUIRE(s.server_message(h,g,done)==LiveStatus::Ok);
     REQUIRE(driver.tick()==PlaybackProgress::InFlight&&sink->starts==1);
     REQUIRE(sink->pending==std::vector<std::uint8_t>({1,2,3,4}));
@@ -347,6 +348,7 @@ static void playback_driver(){
     sink->progress=SinkProgress::Complete;
     REQUIRE(driver.tick()==PlaybackProgress::Played&&sink->completed==1);
     REQUIRE(driver.tick()==PlaybackProgress::InFlight&&sink->starts==2);
+    REQUIRE(sink->pending==std::vector<std::uint8_t>({5,6,7,8}));
     REQUIRE(driver.tick()==PlaybackProgress::Played&&sink->completed==2);
     REQUIRE(driver.tick()==PlaybackProgress::Idle);
     turn(s,h,2,wire);g=s.current_generation();sink->progress=SinkProgress::Pending;
@@ -429,4 +431,20 @@ static void playback_begin_failure(bool throws){
     REQUIRE(sink->starts==1&&sink->aborts==1&&sink->pending.empty());
     REQUIRE(s.phase()==LivePhase::Closed&&!s.take_playback(h));
 }
-int main(){codec();lifecycle();bounds();abrupt_close();receive_fragments();receive_terminal_regressions();playback_driver();playback_races(true);playback_races(false);playback_fault_and_old_owner();playback_begin_failure(false);playback_begin_failure(true);std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}
+static void playback_poll_exception(){
+    Clock clock;vs::VoiceSessionModel model(clock);OfflineLiveSession s(model,true);
+    std::string wire;vs::SessionHandle h;
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
+    turn(s,h,1,wire);const auto g=s.current_generation();
+    REQUIRE(s.server_message(h,g,audio)==LiveStatus::Ok);
+    auto fake=std::make_unique<FakePlayback>();auto* sink=fake.get();
+    OfflinePlaybackDriver driver(s,h,std::move(fake));
+    REQUIRE(driver.tick()==PlaybackProgress::InFlight);
+    sink->on_poll=[] {throw 1;};
+    REQUIRE(driver.tick()==PlaybackProgress::Fault);
+    REQUIRE(sink->starts==1&&sink->polls==1&&sink->aborts==1);
+    REQUIRE(sink->pending.empty()&&s.phase()==LivePhase::Closed);
+    REQUIRE(driver.tick()==PlaybackProgress::Closed&&!s.take_playback(h));
+}
+int main(){codec();lifecycle();bounds();abrupt_close();receive_fragments();receive_terminal_regressions();playback_driver();playback_races(true);playback_races(false);playback_fault_and_old_owner();playback_begin_failure(false);playback_begin_failure(true);playback_poll_exception();std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}

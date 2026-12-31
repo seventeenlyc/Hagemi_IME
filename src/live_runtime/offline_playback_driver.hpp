@@ -11,7 +11,9 @@ enum class SinkProgress { Pending, Complete, Fault };
 // supplied bounded PCM; no pointer retained. poll reports actual consumption,
 // not mere queue admission, and releases consumed bytes on Complete. abort
 // must discard any pending sink-owned bytes.
-// This interface has no OS/audio implementation and does not authorize one.
+// Sink callbacks must never re-enter tick() or close() on this driver; the
+// one serialized backend owner is the sole caller. This interface has no
+// OS/audio implementation and does not authorize one.
 class IOfflinePlaybackSink {
 public:
     virtual ~IOfflinePlaybackSink()=default;
