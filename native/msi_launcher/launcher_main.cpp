@@ -309,6 +309,7 @@ std::string compute_shared_config_tag(const fs::path& root) {
   feed_file(shared_data / L"default.yaml");
   feed_file(shared_data / L"weasel.yaml");
   feed_file(shared_data / L"hagemi_pinyin_simp.schema.yaml");
+  feed_file(shared_data / L"hagemi_english.schema.yaml");
   char hex[20]{};
   std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
   return std::string(hex);
@@ -456,6 +457,10 @@ bool uses_curated_pack(const fs::path& root) {
   return first_run::regular_file(root / L"x64" / L"data" / L"hagemi_modern_curated.dict.yaml");
 }
 
+bool uses_english_dict(const fs::path& root) {
+  return first_run::regular_file(root / L"x64" / L"data" / L"hagemi_english.dict.yaml");
+}
+
 bool msi_configs_present(const fs::path& root, const UserTree& t) {
   if (!uses_simplified_base(root)) {
     return first_run::configs_present(t);
@@ -479,6 +484,11 @@ bool msi_build_present(const fs::path& root, UserTree& t) {
   }
   if (uses_curated_pack(root) &&
       !first_run::nonempty_compiled(build / L"hagemi_modern_curated.table.bin")) {
+    return false;
+  }
+  if (uses_english_dict(root) &&
+      (!first_run::nonempty_compiled(build / L"hagemi_english.table.bin") ||
+       !first_run::nonempty_compiled(build / L"hagemi_english.prism.bin"))) {
     return false;
   }
   return true;

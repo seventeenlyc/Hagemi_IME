@@ -9,7 +9,9 @@ param(
     [Parameter(Mandatory = $true)][string]$MsiV1,
     [Parameter(Mandatory = $true)][string]$MsiV2,
     [Parameter(Mandatory = $true)][string]$LogDir,
-    [Parameter(Mandatory = $true)][string]$ReportPath
+    [Parameter(Mandatory = $true)][string]$ReportPath,
+    [string]$Version1 = '0.1.0',
+    [string]$Version2 = '0.1.1'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -338,31 +340,31 @@ try {
 
     Assert-TsfAbsent
 
-    # === SCENE 1: Fresh install v0.1.0 ===
-    Write-Host '=== Scene 1: Fresh silent MSI install v0.1.0 ==='
+    # === SCENE 1: Fresh install v1 ===
+    Write-Host "=== Scene 1: Fresh silent MSI install v$Version1 ==="
     $rcInstallV1 = Invoke-MsiExec @('/i', "`"$MsiV1`"") (Join-Path $LogDir '01-install-v1.log') @(0)
     Assert-NoLegacySlotResidue
     Assert-TsfRegistered
     $arpV1 = @(Get-HagemiArpEntries)
-    if ($arpV1.Count -ne 1 -or $arpV1[0].DisplayVersion -cne '0.1.0') {
-        throw "Unexpected ARP after v0.1.0 install: $($arpV1 | ConvertTo-Json -Compress)"
+    if ($arpV1.Count -ne 1 -or $arpV1[0].DisplayVersion -cne $Version1) {
+        throw "Unexpected ARP after v$Version1 install: $($arpV1 | ConvertTo-Json -Compress)"
     }
     $productCodeV1 = $arpV1[0].ProductCode
     $manifestV1 = Get-Content -LiteralPath (Join-Path $installRoot 'payload-manifest.json') -Raw | ConvertFrom-Json
-    if ($manifestV1.version -cne '0.1.0') { throw 'payload-manifest version mismatch after v0.1.0' }
+    if ($manifestV1.version -cne $Version1) { throw "payload-manifest version mismatch after v$Version1" }
     $runVal = Get-RunAutoStartValue
     if (-not $runVal -or $runVal -notlike '*HagemiIME-Launcher.exe*') { throw "Missing Run autostart value: $runVal" }
     $shortcuts = @(Get-ChildItem -LiteralPath $startMenuDir -Filter '*.lnk' -Force)
     if ($shortcuts.Count -ne 3) { throw "Expected 3 Start Menu shortcuts, found $($shortcuts.Count)" }
-    Write-Host "Scene 1 PASS: ProductCode=$productCodeV1, ARP=0.1.0, dual-view COM/TIP + 3 shortcuts + Run autostart"
+    Write-Host "Scene 1 PASS: ProductCode=$productCodeV1, ARP=$Version1, dual-view COM/TIP + 3 shortcuts + Run autostart"
 
     # === SCENE 2: Standard non-admin user first-run, live deploy, quit, sentinel ===
     Write-Host '=== Scene 2: Real standard-account first-run + user dictionary sentinel ==='
     Run-StandardChild 'first-run'
     Write-Host 'Scene 2 PASS: standard user first-run, idempotent retry, live deploy, quit, sentinel intact'
 
-    # === SCENE 3: MajorUpgrade v0.1.0 -> v0.1.1 while external process holds dual-arch SEC_IMAGE locks ===
-    Write-Host '=== Scene 3: MajorUpgrade v0.1.0 -> v0.1.1 under external dual-arch SEC_IMAGE lock ==='
+    # === SCENE 3: MajorUpgrade v1 -> v2 while external process holds dual-arch SEC_IMAGE locks ===
+    Write-Host "=== Scene 3: MajorUpgrade v$Version1 -> v$Version2 under external dual-arch SEC_IMAGE lock ==="
     $x64Dll = Join-Path $installRoot 'x64\HagemiIMEx64.dll'
     $x86Dll = Join-Path $installRoot 'x86\HagemiIME.dll'
     Start-ExternalLockHolder -ImagePaths @($x64Dll, $x86Dll) -DenyDeletePaths @()
@@ -374,14 +376,14 @@ try {
     Assert-NoLegacySlotResidue
     Assert-TsfRegistered
     $arpV2 = @(Get-HagemiArpEntries)
-    if ($arpV2.Count -ne 1 -or $arpV2[0].DisplayVersion -cne '0.1.1') {
+    if ($arpV2.Count -ne 1 -or $arpV2[0].DisplayVersion -cne $Version2) {
         throw "Unexpected ARP after MajorUpgrade: $($arpV2 | ConvertTo-Json -Compress)"
     }
     $productCodeV2 = $arpV2[0].ProductCode
     if ($productCodeV2 -ceq $productCodeV1) { throw 'Expected new ProductCode after MajorUpgrade' }
     $manifestV2 = Get-Content -LiteralPath (Join-Path $installRoot 'payload-manifest.json') -Raw | ConvertFrom-Json
-    if ($manifestV2.version -cne '0.1.1') { throw 'payload-manifest version mismatch after MajorUpgrade' }
-    Write-Host "Scene 3 PASS: locked MajorUpgrade exit=$rcUpgradeLocked, external host untouched, ProductCode=$productCodeV2, ARP=0.1.1, pending_entries=$($pendingAfterUpgrade.Count)"
+    if ($manifestV2.version -cne $Version2) { throw 'payload-manifest version mismatch after MajorUpgrade' }
+    Write-Host "Scene 3 PASS: locked MajorUpgrade exit=$rcUpgradeLocked, external host untouched, ProductCode=$productCodeV2, ARP=$Version2, pending_entries=$($pendingAfterUpgrade.Count)"
 
     # === SCENE 4: Post-upgrade standard-account verify + sentinel ===
     Write-Host '=== Scene 4: Post-upgrade standard user deploy & sentinel verification ==='
