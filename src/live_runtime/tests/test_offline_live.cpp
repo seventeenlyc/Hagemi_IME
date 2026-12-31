@@ -1,4 +1,5 @@
 #include "offline_live_session.hpp"
+#include "live_receive_framer.hpp"
 #include <cstdlib>
 #include <iostream>
 using namespace hagemi::live_runtime;
@@ -134,4 +135,171 @@ static void bounds(){
     REQUIRE(s.acknowledge_playback(*pending));
     REQUIRE(s.begin_turn(h,wire)==LiveStatus::Ok);
 }
-int main(){codec();lifecycle();bounds();std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}
+static void abrupt_close(){
+    Clock clock;vs::VoiceSessionModel model(clock);
+    OfflineLiveSession s(model,true);std::string wire;vs::SessionHandle h;
+    auto confirm=prepare(model);
+    REQUIRE(s.start(confirm,"fixture-live",h,wire)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
+    turn(s,h,1,wire);const auto gen=s.current_generation();
+    REQUIRE(s.server_message(h,gen,audio)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,gen,audio)==LiveStatus::Ok);
+    auto old_ticket=s.take_playback(h);REQUIRE(old_ticket&&s.can_play(*old_ticket));
+    // Provider's abrupt close path carries no GoAway, even with queued PCM.
+    clock.now+=100;
+    REQUIRE(s.transport_closed(h)==LiveStatus::Closed);
+    REQUIRE(!s.can_play(*old_ticket)&&!s.acknowledge_playback(*old_ticket));
+    REQUIRE(!s.take_playback(h)&&s.phase()==LivePhase::Closed&&!model.indicators().live_active);
+    REQUIRE(s.begin_turn(h,wire)==LiveStatus::Stale&&wire.empty());
+    REQUIRE(s.server_message(h,gen,audio)==LiveStatus::Stale);
+    vs::SessionHandle unused;
+    // A consumed confirmation cannot restart a transport/microphone session.
+    REQUIRE(s.start(confirm,"fixture-live",unused,wire)==LiveStatus::Disabled&&wire.empty());
+    const auto old=h;
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
+    turn(s,h,1,wire);auto newgen=s.current_generation();
+    REQUIRE(s.server_message(h,newgen,audio)==LiveStatus::Ok);
+    auto current_ticket=s.take_playback(h);REQUIRE(current_ticket&&s.can_play(*current_ticket));
+    // Old transport's delayed terminal callback cannot revoke this session.
+    REQUIRE(s.transport_closed(old)==LiveStatus::Stale&&s.can_play(*current_ticket));
+    // The local session has already expired by a simulated 120s inactivity
+    // timeout; terminal cleanup is still exact and removes all PCM tickets.
+    clock.now+=120000;
+    REQUIRE(s.transport_closed(h)==LiveStatus::Closed);
+    REQUIRE(s.phase()==LivePhase::Closed&&!s.can_play(*current_ticket));
+    REQUIRE(!s.take_playback(h)&&s.transport_closed(h)==LiveStatus::Stale);
+    REQUIRE(!model.indicators().mic_indicator_visible);
+}
+static void receive_fragments(){
+    Clock clock;vs::VoiceSessionModel model(clock);
+    OfflineLiveSession s(model,true);std::string wire;vs::SessionHandle h;
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    LiveReceiveFramer receiver(s,h,clock);
+    const std::string_view setup(ack);
+    REQUIRE(receiver.receive(ReceiveKind::TextFragment,0,setup.substr(0,5))==LiveStatus::Ok);
+    REQUIRE(s.phase()==LivePhase::AwaitSetup);
+    REQUIRE(receiver.receive(ReceiveKind::TextFinal,0,setup.substr(5))==LiveStatus::Ok);
+    REQUIRE(s.phase()==LivePhase::Ready);
+    turn(s,h,1,wire);const auto g=s.current_generation();
+    const std::string_view payload(audio);
+    REQUIRE(receiver.receive(ReceiveKind::BinaryFragment,g,payload.substr(0,21))==LiveStatus::Ok);
+    REQUIRE(!s.take_playback(h));
+    REQUIRE(receiver.receive(ReceiveKind::BinaryFinal,g,payload.substr(21))==LiveStatus::Ok);
+    auto ticket=s.take_playback(h);REQUIRE(ticket&&s.can_play(*ticket));
+    REQUIRE(receiver.receive(ReceiveKind::Close,g,{})==LiveStatus::Closed);
+    REQUIRE(!s.can_play(*ticket)&&!s.take_playback(h)&&!model.indicators().live_active);
+    REQUIRE(receiver.receive(ReceiveKind::TextFinal,g,audio)==LiveStatus::Stale);
+
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    {
+        LiveReceiveFramer mixed(s,h,clock);
+        REQUIRE(mixed.receive(ReceiveKind::TextFragment,0,setup.substr(0,4))==LiveStatus::Ok);
+        REQUIRE(mixed.receive(ReceiveKind::BinaryFinal,0,setup.substr(4))==LiveStatus::Rejected);
+        REQUIRE(s.phase()==LivePhase::Closed);
+    }
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    {
+        LiveReceiveFramer timed(s,h,clock);
+        REQUIRE(timed.receive(ReceiveKind::TextFragment,0,setup.substr(0,4))==LiveStatus::Ok);
+        clock.now+=kMaxPartialMessageMs;
+        REQUIRE(timed.tick()==LiveStatus::Closed&&s.phase()==LivePhase::Closed);
+    }
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    {
+        LiveReceiveFramer too_many(s,h,clock);
+        for(std::size_t i=0;i<kMaxReceiveFragments;++i)
+            REQUIRE(too_many.receive(ReceiveKind::TextFragment,0,{})==LiveStatus::Ok);
+        REQUIRE(too_many.receive(ReceiveKind::TextFinal,0,ack)==LiveStatus::OverBudget);
+    }
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    {
+        LiveReceiveFramer too_large(s,h,clock);
+        REQUIRE(too_large.receive(ReceiveKind::BinaryFragment,0,std::string(kMaxJsonBytes,'x'))==LiveStatus::Ok);
+        REQUIRE(too_large.receive(ReceiveKind::BinaryFinal,0,"x")==LiveStatus::OverBudget);
+    }
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    {
+        LiveReceiveFramer nul(s,h,clock);
+        REQUIRE(nul.receive(ReceiveKind::TextFragment,0,setup.substr(0,4))==LiveStatus::Ok);
+        REQUIRE(nul.receive(ReceiveKind::TextFinal,0,std::string_view("\0extra",6))==LiveStatus::Rejected);
+    }
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    {
+        LiveReceiveFramer idle(s,h,clock);
+        REQUIRE(idle.receive(ReceiveKind::TextFinal,0,ack)==LiveStatus::Ok);
+        clock.now+=120000;
+        REQUIRE(idle.tick()==LiveStatus::Closed&&s.phase()==LivePhase::Closed);
+    }
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    {
+        LiveReceiveFramer stale(s,h,clock);
+        REQUIRE(stale.receive(ReceiveKind::TextFinal,0,ack)==LiveStatus::Ok);
+        turn(s,h,1,wire);const auto oldgen=s.current_generation();
+        REQUIRE(stale.receive(ReceiveKind::TextFragment,oldgen,payload.substr(0,21))==LiveStatus::Ok);
+        // Test driver injects turn completion before the fragment completes.
+        // In real operation the trusted socket driver preserves order.
+        REQUIRE(s.server_message(h,oldgen,done)==LiveStatus::Ok);
+        turn(s,h,2,wire);const auto newgen=s.current_generation();
+        REQUIRE(stale.receive(ReceiveKind::TextFinal,newgen,payload.substr(21))==LiveStatus::Stale);
+        REQUIRE(!s.take_playback(h));
+        REQUIRE(stale.receive(ReceiveKind::TextFinal,newgen,audio)==LiveStatus::Ok);
+        REQUIRE(s.take_playback(h));
+    }
+}
+static void receive_terminal_regressions(){
+    {
+        Clock clock;vs::VoiceSessionModel model(clock);
+        OfflineLiveSession s(model,true);std::string wire;vs::SessionHandle h;
+        REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+        LiveReceiveFramer receiver(s,h,clock);
+        for(std::size_t i=0;i+1<kMaxReceiveFragments;++i)
+            REQUIRE(receiver.receive(ReceiveKind::TextFragment,0,{})==LiveStatus::Ok);
+        REQUIRE(receiver.receive(ReceiveKind::TextFinal,0,ack)==LiveStatus::Ok);
+        REQUIRE(s.phase()==LivePhase::Ready);
+        turn(s,h,1,wire);const auto g=s.current_generation();
+        REQUIRE(receiver.receive(ReceiveKind::BinaryFinal,g,audio)==LiveStatus::Ok);
+        REQUIRE(receiver.receive(ReceiveKind::BinaryFinal,g,audio)==LiveStatus::Ok);
+        auto ticket=s.take_playback(h);REQUIRE(ticket&&s.can_play(*ticket));
+        REQUIRE(receiver.receive(ReceiveKind::Fault,g,{})==LiveStatus::Closed);
+        REQUIRE(!s.can_play(*ticket)&&!s.take_playback(h)&&s.phase()==LivePhase::Closed);
+        REQUIRE(receiver.receive(ReceiveKind::Fault,g,{})==LiveStatus::Stale);
+    }
+    {
+        Clock clock;vs::VoiceSessionModel model(clock);
+        OfflineLiveSession s(model,true);std::string wire;vs::SessionHandle h;
+        REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+        LiveReceiveFramer receiver(s,h,clock);
+        REQUIRE(receiver.receive(ReceiveKind::TextFragment,0,"{")==LiveStatus::Ok);
+        --clock.now;
+        REQUIRE(receiver.tick()==LiveStatus::Closed&&s.phase()==LivePhase::Closed);
+    }
+    {
+        Clock clock;vs::VoiceSessionModel model(clock);
+        OfflineLiveSession s(model,true);std::string wire;vs::SessionHandle h;
+        REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+        std::optional<PlaybackTicket> ticket;
+        {
+            LiveReceiveFramer old(s,h,clock);
+            REQUIRE(old.receive(ReceiveKind::TextFragment,0,"{")==LiveStatus::Ok);
+            REQUIRE(s.transport_closed(h)==LiveStatus::Closed);
+            REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+            REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
+            turn(s,h,1,wire);const auto g=s.current_generation();
+            REQUIRE(s.server_message(h,g,audio)==LiveStatus::Ok);
+            ticket=s.take_playback(h);REQUIRE(ticket&&s.can_play(*ticket));
+        }
+        REQUIRE(ticket&&s.can_play(*ticket));
+        REQUIRE(s.acknowledge_playback(*ticket));
+    }
+    {
+        Clock clock;vs::VoiceSessionModel model(clock);
+        OfflineLiveSession s(model,true);std::string wire;vs::SessionHandle h;
+        REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+        LiveReceiveFramer receiver(s,h,clock);
+        // Oversized input with NUL still fails on the size gate first.
+        std::string oversized(kMaxJsonBytes+1,'x');oversized.back()='\0';
+        REQUIRE(receiver.receive(ReceiveKind::BinaryFinal,0,oversized)==LiveStatus::OverBudget);
+    }
+}
+int main(){codec();lifecycle();bounds();abrupt_close();receive_fragments();receive_terminal_regressions();std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}

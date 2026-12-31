@@ -165,6 +165,22 @@ public:
         if(active_.instance_id&&!model_.session_is_current(active_))terminate_locked();
         return phase_;
     }
+    // A socket may abruptly close without a provider GoAway. The trusted
+    // adapter supplies the exact session captured at socket creation, not
+    // an ID extracted from close payload/reason. There is one logical socket
+    // for each explicit confirmation, no reconnection or resumption here.
+    // A delayed close callback from an old socket must not revoke a newer
+    // confirmation/session. No close code or arbitrary reason is processed.
+    bool transport_current(const vs::SessionHandle& h){
+        std::lock_guard<std::mutex> lock(mu_);
+        return current_locked(h);
+    }
+    LiveStatus transport_closed(const vs::SessionHandle& h){
+        std::lock_guard<std::mutex> lock(mu_);
+        if(!same_session(active_,h))return LiveStatus::Stale;
+        terminate_locked();
+        return LiveStatus::Closed;
+    }
     void cancel(){std::lock_guard<std::mutex> lock(mu_);terminate_locked();}
 
 private:
