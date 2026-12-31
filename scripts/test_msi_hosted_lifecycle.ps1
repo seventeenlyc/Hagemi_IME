@@ -25,51 +25,6 @@ if (-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -ne 5
 Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction Stop
 Add-Type -TypeDefinition (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'standard_account_launcher.cs') -Raw)
 
-# Authentic SEC_IMAGE view mapper (same kernel lock semantics as Explorer/ChatGPT/Antigravity
-# loading a TSF DLL, without executing DllMain).
-Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
-public static class HagemiMsiImageLock {
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-  static extern SafeFileHandle CreateFileMappingW(SafeFileHandle file, IntPtr security, uint protection, uint high, uint low, string name);
-  [DllImport("kernel32.dll", SetLastError=true)]
-  static extern IntPtr MapViewOfFile(SafeFileHandle mapping, uint access, uint high, uint low, UIntPtr bytes);
-  [DllImport("kernel32.dll", SetLastError=true)]
-  static extern bool UnmapViewOfFile(IntPtr view);
-  [StructLayout(LayoutKind.Sequential)]
-  struct Mbi { public IntPtr BaseAddress, AllocationBase; public uint AllocationProtect; public UIntPtr RegionSize; public uint State, Protect, Type; }
-  [DllImport("kernel32.dll", SetLastError=true)]
-  static extern UIntPtr VirtualQuery(IntPtr address, out Mbi info, UIntPtr size);
-  public static IntPtr Open(string path) {
-    using (var f = CreateFileW(path, 0x80000000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero)) {
-      if (f.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-      using (var m = CreateFileMappingW(f, IntPtr.Zero, 0x01000002, 0, 0, null)) {
-        if (m.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-        var v = MapViewOfFile(m, 4, 0, 0, UIntPtr.Zero);
-        if (v == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-        Mbi info;
-        if (VirtualQuery(v, out info, new UIntPtr((uint)Marshal.SizeOf(typeof(Mbi)))) == UIntPtr.Zero ||
-            info.Type != 0x01000000 || info.AllocationBase != v || Marshal.ReadInt16(v) != 0x5a4d) {
-          UnmapViewOfFile(v);
-          throw new InvalidOperationException("MEM_IMAGE view verification failed");
-        }
-        return v;
-      }
-    }
-  }
-  public static void Close(IntPtr v) {
-    if (v != IntPtr.Zero && !UnmapViewOfFile(v)) {
-      throw new Win32Exception(Marshal.GetLastWin32Error());
-    }
-  }
-}
-'@
-
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try {
     if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -238,23 +193,116 @@ $sentinelVal = "HAGEMI-USERDB-SENTINEL-$nonce"
 $workDir = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ("HagemiMsiWork-$nonce")
 $userObj = $null
 $secPw = $null
-$mappedViewX64 = [IntPtr]::Zero
-$mappedViewX86 = [IntPtr]::Zero
-$denyDeleteHandle = $null
+$holderProc = $null
+$holderStopFile = $null
+$holderScriptPath = $null
+
+function Start-ExternalLockHolder([string[]]$ImagePaths, [string[]]$DenyDeletePaths) {
+    if ($null -ne $script:holderProc) { throw 'External lock holder already running' }
+    $token = [guid]::NewGuid().ToString('N')
+    $readyFile = Join-Path $LogDir "lock-ready-$token.txt"
+    $stopFile = Join-Path $LogDir "lock-stop-$token.txt"
+    $holderScript = Join-Path $LogDir "lock-holder-$token.ps1"
+    $imgLiteral = ($ImagePaths | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ','
+    $denLiteral = ($DenyDeletePaths | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ','
+    $code = @"
+Set-StrictMode -Version Latest
+`$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class HagemiExternalLock {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  static extern SafeFileHandle CreateFileMappingW(SafeFileHandle file, IntPtr security, uint protection, uint high, uint low, string name);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern IntPtr MapViewOfFile(SafeFileHandle mapping, uint access, uint high, uint low, UIntPtr bytes);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool UnmapViewOfFile(IntPtr view);
+  [StructLayout(LayoutKind.Sequential)]
+  struct Mbi { public IntPtr BaseAddress, AllocationBase; public uint AllocationProtect; public UIntPtr RegionSize; public uint State, Protect, Type; }
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern UIntPtr VirtualQuery(IntPtr address, out Mbi info, UIntPtr size);
+  public static IntPtr OpenImage(string path) {
+    using (var f = CreateFileW(path, 0x80000000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero)) {
+      if (f.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+      using (var m = CreateFileMappingW(f, IntPtr.Zero, 0x01000002, 0, 0, null)) {
+        if (m.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var v = MapViewOfFile(m, 4, 0, 0, UIntPtr.Zero);
+        if (v == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        Mbi info;
+        if (VirtualQuery(v, out info, new UIntPtr((uint)Marshal.SizeOf(typeof(Mbi)))) == UIntPtr.Zero ||
+            info.Type != 0x01000000 || info.AllocationBase != v || Marshal.ReadInt16(v) != 0x5a4d) {
+          UnmapViewOfFile(v);
+          throw new InvalidOperationException("MEM_IMAGE view verification failed");
+        }
+        return v;
+      }
+    }
+  }
+  public static void CloseImage(IntPtr v) {
+    if (v != IntPtr.Zero) UnmapViewOfFile(v);
+  }
+}
+'@
+`$views = New-Object System.Collections.Generic.List[IntPtr]
+`$handles = New-Object System.Collections.Generic.List[IDisposable]
+try {
+  foreach (`$p in @($imgLiteral)) {
+    if (`$p) { `$views.Add([HagemiExternalLock]::OpenImage(`$p)) }
+  }
+  foreach (`$p in @($denLiteral)) {
+    if (`$p) { `$handles.Add([IO.File]::Open(`$p, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)) }
+  }
+  [IO.File]::WriteAllText('$($readyFile.Replace("'", "''"))', "READY", [Text.Encoding]::ASCII)
+  while (-not (Test-Path -LiteralPath '$($stopFile.Replace("'", "''"))')) {
+    Start-Sleep -Milliseconds 100
+  }
+} finally {
+  foreach (`$h in `$handles) { try { `$h.Dispose() } catch {} }
+  foreach (`$v in `$views) { try { [HagemiExternalLock]::CloseImage(`$v) } catch {} }
+}
+"@
+    [IO.File]::WriteAllText($holderScript, $code, [Text.UTF8Encoding]::new($false))
+    $script:holderStopFile = $stopFile
+    $script:holderScriptPath = $holderScript
+    $p = Start-Process -FilePath $ps51 -ArgumentList "-NoLogo -NoProfile -NonInteractive -File `"$holderScript`"" -PassThru -WindowStyle Hidden
+    [void]$p.Handle
+    $script:holderProc = $p
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($p.HasExited) { throw "External lock holder exited prematurely with code $($p.ExitCode)" }
+        if (Test-Path -LiteralPath $readyFile) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Timed out waiting for external lock holder readiness'
+}
+
+function Assert-ExternalHolderStillAlive([string]$Context) {
+    if ($null -eq $script:holderProc -or $script:holderProc.HasExited) {
+        throw "External host process holding TSF DLL was unexpectedly terminated during $Context"
+    }
+}
 
 function Release-ExternalLocks {
-    if ($script:mappedViewX64 -ne [IntPtr]::Zero) {
-        [HagemiMsiImageLock]::Close($script:mappedViewX64)
-        $script:mappedViewX64 = [IntPtr]::Zero
+    if ($null -ne $script:holderStopFile) {
+        try { [IO.File]::WriteAllText($script:holderStopFile, 'STOP', [Text.Encoding]::ASCII) } catch {}
     }
-    if ($script:mappedViewX86 -ne [IntPtr]::Zero) {
-        [HagemiMsiImageLock]::Close($script:mappedViewX86)
-        $script:mappedViewX86 = [IntPtr]::Zero
+    if ($null -ne $script:holderProc) {
+        try {
+            if (-not $script:holderProc.WaitForExit(15000)) {
+                $script:holderProc.Kill()
+                $script:holderProc.WaitForExit()
+            }
+        } finally {
+            $script:holderProc.Dispose()
+            $script:holderProc = $null
+        }
     }
-    if ($null -ne $script:denyDeleteHandle) {
-        $script:denyDeleteHandle.Dispose()
-        $script:denyDeleteHandle = $null
-    }
+    $script:holderStopFile = $null
 }
 
 try {
@@ -313,13 +361,13 @@ try {
     Run-StandardChild 'first-run'
     Write-Host 'Scene 2 PASS: standard user first-run, idempotent retry, live deploy, quit, sentinel intact'
 
-    # === SCENE 3: MajorUpgrade v0.1.0 -> v0.1.1 while x64 & x86 TSF DLLs are locked by SEC_IMAGE ===
-    Write-Host '=== Scene 3: MajorUpgrade v0.1.0 -> v0.1.1 under dual-arch SEC_IMAGE lock ==='
+    # === SCENE 3: MajorUpgrade v0.1.0 -> v0.1.1 while external process holds dual-arch SEC_IMAGE locks ===
+    Write-Host '=== Scene 3: MajorUpgrade v0.1.0 -> v0.1.1 under external dual-arch SEC_IMAGE lock ==='
     $x64Dll = Join-Path $installRoot 'x64\HagemiIMEx64.dll'
     $x86Dll = Join-Path $installRoot 'x86\HagemiIME.dll'
-    $mappedViewX64 = [HagemiMsiImageLock]::Open($x64Dll)
-    $mappedViewX86 = [HagemiMsiImageLock]::Open($x86Dll)
+    Start-ExternalLockHolder -ImagePaths @($x64Dll, $x86Dll) -DenyDeletePaths @()
     $rcUpgradeLocked = Invoke-MsiExec @('/i', "`"$MsiV2`"") (Join-Path $LogDir '02-upgrade-locked.log') @(0, 3010)
+    Assert-ExternalHolderStillAlive 'Scene 3 locked MajorUpgrade'
     $pendingAfterUpgrade = @(Get-PendingFileRenames | Where-Object { $_ -like '*HagemiIME*' -or $_ -like '*Config.Msi*' })
     Release-ExternalLocks
 
@@ -333,19 +381,18 @@ try {
     if ($productCodeV2 -ceq $productCodeV1) { throw 'Expected new ProductCode after MajorUpgrade' }
     $manifestV2 = Get-Content -LiteralPath (Join-Path $installRoot 'payload-manifest.json') -Raw | ConvertFrom-Json
     if ($manifestV2.version -cne '0.1.1') { throw 'payload-manifest version mismatch after MajorUpgrade' }
-    Write-Host "Scene 3 PASS: locked MajorUpgrade exit=$rcUpgradeLocked, ProductCode=$productCodeV2, ARP=0.1.1, pending_entries=$($pendingAfterUpgrade.Count)"
+    Write-Host "Scene 3 PASS: locked MajorUpgrade exit=$rcUpgradeLocked, external host untouched, ProductCode=$productCodeV2, ARP=0.1.1, pending_entries=$($pendingAfterUpgrade.Count)"
 
     # === SCENE 4: Post-upgrade standard-account verify + sentinel ===
     Write-Host '=== Scene 4: Post-upgrade standard user deploy & sentinel verification ==='
     Run-StandardChild 'verify-upgrade'
     Write-Host 'Scene 4 PASS: upgraded runtime healthy and user dictionary sentinel intact'
 
-    # === SCENE 5: Uninstall via ARP ProductCode while dual-arch TSF DLLs + rime.dll are locked ===
-    Write-Host '=== Scene 5: ARP ProductCode uninstall under dual-arch SEC_IMAGE + deny-delete locks ==='
-    $mappedViewX64 = [HagemiMsiImageLock]::Open($x64Dll)
-    $mappedViewX86 = [HagemiMsiImageLock]::Open($x86Dll)
-    $denyDeleteHandle = [IO.File]::Open((Join-Path $installRoot 'x64\rime.dll'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    # === SCENE 5: Uninstall via ARP ProductCode while external process holds dual-arch SEC_IMAGE + deny-delete locks ===
+    Write-Host '=== Scene 5: ARP ProductCode uninstall under external dual-arch SEC_IMAGE + deny-delete locks ==='
+    Start-ExternalLockHolder -ImagePaths @($x64Dll, $x86Dll) -DenyDeletePaths @((Join-Path $installRoot 'x64\rime.dll'))
     $rcUninstallLocked = Invoke-MsiExec @('/x', $productCodeV2) (Join-Path $LogDir '03-uninstall-locked.log') @(0, 3010)
+    Assert-ExternalHolderStillAlive 'Scene 5 locked ARP uninstall'
     $pendingAfterUninstall = @(Get-PendingFileRenames | Where-Object { $_ -like '*HagemiIME*' -or $_ -like '*Config.Msi*' })
 
     Assert-TsfAbsent
@@ -357,11 +404,12 @@ try {
         throw 'Expected PendingFileRenameOperations entry when locked uninstall returned 3010'
     }
     Run-StandardChild 'verify-sentinel'
-    Write-Host "Scene 5 PASS: locked ARP uninstall exit=$rcUninstallLocked, COM/TSF/ARP/Run/StartMenu cleared immediately, zero parked deadlock, sentinel intact, pending_entries=$($pendingAfterUninstall.Count)"
+    Write-Host "Scene 5 PASS: locked ARP uninstall exit=$rcUninstallLocked, external host untouched, COM/TSF/ARP/Run/StartMenu cleared immediately, zero parked deadlock, sentinel intact, pending_entries=$($pendingAfterUninstall.Count)"
 
-    # === SCENE 6: Reinstall WHILE locks are still held (no reboot yet!) -> release locks -> clean zero-residue uninstall ===
-    Write-Host '=== Scene 6: Reinstall while old locked handles are STILL held (no-reboot recovery) + clean uninstall ==='
+    # === SCENE 6: Reinstall WHILE external locks are still held (no reboot yet!) -> release locks -> clean zero-residue uninstall ===
+    Write-Host '=== Scene 6: Reinstall while external locks are STILL held (no-reboot recovery) + clean uninstall ==='
     $rcReinstallWhileLocked = Invoke-MsiExec @('/i', "`"$MsiV2`"") (Join-Path $LogDir '04-reinstall-while-locked.log') @(0, 3010)
+    Assert-ExternalHolderStillAlive 'Scene 6 no-reboot locked reinstall'
     Release-ExternalLocks
 
     Assert-NoLegacySlotResidue
@@ -393,6 +441,7 @@ try {
         scene6_locked_reinstall_exit      = $rcReinstallWhileLocked
         scene6_clean_uninstall_exit       = $rcUninstallClean
         user_dictionary_sentinel_intact   = $true
+        external_host_never_killed        = $true
         upstream_weasel_untouched         = $true
         zero_legacy_active_or_parked_slot = $true
         production_release_ready          = $false

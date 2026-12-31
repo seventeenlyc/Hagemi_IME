@@ -7,7 +7,7 @@
 1. **标准安装与系统级卸载（ARP）**：注册到 Windows“设置 → 应用 → 已安装的应用 / 控制面板程序和功能”，随时直接卸载或修复，不再要求保存同一版本的旧 EXE。
 2. **彻底消除 TSF DLL 占用死锁**：
    - 卸载/升级前由原生 C++ Custom Action `HagemiStopProductRuntime` 仅针对精确匹配本安装目录的本产品进程（`WeaselServer.exe` / `WeaselDeployer.exe` / `hagemi_worker.exe` / `HagemiIME-Launcher.exe`）优雅退服，**绝不触碰原版小狼毫或外部应用进程**。
-   - 当 Explorer、ChatGPT、Antigravity 等外部进程仍以 `SEC_IMAGE` 映射着 `HagemiIMEx64.dll` / `HagemiIME.dll` 时，MSI 先完成 COM/TSF 反注册与 ARP 清理（或升级替换），将无法立即删除的旧 DLL 交由 Windows 原生 **Restart Manager / `PendingFileRenameOperations`** 在下次重启由系统内核自动清理，返回标准 `3010`（`ERROR_SUCCESS_REBOOT_REQUIRED`），绝不卡死在 `parked/` 目录。
+   - 当 Explorer、ChatGPT、Antigravity 等外部进程仍以 `SEC_IMAGE` 映射着 `HagemiIMEx64.dll` / `HagemiIME.dll` 时，MSI 显式配置 `MSIRESTARTMANAGERCONTROL="DisableShutdown"`，**绝不强杀外部宿主应用以防丢失用户未保存工作**；先完成 COM/TSF 反注册与 ARP 清理（或升级替换），将无法立即删除的旧 DLL 交由 Windows 原生 `PendingFileRenameOperations` 在下次重启由系统内核自动清理，返回标准 `0` 或 `3010`（`ERROR_SUCCESS_REBOOT_REQUIRED`），绝不卡死在 `parked/` 目录，且即使未重启再次安装也不会死锁。
 3. **跨版本无缝覆盖升级（MajorUpgrade）**：固定 `UpgradeCode`（`{2A2B4CDF-069E-5D3A-9D00-FEA122824710}`），使用 `Schedule="afterInstallInitialize"`；升级期间旧版跳过 `HagemiUnregisterTsf`（`REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`），新版装完后幂等校验刷新双视图 COM/TSF 注册，并始终保留 `%APPDATA%\HagemiIME\Rime` 个人词库。
 4. **标准扁平目录与开箱即用**：
    - 安装目录简化为 `%ProgramFiles%\HagemiIME\{x64,x86,licenses}`，同步更新 `patches/weasel-runtime-identity.patch` 中的 `GetHagemiInstallDir()`（同时向后兼容 `active\{x64,x86}`）。

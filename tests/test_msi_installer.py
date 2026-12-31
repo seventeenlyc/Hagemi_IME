@@ -145,7 +145,7 @@ class MsiInstallerTests(unittest.TestCase):
                 'Schedule="afterInstallInitialize"',
                 'Scope="perMachine"',
                 'Property Id="ARPNOMODIFY" Value="1"',
-                'Property Id="MSIRESTARTMANAGERCONTROL" Value="0"',
+                'Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown"',
                 'StandardDirectory Id="ProgramFiles64Folder"',
                 'Directory Id="INSTALLFOLDER" Name="HagemiIME"',
                 'ui:WixUI Id="WixUI_FeatureTree"',
