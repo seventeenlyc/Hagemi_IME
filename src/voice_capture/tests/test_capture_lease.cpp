@@ -105,6 +105,31 @@ int main() {
         lease.cancel(); REQUIRE(!m.session_is_current(h));
     }
     {
+        Clock c; vs::VoiceSessionModel m(c); FakeDevice first, second, alternate;
+        CaptureArbiter arbiter, other_arbiter;
+        const auto h=start(m);
+        first.bytes=kFrameCapacity;
+        PcmCaptureLease a(m,h,first,arbiter,true);
+        PcmFrame frame;
+        REQUIRE(a.start()==CaptureStatus::Ready);
+        for(std::size_t n=0;n<kAsrCaptureBytes/kFrameCapacity;++n)
+            REQUIRE(a.next(frame)==CaptureStatus::Frame);
+        REQUIRE(a.next(frame)==CaptureStatus::Exhausted && first.closes==1);
+        REQUIRE(m.session_is_current(h)); // transcript still authorized
+        PcmCaptureLease b(m,h,second,arbiter,true);
+        REQUIRE(b.start()==CaptureStatus::Denied && second.opens==0);
+        PcmCaptureLease c2(m,h,alternate,other_arbiter,true);
+        REQUIRE(c2.start()==CaptureStatus::Denied && alternate.opens==0);
+        REQUIRE(m.session_is_current(h)); // refusal did not revoke transcription
+        REQUIRE(m.stop_session_if_current(h)==vs::VoiceStatus::Ok);
+        const auto fresh=start(m);
+        REQUIRE(fresh.session_seq!=h.session_seq);
+        PcmCaptureLease retry(m,fresh,second,arbiter,true);
+        REQUIRE(retry.start()==CaptureStatus::Ready && second.opens==1);
+        retry.finish_capture();
+        REQUIRE(second.closes==1 && m.session_is_current(fresh));
+    }
+    {
         Clock c; vs::VoiceSessionModel m(c); FakeDevice d; CaptureArbiter arbiter; const auto h=start(m);
         d.open_ok=false;
         PcmCaptureLease lease(m,h,d,arbiter,true);

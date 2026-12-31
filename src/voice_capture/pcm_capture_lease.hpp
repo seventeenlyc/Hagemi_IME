@@ -100,6 +100,15 @@ public:
             return CaptureStatus::Denied;
         if (!current() || !arbiter_.acquire()) return CaptureStatus::Denied;
         owns_arbiter_ = true;
+        // The device arbiter is only physical ownership. The model permanently
+        // consumes this exact confirmation's capture grant before any open.
+        // A busy device or stale/forged handle does not consume a new grant.
+        bool granted = false;
+        try { granted = model_.try_admit_capture(handle_); } catch (...) {}
+        if (!granted) {
+            arbiter_.release(); owns_arbiter_ = false;
+            return CaptureStatus::Denied;
+        }
         attempted_ = true;
         admitted_.store(true, std::memory_order_release);
         if (!current()) { abort_owner(); return CaptureStatus::Cancelled; }

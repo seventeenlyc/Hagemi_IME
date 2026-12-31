@@ -15,7 +15,9 @@ transport.
   current session before producing a request.
 - One `CaptureArbiter` per trusted voice backend arbitrates physical ownership
   between ASR and Live. Logical cancellation does not release the lease until
-  owner-thread cleanup completes. No second physical capture is started.
+  owner-thread cleanup completes. The session model atomically consumes the
+  exact confirmed session capture grant once, even across newly constructed
+  leases or arbiters. Only a newly confirmed session can acquire again.
 - Fixed PCM16LE 16 kHz mono, at most 3200 bytes/frame, bounded read wait of
   100 ms, 128-frame hard limit, and a five-second ASR capture cap. A Live
   coordinator may select its own smaller bound up to the model hard cap.
