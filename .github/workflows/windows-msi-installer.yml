@@ -2,12 +2,13 @@ name: Windows Installer (MSI) Build & Hosted Lifecycle CI
 
 on:
   push:
-    branches: ["main", "ai/HAGEMI-IME-106-WINDOWS-MSI-INSTALLER", "ai/HAGEMI-IME-107-MSI-SIMPLIFIED-BASE"]
+    branches: ["main", "ai/HAGEMI-IME-106-WINDOWS-MSI-INSTALLER", "ai/HAGEMI-IME-107-MSI-SIMPLIFIED-BASE", "ai/HAGEMI-IME-108-MSPINYIN-UI-UX"]
     paths:
       - ".github/workflows/windows-msi-installer.yml"
       - "installer/wix_toolchain.lock.json"
       - "installer/simplified_base.lock.json"
       - "installer/msi/**"
+      - "weasel_config/**"
       - "data/dicts/curated/**"
       - "native/msi_common/**"
       - "native/msi_custom_action/**"
@@ -28,6 +29,7 @@ on:
       - "installer/wix_toolchain.lock.json"
       - "installer/simplified_base.lock.json"
       - "installer/msi/**"
+      - "weasel_config/**"
       - "data/dicts/curated/**"
       - "native/msi_common/**"
       - "native/msi_custom_action/**"
@@ -206,11 +208,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $pkgDir = Join-Path $env:RUNNER_TEMP 'msi-verified-package'
           New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
-          $msiSrc = Join-Path $env:RUNNER_TEMP 'built-msis/HagemiIME-0.1.0-x64.msi'
-          $msiDst = Join-Path $pkgDir 'HagemiIME-0.1.0-x64.msi'
+          $msiSrc = Join-Path $env:RUNNER_TEMP 'built-msis/HagemiIME-0.1.1-x64.msi'
+          $msiDst = Join-Path $pkgDir 'HagemiIME-0.1.1-x64.msi'
           Copy-Item -LiteralPath $msiSrc -Destination $msiDst -Force
           $hash = (Get-FileHash -LiteralPath $msiDst -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sumLine = "$hash  HagemiIME-0.1.0-x64.msi`n"
+          $sumLine = "$hash  HagemiIME-0.1.1-x64.msi`n"
           [IO.File]::WriteAllText((Join-Path $pkgDir 'SHA256SUMS.txt'), $sumLine, [Text.UTF8Encoding]::new($false))
           Write-Host "Verified MSI ready: $msiDst ($((Get-Item -LiteralPath $msiDst).Length) bytes, sha256=$hash)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

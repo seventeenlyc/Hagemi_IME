@@ -25,6 +25,7 @@
 #include <sddl.h>
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <optional>
@@ -208,12 +209,18 @@ TipEnableStatus ensure_user_tip_enabled(bool mutate) {
     ~FreeMod() { FreeLibrary(m); }
   } guard{mod};
 
-  struct LayoutOrTip {
+  // Matches WinSDK input.h LAYOUTORTIPPROFILE layout for EnumEnabledLayoutOrTip.
+  struct LayoutOrTipProfile {
+    DWORD dwProfileType;
+    LANGID langid;
+    CLSID clsid;
+    GUID guidProfile;
+    GUID catid;
+    DWORD dwSubstituteLayout;
     DWORD dwFlags;
     WCHAR szId[MAX_PATH];
-    WCHAR szName[MAX_PATH];
   };
-  using EnumEnabledFn = UINT(WINAPI*)(LPCWSTR, LPCWSTR, LPCWSTR, LayoutOrTip*, UINT);
+  using EnumEnabledFn = UINT(WINAPI*)(LPCWSTR, LPCWSTR, LPCWSTR, LayoutOrTipProfile*, UINT);
   using InstallTipFn = BOOL(WINAPI*)(LPCWSTR, DWORD);
 
   const auto enum_fn =
@@ -227,9 +234,14 @@ TipEnableStatus ensure_user_tip_enabled(bool mutate) {
     if (!enum_fn) return false;
     const UINT count = enum_fn(nullptr, nullptr, nullptr, nullptr, 0);
     if (count == 0 || count > 256) return false;
-    std::vector<LayoutOrTip> items(count);
+    std::vector<LayoutOrTipProfile> items(count);
     const UINT filled = enum_fn(nullptr, nullptr, nullptr, items.data(), count);
     for (UINT i = 0; i < filled; ++i) {
+      if (items[i].langid == 0x0804 &&
+          IsEqualGUID(items[i].clsid, hagemi::identity::kTextService) &&
+          IsEqualGUID(items[i].guidProfile, hagemi::identity::kProfile)) {
+        return true;
+      }
       items[i].szId[MAX_PATH - 1] = L'\0';
       if (hagemi::msi::iequals_ascii(strip_0x_prefix(items[i].szId), target_norm)) {
         return true;
@@ -271,7 +283,60 @@ void notify_user(const Options& opts, const wchar_t* text, UINT flags) {
   }
 }
 
-bool write_advisory_state(const fs::path& root, const char* status_text) {
+std::string compute_shared_config_tag(const fs::path& root) {
+  const fs::path shared_data = root / L"x64" / L"data";
+  std::uint64_t h = 14695981039346656037ULL;
+  auto feed_file = [&](const fs::path& p) {
+    Handle f(CreateFileW(p.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!f.valid() || !first_run::canonical_handle(f.value, p, false)) {
+      h ^= 0xFFu;
+      h *= 1099511628211ULL;
+      return;
+    }
+    std::array<unsigned char, 4096> buf{};
+    DWORD n = 0;
+    while (ReadFile(f.value, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr) && n > 0) {
+      for (DWORD i = 0; i < n; ++i) {
+        h ^= buf[i];
+        h *= 1099511628211ULL;
+      }
+    }
+    h ^= 0x5Au;
+    h *= 1099511628211ULL;
+  };
+  feed_file(shared_data / L"default.yaml");
+  feed_file(shared_data / L"weasel.yaml");
+  feed_file(shared_data / L"hagemi_pinyin_simp.schema.yaml");
+  char hex[20]{};
+  std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
+  return std::string(hex);
+}
+
+bool launcher_state_matches_tag(const std::string& tag) {
+  PWSTR raw = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw)) || !raw) {
+    return false;
+  }
+  const fs::path state_path = fs::path(raw) / L"HagemiIME" / L"launcher_state.json";
+  CoTaskMemFree(raw);
+  Handle f(CreateFileW(state_path.c_str(), GENERIC_READ,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+  if (!f.valid() || !first_run::canonical_handle(f.value, state_path, false)) return false;
+  std::string content(4096, '\0');
+  DWORD n = 0;
+  if (!ReadFile(f.value, content.data(), static_cast<DWORD>(content.size()), &n, nullptr) || n == 0) {
+    return false;
+  }
+  content.resize(n);
+  const std::string needle = "\"config_tag\":\"" + tag + "\"";
+  return content.find(needle) != std::string::npos;
+}
+
+bool write_advisory_state(const fs::path& root, const char* status_text,
+                          const std::string& config_tag) {
   PWSTR raw = nullptr;
   if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw)) || !raw) {
     return false;
@@ -322,7 +387,8 @@ bool write_advisory_state(const fs::path& root, const char* status_text) {
   }
 
   const std::string body = "{\"schema_version\":1,\"installer\":\"msi\",\"install_root\":\"" +
-                           escaped_root + "\",\"updated_at_utc\":\"" + when +
+                           escaped_root + "\",\"config_tag\":\"" + config_tag +
+                           "\",\"updated_at_utc\":\"" + when +
                            "\",\"status\":\"" + status_text + "\"}\n";
   bool owned = false;
   bool flushed = false;
@@ -405,6 +471,7 @@ bool msi_build_present(const fs::path& root, UserTree& t) {
   UserTree check{t.roaming, t.rime, {}};
   if (!first_run::hold_dir(check, build) ||
       !first_run::nonempty_compiled(build / L"default.yaml") ||
+      !first_run::nonempty_compiled(build / L"weasel.yaml") ||
       !first_run::nonempty_compiled(build / L"hagemi_pinyin_simp.schema.yaml") ||
       !first_run::nonempty_compiled(build / L"hagemi_pinyin_simp.table.bin") ||
       !first_run::nonempty_compiled(build / L"hagemi_pinyin_simp.prism.bin")) {
@@ -527,7 +594,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   auto tree = first_run::user_tree(true);
   if (!tree) return 61;
 
-  const bool force_deploy = (opts->mode == Mode::deploy);
+  const std::string config_tag = compute_shared_config_tag(*root);
+  const bool config_changed = !launcher_state_matches_tag(config_tag);
+  const bool force_deploy = (opts->mode == Mode::deploy) || config_changed;
   if (!deploy_with_or_without_server(*root, *tree, *pipe, force_deploy)) {
     notify_user(*opts, L"Hagemi IME 词库部署未完成，请稍后重试。", MB_OK | MB_ICONWARNING);
     return 64;
@@ -560,6 +629,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return 70;
   }
 
-  (void)write_advisory_state(*root, force_deploy ? "deployed_ready" : "ready");
+  (void)write_advisory_state(*root, force_deploy ? "deployed_ready" : "ready", config_tag);
   return 0;
 }
