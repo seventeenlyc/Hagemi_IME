@@ -92,7 +92,7 @@ function Get-HagemiArpEntries {
             } finally { $uninst.Dispose() }
         }
     } finally { $base.Dispose() }
-    return , @($found)
+    return @($found)
 }
 
 function Assert-UpstreamWeaselUntouched {
