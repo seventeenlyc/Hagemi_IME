@@ -556,11 +556,18 @@ public:
     std::atomic<bool> response_sent{false};
 private:
     void serve() {
-        fd_set ready;
-        FD_ZERO(&ready);
-        FD_SET(listener_, &ready);
-        timeval timeout{5, 0};
-        if (select(0, &ready, nullptr, nullptr, &timeout) != 1) return;
+        auto accept_limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        bool readable = false;
+        while (!stop_.load() && std::chrono::steady_clock::now() < accept_limit) {
+            fd_set ready;
+            FD_ZERO(&ready);
+            FD_SET(listener_, &ready);
+            timeval timeout{0, 50000};
+            const int selected = select(0, &ready, nullptr, nullptr, &timeout);
+            if (selected == 1) { readable = true; break; }
+            if (selected < 0) return;
+        }
+        if (!readable) return;
         SOCKET client = accept(listener_, nullptr, nullptr);
         if (client == INVALID_SOCKET) return;
         DWORD limit = 3000;
@@ -603,9 +610,11 @@ private:
     std::thread thread_;
 };
 
+template <class Calls = hagemi::provider_http::detail::NativeAsyncHttpCalls>
 HttpResponse exchange_loopback(unsigned short port, std::size_t max_bytes,
                                const CancelToken& cancel,
-                               std::chrono::milliseconds budget) {
+                               std::chrono::milliseconds budget,
+                               const Calls& calls = Calls{}) {
     using namespace hagemi::provider_http::detail;
     const auto deadline = std::chrono::steady_clock::now() + budget;
     WinHttpHandle session(WinHttpOpen(L"HagemiSyntheticTest", WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -623,7 +632,94 @@ HttpResponse exchange_loopback(unsigned short port, std::size_t max_bytes,
     REQUIRE(state);
     state->headers = L"Content-Type: application/json\r\n";
     state->upload = "{}";
-    return run_async_exchange(req.h, state, max_bytes, cancel, deadline);
+    return run_async_exchange(req.h, state, max_bytes, cancel, deadline, calls);
+}
+
+// Faults injected only at the synchronous API return boundary. All actual
+// context registration and handle-closing callbacks remain from WinHTTP.
+struct CancelAfterRegistration : hagemi::provider_http::detail::NativeAsyncHttpCalls {
+    explicit CancelAfterRegistration(CancelToken& target) : token(target) {}
+    CancelToken& token;
+    void after_callback_registered() const noexcept { token.cancel(); }
+    BOOL send(HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD_PTR) const noexcept {
+        REQUIRE(false); // no send may start after the cancellation check
+        return FALSE;
+    }
+};
+struct RejectSend : hagemi::provider_http::detail::NativeAsyncHttpCalls {
+    mutable unsigned send_calls = 0;
+    BOOL send(HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD_PTR) const noexcept {
+        ++send_calls;
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    BOOL receive(HINTERNET) const noexcept { REQUIRE(false); return FALSE; }
+};
+struct RejectReceive : hagemi::provider_http::detail::NativeAsyncHttpCalls {
+    mutable unsigned receive_calls = 0;
+    BOOL receive(HINTERNET) const noexcept {
+        ++receive_calls;
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+};
+void require_callbacks_drained() {
+    using namespace std::chrono;
+    using hagemi::provider_http::detail::AsyncWinHttpState;
+    auto deadline = steady_clock::now()+seconds(4);
+    while (AsyncWinHttpState::outstanding_count() != 0 && steady_clock::now()<deadline)
+        std::this_thread::sleep_for(milliseconds(5));
+    REQUIRE(AsyncWinHttpState::outstanding_count() == 0);
+}
+
+void test_winhttp_failure_cleanup() {
+    using namespace std::chrono;
+    using hagemi::provider_http::detail::WinHttpHandle;
+    require_callbacks_drained();
+    auto close_failures = WinHttpHandle::close_failure_count();
+    {
+        CancelToken token;
+        const CancelAfterRegistration hook(token);
+        // Connect only creates a handle; neither case opens a socket.
+        auto r = exchange_loopback(1, 16, token, seconds(4), hook);
+        REQUIRE(r.error == HttpError::Cancelled && r.body.empty());
+        require_callbacks_drained();
+    }
+    {
+        CancelToken token;
+        const RejectSend hook;
+        auto r = exchange_loopback(1, 16, token, seconds(4), hook);
+        REQUIRE(hook.send_calls == 1);
+        REQUIRE(r.error == HttpError::NetworkError && r.body.empty());
+        require_callbacks_drained();
+    }
+    {
+        CancelToken token;
+        LoopbackPeer peer("", true);
+        const RejectReceive hook;
+        auto r = exchange_loopback(peer.port, 16, token, seconds(4), hook);
+        REQUIRE(hook.receive_calls == 1);
+        REQUIRE(r.error == HttpError::NetworkError && r.body.empty());
+        require_callbacks_drained();
+    }
+    REQUIRE(WinHttpHandle::close_failure_count() == close_failures);
+    // Deterministic close failure diagnostic. The fake does not close the
+    // real session; explicitly dispose of it outside the wrapper afterward.
+    HINTERNET session = WinHttpOpen(L"HagemiCloseDiagnosticTest", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    REQUIRE(session != nullptr);
+    unsigned calls = 0;
+    {
+        WinHttpHandle holder(session);
+        holder.close_using([&](HINTERNET actual) noexcept -> BOOL {
+            REQUIRE(actual == session);
+            ++calls;
+            return FALSE;
+        });
+        REQUIRE(!holder);
+    }
+    REQUIRE(calls == 1 && WinHttpHandle::close_failure_count() == close_failures + 1);
+    REQUIRE(WinHttpCloseHandle(session));
 }
 
 void test_windows_async_loopback() {
@@ -655,7 +751,10 @@ void test_windows_async_loopback() {
         auto response = exchange_loopback(peer.port, 16, token, milliseconds(1000));
         REQUIRE(peer.response_sent.load()); // POST reached the peer; no response headers sent
         REQUIRE(response.error == HttpError::Timeout && response.body.empty());
-        REQUIRE(steady_clock::now()-start < seconds(3));
+        const auto elapsed = duration_cast<milliseconds>(steady_clock::now()-start);
+        std::printf("WinHTTP stalled loopback setup+exchange+close elapsed_ms=%lld\n",
+                    static_cast<long long>(elapsed.count()));
+        REQUIRE(elapsed < seconds(3));
     }
     {
         LoopbackPeer peer(head+"8\r\n\r\nxx", true);
@@ -663,7 +762,10 @@ void test_windows_async_loopback() {
         auto response = exchange_loopback(peer.port, 16, token, milliseconds(1000));
         REQUIRE(peer.response_sent.load()); // prove actual stalled receive
         REQUIRE(response.error == HttpError::Timeout && response.body.empty());
-        REQUIRE(steady_clock::now()-start < seconds(3));
+        const auto elapsed = duration_cast<milliseconds>(steady_clock::now()-start);
+        std::printf("WinHTTP stalled loopback setup+exchange+close elapsed_ms=%lld\n",
+                    static_cast<long long>(elapsed.count()));
+        REQUIRE(elapsed < seconds(3));
     }
     {
         LoopbackPeer peer(head+"8\r\n\r\nxx", true);
@@ -681,14 +783,14 @@ void test_windows_async_loopback() {
         trigger.join();
         REQUIRE(peer.response_sent.load());
         REQUIRE(response.error == HttpError::Cancelled && response.body.empty());
+        std::printf("WinHTTP cancelled loopback setup+exchange+close elapsed_ms=%lld\n",
+                    static_cast<long long>(duration_cast<milliseconds>(elapsed).count()));
         REQUIRE(elapsed < seconds(3));
     }
     // All callback-owned buffers must ultimately be released after their
     // request handles close, including cancelled and deadline-aborted reads.
-    auto deadline = steady_clock::now()+seconds(4);
-    while (AsyncWinHttpState::outstanding_count() != 0 && steady_clock::now()<deadline)
-        std::this_thread::sleep_for(milliseconds(5));
-    REQUIRE(AsyncWinHttpState::outstanding_count() == 0);
+    require_callbacks_drained();
+    test_winhttp_failure_cleanup();
     {
         std::vector<std::shared_ptr<AsyncWinHttpState>> held;
         for (unsigned i = 0; i < AsyncWinHttpState::kMaxOutstanding; ++i) {

@@ -41,19 +41,30 @@ inline void wipe_wstring(std::wstring& text) noexcept {
 struct WinHttpHandle {
     HINTERNET h = nullptr;
     explicit WinHttpHandle(HINTERNET handle = nullptr) noexcept : h(handle) {}
-    ~WinHttpHandle() noexcept { if (h != nullptr) WinHttpCloseHandle(h); }
+    ~WinHttpHandle() noexcept { close_using(WinHttpCloseHandle); }
+    // Do not retry a failed close or free callback-owned buffers: the OS may
+    // still access them. Count failures without exposing handle, URL or text.
+    static std::uint64_t close_failure_count() noexcept {
+        return close_failures.load(std::memory_order_relaxed);
+    }
+    template <class Close>
+    void close_using(Close close) noexcept {
+        const HINTERNET handle = std::exchange(h, nullptr);
+        if (handle && !close(handle)) close_failures.fetch_add(1, std::memory_order_relaxed);
+    }
     WinHttpHandle(const WinHttpHandle&) = delete;
     WinHttpHandle& operator=(const WinHttpHandle&) = delete;
     explicit operator bool() const noexcept { return h != nullptr; }
+private:
+    inline static std::atomic<std::uint64_t> close_failures{0};
 };
 
 // Bound outstanding asynchronous teardown states globally. On cancellation
 // WinHTTP may still be writing the buffers or running callbacks after Close.
 struct AsyncWinHttpState {
 private:
-    struct ConstructionKey {};
+    AsyncWinHttpState() = default;
 public:
-    explicit AsyncWinHttpState(ConstructionKey) {}
     static constexpr unsigned kMaxOutstanding = 32;
     static unsigned outstanding_count() noexcept { return outstanding.load(std::memory_order_acquire); }
 private:
@@ -70,11 +81,15 @@ public:
             outstanding.fetch_sub(1, std::memory_order_acq_rel);
             return {};
         }
-        try { return std::make_shared<AsyncWinHttpState>(ConstructionKey{}); }
+        AsyncWinHttpState* raw = nullptr;
+        try { raw = new AsyncWinHttpState; }
         catch (...) {
             outstanding.fetch_sub(1, std::memory_order_acq_rel);
             throw;
         }
+        // shared_ptr's constructor deletes raw on control-block allocation
+        // failure; its destructor then returns the admission slot exactly once.
+        return std::shared_ptr<AsyncWinHttpState>(raw);
     }
     ~AsyncWinHttpState() noexcept {
         wipe_wstring(headers);
@@ -122,15 +137,32 @@ inline void CALLBACK async_http_callback(HINTERNET, DWORD_PTR context, DWORD sta
     }
 }
 
+// This narrow internal call boundary permits deterministic fault tests for
+// synchronous API rejection while using real WinHTTP handles and callbacks.
+// There is no runtime switch/provider override in the public transport.
+struct NativeAsyncHttpCalls {
+    void after_callback_registered() const noexcept {}
+    BOOL send(HINTERNET request, LPCWSTR headers, DWORD header_length,
+              LPVOID upload, DWORD upload_length, DWORD_PTR context) const noexcept {
+        return WinHttpSendRequest(request, headers, header_length, upload,
+                                  upload_length, upload_length, context);
+    }
+    BOOL receive(HINTERNET request) const noexcept {
+        return WinHttpReceiveResponse(request, nullptr);
+    }
+};
+
 // Request lifetime is owned by the invoking stack. The callback has no
 // request/transport/token reference, only its separately retained state.
 // All API calls and handle close occur on the invoking thread; callbacks only
 // report completions. Tests exercise these same stages via a loopback fixture.
+template <class Calls = NativeAsyncHttpCalls>
 inline HttpResponse run_async_exchange(HINTERNET request,
                                        const std::shared_ptr<AsyncWinHttpState>& state,
                                        std::size_t max_response_bytes,
                                        const CancelToken& cancel,
-                                       std::chrono::steady_clock::time_point deadline) {
+                                       std::chrono::steady_clock::time_point deadline,
+                                       const Calls& calls = Calls{}) {
     HttpResponse resp;
     auto fail = [&](HttpError error) {
         const auto stopped = check_abort(cancel, deadline);
@@ -154,19 +186,20 @@ inline HttpResponse run_async_exchange(HINTERNET request,
             == WINHTTP_INVALID_STATUS_CALLBACK)
         return fail(HttpError::NetworkError);
     owner.release();
+    calls.after_callback_registered();
     if (const auto error = abort(); error != HttpError::None) return fail(error);
 
     const DWORD body_len = static_cast<DWORD>(state->upload.size());
-    if (!WinHttpSendRequest(request, state->headers.c_str(),
-                            static_cast<DWORD>(state->headers.size()), state->upload.data(),
-                            body_len, body_len, ctx))
+    if (!calls.send(request, state->headers.c_str(),
+                    static_cast<DWORD>(state->headers.size()), state->upload.data(),
+                    body_len, ctx))
         return fail(winhttp_error(GetLastError()));
     auto complete = state->mailbox.wait(AsyncStage::Send, cancel, deadline);
     if (complete.error != HttpError::None) return fail(complete.error);
     // Headers have been consumed; no need to retain our credential copy.
     wipe_wstring(state->headers);
     if (const auto error = abort(); error != HttpError::None) return fail(error);
-    if (!WinHttpReceiveResponse(request, nullptr)) return fail(winhttp_error(GetLastError()));
+    if (!calls.receive(request)) return fail(winhttp_error(GetLastError()));
     complete = state->mailbox.wait(AsyncStage::Headers, cancel, deadline);
     if (complete.error != HttpError::None) return fail(complete.error);
     wipe_string(state->upload);
@@ -269,6 +302,11 @@ public:
         resp.set_error(HttpError::UnsupportedPlatform);
         return resp;
 #else
+        auto stopped = [&] {
+            const auto error = detail::check_abort(cancel, req.deadline());
+            if (error != HttpError::None) resp.set_error(error);
+            return error != HttpError::None;
+        };
         auto to_wide = [](const std::string& utf8) -> std::wstring {
             if (utf8.empty()) {
                 return {};
@@ -295,6 +333,7 @@ public:
             return resp;
         }
 
+        if (stopped()) return resp;
         const int tmo = static_cast<int>(req.timeout_ms());
         if (!WinHttpSetTimeouts(session.h, tmo, tmo, tmo, tmo)) {
             resp.set_error(HttpError::NetworkError);
@@ -310,6 +349,7 @@ public:
             return resp;
         }
 
+        if (stopped()) return resp;
         std::wstring whost = to_wide(req.canonical_host());
         detail::WinHttpHandle connect(
             WinHttpConnect(session.h, whost.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
@@ -318,6 +358,7 @@ public:
             return resp;
         }
 
+        if (stopped()) return resp;
         std::wstring wpath = to_wide(req.path());
         detail::WinHttpHandle request(WinHttpOpenRequest(
             connect.h,
@@ -332,6 +373,7 @@ public:
             return resp;
         }
 
+        if (stopped()) return resp;
         DWORD disable_flags =
             WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
         if (!WinHttpSetOption(request.h,
@@ -344,6 +386,7 @@ public:
 
         // Strict TLS certificate verification: never set SECURITY_FLAG_IGNORE_* flags.
 
+        if (stopped()) return resp;
         auto state = detail::AsyncWinHttpState::create();
         if (!state) {
             resp.set_error(HttpError::InvalidState);

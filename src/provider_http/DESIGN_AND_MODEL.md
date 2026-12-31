@@ -31,3 +31,10 @@
 - `WINHTTP_FLAG_ASYNC`，每个请求单一驱动线程调用 Send/Receive/Read，回调仅投递单一完成事件；不会从回调递归调用 WinHTTP，不持有借用请求、父 cancel token 或协调器指针。等待使用同一 steady-clock deadline 和 5ms 轮询取消（不是每阶段重新计时）。过期/取消优先于就绪；中途失败清空响应；读上限每次最多剩余预算 + 1 字节以判断溢出。
 - 请求句柄由驱动线程 RAII 关闭（不并行操作同一 handle）；状态另由 WinHTTP 回调持有一份共享引用，直到最后的 HANDLE_CLOSING 通知。发送/读取缓冲区在取消后的异步收尾仍有效；请求头发送完成后擦除，upload 收到 response headers 后擦除，异常/取消时最后释放擦除。收尾未释放的状态计入全局 32 个上限；超限拒绝，不产生无界 detached thread 或堆积。OS 句柄关闭调用仍为同步，不能宣称任意 OS stall 下绝对硬实时。
 - 合成门禁：跨平台 mailbox 早到、误序、重复、迟到、取消/截止测试；Windows 测试只在 127.0.0.1 一次性监听随机端口，经过同一异步 Send/Receive/Read 与 close 收尾（合成 payload/无凭据），验证成功、超限、部分响应停滞的总截止、取消以及回调状态最终释放和容量限制。测试局部连接不经过生产 provider 白名单，也不将测试地址引入生产 transport 构造接口；不联通真实 API。真实 HTTPS、凭据、实际 Provider/TSF 集成另立门禁。WinHTTP 的 final callback/缓冲生命周期依据 Microsoft WinHttpCloseHandle、WinHttpSendRequest、WinHttpReadData 官方文档。
+
+## HAGEMI-IME-107: 异步退出路径补强
+
+- 生产默认调用仍固定为真实 WinHTTP API，门禁仍关闭。仅内部编译期调用边界用于确定性合成故障注入；没有公开的 URL、代理、任意端口或故障注入运行时配置。
+- 托管 Windows 使用真实异步请求句柄及真实 closing 回调，覆盖接管 context 后发送前撤销、send/receive 同步拒绝（在 API 返回边界注入固定错误）；每个场景关闭后独立断言保留状态归零。发送前两种情形禁止实际 socket 请求，receive 拒绝使用本地合成 peer。
+- 检查所有 WinHttpCloseHandle 返回值，失败累计无敏感数据的计数，句柄不盲目重试且绝不因 close 失败提前释放 callback-owned state。模拟一次失败验证计数和不重试；测试另行释放其本身未关闭的真实临时 session。状态构造只允许静态 factory，避免绕开配额导致计数下溢。
+- 追加 setup 各同步 API 之间的取消/总截止检查；回环测试记录测量值，计时覆盖 session/connect/request 初始化、异步等待及请求/父句柄关闭，而非仅 mailbox。停滞场景 1s 总预算、5s 阶段超时、实际返回 <3s 的隔离验收门禁；取消同样 <3s。该实测不代表任意 OS stall 的硬实时保证；真实 HTTPS/认证/实际用户运行仍需独立授权及验收。
