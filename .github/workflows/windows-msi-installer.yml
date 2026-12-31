@@ -145,7 +145,7 @@ jobs:
           $baseRepo = Join-Path $env:RUNNER_TEMP 'hagemi-base-repo'
           $auditedGen = Join-Path $env:RUNNER_TEMP 'audited-generation'
           python scripts/prepare_installer_generation.py `
-            --zip-path $zip `
+            --zip $zip `
             --expected-zip-sha256 $env:PREVIEW_SHA256 `
             --commit $env:BASE_SHA `
             --repo-root $baseRepo `
