@@ -1,0 +1,123 @@
+#include "offline_association_dispatcher.hpp"
+#include "timed_focus_authority.hpp"
+#include "ai_worker/provider_runtime_fixture.hpp"
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <functional>
+#include <atomic>
+#include <thread>
+namespace pa=hagemi::ipc::product_association;
+namespace fixture=hagemi::ai::fixture;
+namespace as=hagemi::app_settings;
+namespace cs=hagemi::config_store;
+namespace pw=hagemi::provider_wire;
+namespace pr=hagemi::provider_runtime;
+using namespace pa;
+#define REQUIRE(x) do { if(!(x)){std::cerr<<"fixture check failed at "<<__LINE__<<"\n";std::abort();} } while(false)
+
+struct TempSettings {
+    std::filesystem::path root;
+    TempSettings(){
+        const auto epoch=std::chrono::steady_clock::now().time_since_epoch().count();
+        for(unsigned i=0;i<32;++i){
+            auto path=std::filesystem::temp_directory_path()/("hagemi-assoc-fixture-"+std::to_string(epoch)+"-"+std::to_string(i));
+            std::error_code ec;
+            if(std::filesystem::create_directory(path,ec)){root=std::move(path);break;}
+        }
+        REQUIRE(!root.empty());
+    }
+    ~TempSettings(){
+        std::error_code ec;
+        std::filesystem::remove(root/"settings.cfg",ec);
+        std::filesystem::remove(root,ec);
+    }
+};
+class FakeClock final : public IFocusClock {
+public:
+    std::uint64_t now_ms() const noexcept override {return now.load();}
+    std::atomic<std::uint64_t> now{1000};
+};
+class HookTransport final : public ph::IHttpTransport {
+public:
+    explicit HookTransport(unsigned* calls):inner_(calls){}
+    ph::HttpResponse execute(const ph::ValidatedHttpRequest& req,const ph::CancelToken& tok) override {
+        auto response=inner_.execute(req,tok);
+        if (hook) hook();
+        cancelled_after_hook = tok.is_cancelled();
+        return response;
+    }
+    std::function<void()> hook;
+    bool cancelled_after_hook=false;
+private:
+    fixture::FixtureTransport inner_;
+};
+int main(){
+    TempSettings temp;
+    as::AppSettingsStore settings(temp.root,temp.root/"settings.cfg");
+    auto store=std::make_shared<cs::InMemoryConfigStore>();
+    cs::SecretBuffer secret;
+    REQUIRE(cs::SecretBuffer::try_from_string(fixture::kGeminiFixtureKey,secret));
+    REQUIRE(store->write({"gemini","api_key"},secret).status==cs::StoreStatus::Ok);
+    secret.clear();
+    unsigned calls=0;
+    auto wire=std::make_shared<fixture::RealWire>();
+    auto transport=std::make_shared<HookTransport>(&calls);
+    pr::RuntimeLimits limits;limits.candidate_ttl_ms=1000;
+    ai::ProviderWorkerSession worker(settings,store,wire,transport,limits);
+    as::AppSettings synthetic;
+    synthetic.ai_features_enabled=true;synthetic.cloud_calls_enabled=true;
+    synthetic.provider=as::ProviderChoice::GeminiApi;synthetic.model_id="fixture-gemini";
+    REQUIRE(settings.save(synthetic).ok());
+    REQUIRE(worker.reload()==ai::WorkerReloadStatus::Applied);
+    FakeClock clock;
+    {
+        TimedFocusAuthority disabled(worker,clock);
+        FocusObservation positive{1,1000,1,4,5,DesktopState::NormalUnlocked,
+                                  FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+        REQUIRE(disabled.observe(positive)==FocusDecision::Denied);
+        REQUIRE(!disabled.current_stamp(4,5).complete());
+        std::string unused; ph::CancelToken token;
+        REQUIRE(disabled.dispatch(SuggestionRole::AuthorizedSuggestion,"",token,unused)==DispatchStatus::Disabled);
+        REQUIRE(calls==0);
+    }
+    {
+        TimedFocusAuthority owner(worker,clock,true);
+        FocusObservation obs{1,1000,1,4,5,DesktopState::NormalUnlocked,
+                             FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+        REQUIRE(owner.observe(obs)==FocusDecision::Authorized);
+        const auto first=owner.current_stamp(4,5);
+        REQUIRE(first.complete());
+        Request request{first,4,5,1,"synthetic-timer-thread","ai"};
+        std::string message,reply;
+        ph::CancelToken token;
+        REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,request,message));
+        // Remain inside fake transport: the independent timer must revoke
+        // without any dispatch-return path, tick, or host input callback.
+        transport->hook=[&]{
+            clock.now=2000;
+            auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(worker.current_view().stamp.complete() &&
+                  std::chrono::steady_clock::now()<deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            REQUIRE(!worker.current_view().stamp.complete());
+        };
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
+        REQUIRE(reply.empty()&&calls==1&&transport->cancelled_after_hook);
+        transport->hook={};
+        // New time and generation; old messages are denied, fresh ones pass.
+        clock.now=2001;obs.sequence=2;obs.sampled_at_ms=2001;
+        REQUIRE(owner.observe(obs)==FocusDecision::Authorized);
+        const auto second=owner.current_stamp(4,5);
+        REQUIRE(second.complete()&&!same_authority(first,second));
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
+        request={second,4,5,2,"synthetic-timer-fresh","ai"};
+        REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,request,message));
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Reply);
+        REQUIRE(calls==2&&!reply.empty());
+        // Leave authorization active; destruction must revoke and join.
+    }
+    REQUIRE(!worker.current_view().stamp.complete()&&calls==2);
+    std::cout<<"Independent backend focus timer cancellation and joined teardown PASS\n";
+}

@@ -102,3 +102,16 @@ reauthorization and refusal of old generations. No product endpoint is
 modified or enabled. Linux runs the existing portable tests only; it does
 not claim the native pipe test passed. No real provider, focus classifier,
 credentials, user input, device or public release is involved.
+
+## Independent backend focus timer fixture
+
+TimedFocusAuthority is OFF by default; the isolated fixture must explicitly
+opt in. It owns the focus gate and offline dispatcher, serializing
+clock sampling with gate calls. An independent joinable backend thread polls
+the lease every 25 ms (nominal, not a hard real-time scheduling guarantee).
+No provider call holds the coordinator mutex; stop invalidates and joins
+before destruction. The fixture advances only its synthetic clock while a
+fake transport callback is still in flight, witnesses cancellation before
+the provider returns, and rejects stale messages after reauthorization.
+This is a backend timer test, not an OS focus classifier or production
+service. No real input, credentials, hardware or network.
