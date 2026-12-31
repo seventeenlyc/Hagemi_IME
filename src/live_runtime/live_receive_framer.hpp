@@ -51,11 +51,12 @@ public:
         } else if (text != text_) {
             return reject(LiveStatus::Rejected);
         }
-        if (bytes.find('\0') != std::string_view::npos)
-            return reject(LiveStatus::Rejected);
+        // Reject unbounded caller buffers before inspecting any payload bytes.
         if (++fragments_ > kMaxReceiveFragments ||
             bytes.size() > kMaxJsonBytes-buffer_.size())
             return reject(LiveStatus::OverBudget);
+        if (bytes.find('\0') != std::string_view::npos)
+            return reject(LiveStatus::Rejected);
         try { if (!bytes.empty()) buffer_.append(bytes.data(),bytes.size()); }
         catch (...) { return reject(LiveStatus::Rejected); }
         if (!final) return LiveStatus::Ok;
