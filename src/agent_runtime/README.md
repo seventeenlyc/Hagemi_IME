@@ -1,0 +1,43 @@
+# Local Agent closed tools and candidate authorization
+
+This is the first deterministic local Agent execution slice, independent of
+the provider suggestion codec. It parses one bounded JSON tool plan from an
+untrusted upstream planner. It never interprets a model-produced command,
+script, path, URL, permission, payload, external tool name, selection text or
+scope. No arbitrary shell, file, network, OS tool, clipboard, or input injection
+is exposed. No model API or real user selection is used in tests.
+
+Accepted plans (examples):
+
+- `{"tool":"calculate","op":"add","a":27,"b":15}`: checked signed 64-bit integer arithmetic, add/subtract/multiply/divide_exact only; rejects overflow, zero division and nonintegral quotient rather than truncating.
+- `{"tool":"normalize_ascii_spaces"}`: trim/collapse ASCII spaces in the trusted explicitly supplied selection, preserve non-ASCII bytes.
+- `{"tool":"ascii_case","mode":"upper"}` or lower: ASCII only, no Unicode locale-dependent casing.
+- `{"tool":"count_codepoints"}`: validated Unicode scalar count, not grapheme count.
+
+Unknown/extra fields, duplicate keys, malformed/floating/bool integers and
+unsafe UTF-8 are rejected. Reuse the pinned strict provider JSON parser with a
+smaller plan cap (1024 bytes) and consent text validator. Results are computed
+locally, not hallucinated by a remote model; maximum selection/output 512
+bytes. Text transformations cannot supply text through model arguments. The
+trusted host must provide an explicit nonsensitive selection and authoritative
+focus/session/revision/permission. This module does not obtain a selection.
+The calculator does not require one. It does not send text anywhere.
+
+The runtime defaults OFF, only accepts the fixed
+`hagemi.ime.agent.insertion.v1` scope, owns the existing AgentConsentModel,
+and emits an exact DisplayPlan for a candidate insertion (not any external
+tool mutation). Host must display the full immutable candidate and summary.
+Only a genuine user gesture can call approve; preview/approval/consume are
+separate. One-use authorization binds output bytes, session, revision, scope,
+focus and permission epoch. Selection changes revoke plans even if a buggy
+host did not increment the revision; disabling, focus change, expiry and
+dismissal also revoke irreversibly. The returned text is not a commit; the
+actual host must serialize final selection with current authority. There is
+no production Worker or UI integration yet. Destruction/invalidation best
+effort overwrites the stored selection, but model/allocator copies are not
+guaranteed erased. No claim of real-data privacy certification.
+
+Tests exercise actual pure tool execution, overflow at signed limits,
+strict JSON/tool allowlist, selection-source separation, exact payload,
+one-time 8-thread consumption, disabled state, expiry and context change.
+Dedicated hosted Linux/Windows Debug and Release CI with locked JSON.

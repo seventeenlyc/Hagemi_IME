@@ -214,6 +214,16 @@ int main() {
         const auto rtr = parse_response(ProviderKind::OpenAiCompatible, "req_tr", false, trunc);
         REQUIRE(!rtr.ok && rtr.error == WireError::JsonMalformed && rtr.candidates.empty(), "truncated JSON rejected");
 
+        // Literal NUL must not masquerade as the end of valid JSON, in
+        // either the outer provider response or the extracted inner plan.
+        std::string nul_outer = R"({"choices":[{"index":0,"message":{"role":"assistant","content":"{\"candidates\":[\"你好\"]}"},"finish_reason":"stop"}]})";
+        nul_outer.push_back('\0'); nul_outer += "{}";
+        const auto rnul_outer=parse_response(ProviderKind::OpenAiCompatible,"req_nulouter",false,nul_outer);
+        REQUIRE(!rnul_outer.ok && rnul_outer.error==WireError::JsonMalformed && rnul_outer.candidates.empty(),"raw NUL suffix rejected");
+        const std::string nul_inner = R"({"choices":[{"index":0,"message":{"role":"assistant","content":"{\"candidates\":[\"你好\"]}\u0000{}"},"finish_reason":"stop"}]})";
+        const auto rnul_inner=parse_response(ProviderKind::OpenAiCompatible,"req_nulinner",false,nul_inner);
+        REQUIRE(!rnul_inner.ok && rnul_inner.error==WireError::JsonMalformed && rnul_inner.candidates.empty(),"decoded inner NUL suffix rejected");
+
         // Valid-syntax deep nested JSON (NOT bare {{{) rejected with JsonDepthExceeded.
         std::string deep = "1";
         for (std::size_t i = 0; i <= WireLimits::kMaxJsonDepth; ++i) {

@@ -261,6 +261,19 @@ class MsiInstallerTests(unittest.TestCase):
             self.assertFalse((staged / "x64" / "data" / "luna_pinyin.schema.yaml").exists())
             self.assertFalse((staged / "x64" / "data" / "essay.txt").exists())
             self.assertTrue((staged / "x64" / "data" / "weasel.yaml").is_file())
+            weasel_text = (staged / "x64" / "data" / "weasel.yaml").read_text(encoding="utf-8")
+            for ui_tok in (
+                "color_scheme: hagemi_fluent_light",
+                "color_scheme_dark: hagemi_fluent_dark",
+                "horizontal: true",
+                "type: horizontal",
+                "inline_preedit: true",
+                'label_format: "%s"',
+                "hover_type: hilite",
+                "hagemi_fluent_light:",
+                "hagemi_fluent_dark:",
+            ):
+                self.assertIn(ui_tok, weasel_text, f"Missing Fluent UI token in weasel.yaml: {ui_tok}")
             self.assertTrue((staged / "x64" / "data" / "opencc" / "t2s.json").is_file())
             self.assertTrue((staged / "x64" / "data" / "hagemi_pinyin_simp.schema.yaml").is_file())
             self.assertTrue((staged / "x64" / "data" / "zh-hans-t-essay-bgw.gram").is_file())

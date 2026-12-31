@@ -84,6 +84,36 @@ SIMPLIFIED_SCHEMA_LIST_BLOCK = (
     b"  - schema: hagemi_pinyin_simp\n"
     b"  - schema: stroke\n"
 )
+ORIGINAL_MENU_BLOCK = (
+    b"menu:\n"
+    b"  page_size: 5\n"
+)
+SIMPLIFIED_MENU_BLOCK = (
+    b"menu:\n"
+    b"  page_size: 9\n"
+)
+ORIGINAL_KEY_BINDER_BLOCK = (
+    b"key_binder:\n"
+    b"  bindings:\n"
+    b"    __patch:\n"
+    b"      - key_bindings:/emacs_editing\n"
+    b"      - key_bindings:/paging_with_minus_equal\n"
+    b"      - key_bindings:/paging_with_comma_period\n"
+    b"      - key_bindings:/numbered_mode_switch\n"
+)
+SIMPLIFIED_KEY_BINDER_BLOCK = (
+    b"key_binder:\n"
+    b"  bindings:\n"
+    b"    __patch:\n"
+    b"      - key_bindings:/emacs_editing\n"
+    b"      - key_bindings:/paging_with_minus_equal\n"
+    b"      - key_bindings:/paging_with_comma_period\n"
+    b"      - key_bindings:/numbered_mode_switch\n"
+    b"      - key_bindings:/windows_compatible_mode_switch\n"
+    b"      - __append:\n"
+    b"          - { when: has_menu, accept: bracketleft, send: Page_Up }\n"
+    b"          - { when: has_menu, accept: bracketright, send: Page_Down }\n"
+)
 
 
 def require(condition: bool, message: str) -> None:
@@ -620,9 +650,17 @@ def project_simplified_default_yaml(raw_default: bytes) -> bytes:
     require(len(raw_default) == PRELUDE_DEFAULT_SIZE and git_blob_sha1(raw_default) == PRELUDE_DEFAULT_BLOB,
             "pinned rime-prelude/default.yaml mismatch")
     require(raw_default.count(ORIGINAL_SCHEMA_LIST_BLOCK) == 1, "unexpected default.yaml schema_list block")
+    require(raw_default.count(ORIGINAL_MENU_BLOCK) == 1, "unexpected default.yaml menu block")
+    require(raw_default.count(ORIGINAL_KEY_BINDER_BLOCK) == 1, "unexpected default.yaml key_binder block")
     projected = raw_default.replace(ORIGINAL_SCHEMA_LIST_BLOCK, SIMPLIFIED_SCHEMA_LIST_BLOCK, 1)
-    require(projected.replace(SIMPLIFIED_SCHEMA_LIST_BLOCK, ORIGINAL_SCHEMA_LIST_BLOCK, 1) == raw_default,
-            "default.yaml projection reversibility failure")
+    projected = projected.replace(ORIGINAL_MENU_BLOCK, SIMPLIFIED_MENU_BLOCK, 1)
+    projected = projected.replace(ORIGINAL_KEY_BINDER_BLOCK, SIMPLIFIED_KEY_BINDER_BLOCK, 1)
+    restored = (
+        projected.replace(SIMPLIFIED_KEY_BINDER_BLOCK, ORIGINAL_KEY_BINDER_BLOCK, 1)
+        .replace(SIMPLIFIED_MENU_BLOCK, ORIGINAL_MENU_BLOCK, 1)
+        .replace(SIMPLIFIED_SCHEMA_LIST_BLOCK, ORIGINAL_SCHEMA_LIST_BLOCK, 1)
+    )
+    require(restored == raw_default, "default.yaml projection reversibility failure")
     return projected
 
 
@@ -735,14 +773,80 @@ def render_glue_schema_yaml(grammar_model: dict[str, Any], *, include_pack: bool
         "reverse_lookup:\n"
         "  dictionary: stroke\n"
         "  enable_completion: true\n"
-        "  prefix: \"`\"\n"
+        "  prefix: \"u\"\n"
         "  suffix: \"'\"\n"
         "  tips: 〔笔画〕\n"
         "  preedit_format:\n"
         "    - xlit/hspnz/一丨丿丶乙/\n"
         "\n"
         "punctuator:\n"
-        "  import_preset: symbols\n"
+        "  full_shape:\n"
+        "    ' ': { commit: '　' }\n"
+        "    ',': { commit: '，' }\n"
+        "    '.': { commit: '。' }\n"
+        "    '<': { commit: '《' }\n"
+        "    '>': { commit: '》' }\n"
+        "    '/': { commit: '／' }\n"
+        "    '?': { commit: '？' }\n"
+        "    ';': { commit: '；' }\n"
+        "    ':': { commit: '：' }\n"
+        "    \"'\": { pair: [ '‘', '’' ] }\n"
+        "    '\"': { pair: [ '“', '”' ] }\n"
+        "    '\\': { commit: '、' }\n"
+        "    '|': { commit: '｜' }\n"
+        "    '`': { commit: '｀' }\n"
+        "    '~': { commit: '～' }\n"
+        "    '!': { commit: '！' }\n"
+        "    '@': { commit: '＠' }\n"
+        "    '#': { commit: '＃' }\n"
+        "    '$': { commit: '￥' }\n"
+        "    '%': { commit: '％' }\n"
+        "    '^': { commit: '……' }\n"
+        "    '&': { commit: '＆' }\n"
+        "    '*': { commit: '＊' }\n"
+        "    '(': { commit: '（' }\n"
+        "    ')': { commit: '）' }\n"
+        "    '-': { commit: '－' }\n"
+        "    '_': { commit: '——' }\n"
+        "    '+': { commit: '＋' }\n"
+        "    '=': { commit: '＝' }\n"
+        "    '[': { commit: '【' }\n"
+        "    ']': { commit: '】' }\n"
+        "    '{': { commit: '｛' }\n"
+        "    '}': { commit: '｝' }\n"
+        "  half_shape:\n"
+        "    ',': { commit: '，' }\n"
+        "    '.': { commit: '。' }\n"
+        "    '<': { commit: '《' }\n"
+        "    '>': { commit: '》' }\n"
+        "    '/': { commit: '/' }\n"
+        "    '?': { commit: '？' }\n"
+        "    ';': { commit: '；' }\n"
+        "    ':': { commit: '：' }\n"
+        "    \"'\": { pair: [ '‘', '’' ] }\n"
+        "    '\"': { pair: [ '“', '”' ] }\n"
+        "    '\\': { commit: '、' }\n"
+        "    '|': { commit: '|' }\n"
+        "    '`': { commit: '·' }\n"
+        "    '~': { commit: '~' }\n"
+        "    '!': { commit: '！' }\n"
+        "    '@': { commit: '@' }\n"
+        "    '#': { commit: '#' }\n"
+        "    '$': { commit: '￥' }\n"
+        "    '%': { commit: '%' }\n"
+        "    '^': { commit: '……' }\n"
+        "    '&': { commit: '&' }\n"
+        "    '*': { commit: '*' }\n"
+        "    '(': { commit: '（' }\n"
+        "    ')': { commit: '）' }\n"
+        "    '-': { commit: '-' }\n"
+        "    '_': { commit: '——' }\n"
+        "    '+': { commit: '+' }\n"
+        "    '=': { commit: '=' }\n"
+        "    '[': { commit: '【' }\n"
+        "    ']': { commit: '】' }\n"
+        "    '{': { commit: '{' }\n"
+        "    '}': { commit: '}' }\n"
         "\n"
         "key_binder:\n"
         "  import_preset: default\n"
@@ -750,8 +854,7 @@ def render_glue_schema_yaml(grammar_model: dict[str, Any], *, include_pack: bool
         "recognizer:\n"
         "  import_preset: default\n"
         "  patterns:\n"
-        "    punct: \"^/([0-9]+[a-z]*|[a-z]+)$\"\n"
-        "    reverse_lookup: \"`[a-z]*'?$\"\n"
+        "    reverse_lookup: \"^u[hspnz]+'?$\"\n"
     )
     return text.encode("utf-8")
 
