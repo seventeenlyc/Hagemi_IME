@@ -34,8 +34,22 @@ struct TempSettings {
 };
 class FakeClock final : public IFocusClock {
 public:
-    std::uint64_t now_ms() const noexcept override {return now.load();}
-    std::atomic<std::uint64_t> now{1000};
+    std::uint64_t now_ms() const noexcept override {
+        // Script only host-thread clock reads; background dispatcher keeps
+        // reading the same monotonic atomic clock until the final host check.
+        if(std::this_thread::get_id()==owner_&&armed_&&++reads_==2){
+            now.store(target_);armed_=false;stepped_=true;
+        }
+        return now.load();
+    }
+    void arm(std::uint64_t target){target_=target;reads_=0;armed_=true;stepped_=false;}
+    bool stepped() const noexcept {return stepped_;}
+    mutable std::atomic<std::uint64_t> now{1000};
+private:
+    const std::thread::id owner_=std::this_thread::get_id();
+    mutable bool armed_=false,stepped_=false;
+    mutable unsigned reads_=0;
+    std::uint64_t target_=0;
 };
 class CountTransport final : public ph::IHttpTransport {
 public:
@@ -56,7 +70,7 @@ int main(){
     secret.clear();
     auto wire=std::make_shared<fixture::RealWire>();
     auto transport=std::make_shared<CountTransport>();
-    pr::RuntimeLimits limits;limits.candidate_ttl_ms=1000;
+    pr::RuntimeLimits limits;limits.candidate_ttl_ms=200;
     ai::ProviderWorkerSession worker(settings,secret_store,wire,transport,limits);
     as::AppSettings synthetic;
     synthetic.ai_features_enabled=true;synthetic.cloud_calls_enabled=true;
@@ -129,5 +143,44 @@ int main(){
     REQUIRE(!session.select(fifth,0,true,invalid));
     REQUIRE(!session.poll(authority(),out)&&out.empty());
     REQUIRE(transport->calls==5);
+    // Worker candidate TTL is <=200ms, host budget 700ms, focus freshness
+    // 1000ms. Advance 300ms only on the second host sample; no focus expiry
+    // or host deadline can explain these three denials.
+    auto fresh_request=[&](const char* id){
+        obs.sequence++;obs.sampled_at_ms=clock.now.load();
+        REQUIRE(gate.observe(obs,obs.sampled_at_ms)==FocusDecision::Authorized);
+        r.stamp=gate.current_stamp(4,6,obs.sampled_at_ms);
+        ++r.request_seq;r.request_id=id;
+        REQUIRE(session.submit(r,700));
+        return obs.sampled_at_ms+300;
+    };
+    auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    auto advance_to=fresh_request("synthetic-host-expiry-display");
+    do {
+        clock.arm(advance_to);
+        auto expired_display=session.poll(authority(),out);
+        REQUIRE(!expired_display&&out.empty());
+        if(!clock.stepped())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while(!clock.stepped()&&std::chrono::steady_clock::now()<end);
+    REQUIRE(clock.stepped()&&gate.allows(r,advance_to));
+    REQUIRE(!session.poll(authority(),out)&&out.empty());
+
+    advance_to=fresh_request("synthetic-host-expiry-select");
+    auto expiring_selection=wait_display();
+    clock.arm(advance_to);
+    REQUIRE(!session.select(expiring_selection,0,true,authority()));
+    REQUIRE(clock.stepped()&&gate.allows(r,advance_to));
+    REQUIRE(!session.poll(authority(),out)&&out.empty());
+
+    advance_to=fresh_request("synthetic-host-expiry-consume");
+    auto expiring_consumption=wait_display();
+    selected=session.select(expiring_consumption,0,true,authority());
+    REQUIRE(selected.has_value());
+    clock.arm(advance_to);
+    text="discard";
+    REQUIRE(!session.consume(*selected,authority(),text)&&text.empty());
+    REQUIRE(clock.stepped()&&gate.allows(r,advance_to));
+    REQUIRE(!session.consume(*selected,authority(),text)&&text.empty());
+    REQUIRE(transport->calls==8);
     std::cout<<"Actual offline host session exact latest display and one-use explicit selection, focus revoke, deadline and binding PASS\n";
 }

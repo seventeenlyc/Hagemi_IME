@@ -96,6 +96,12 @@ public:
         return true;
     }
 
+    // Effective host-monotonic expiry from ReplyGate, including the
+    // worker-reported shorter TTL. Capture before any consuming operation.
+    std::uint64_t effective_expiry_ms() const noexcept {
+        return state_==State::Ready || state_==State::Selected ? reply_.expires_at_host_ms : 0;
+    }
+
     void cancel() noexcept {
         reply_gate_.reset();
         reply_.clear();

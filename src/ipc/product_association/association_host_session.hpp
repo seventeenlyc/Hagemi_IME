@@ -53,6 +53,12 @@ public:
             if(*status!=DispatchStatus::Reply||!lease_->receive(reply,current,now)){
                 close();return {};
             }
+            // Persist the strict decoded expiry, not just the original host
+            // deadline. Consumption clears the lease, but this bound remains
+            // available for the final clock/authority check.
+            const auto expiry=lease_->effective_expiry_ms();
+            if(expiry<=now||expiry>deadline_){close();return {};}
+            deadline_=expiry;
             received_=true;
         }
         auto display=lease_->visible(current,now,out);

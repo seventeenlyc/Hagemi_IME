@@ -180,3 +180,8 @@ gesture selection, source-only focus revoke, expiry, and mismatched binding.
 The queue test additionally isolates queue-only cancellation while focus
 remains valid and verifies a completed unconsumed reply is erased by a
 rejected submit. Readiness exposes no reply bytes and is not permission.
+
+The host owner retains the decoded effective deadline (including the worker's
+shorter TTL) across final display/select/consume clock checks, including after
+one-shot lease cleanup. Tests advance the host clock between samples while
+focus remains valid, independently rejecting all three boundary crossings.
