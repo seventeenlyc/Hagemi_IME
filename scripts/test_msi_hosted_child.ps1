@@ -56,6 +56,28 @@ if ($Mode -eq 'first-run') {
     if (-not (Test-Path -LiteralPath $buildDefault -PathType Leaf) -or (Get-Item -LiteralPath $buildDefault).Length -le 0) {
         throw 'Compiled build\default.yaml missing after first-run'
     }
+    $installedData = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'HagemiIME\x64\data'
+    if (Test-Path -LiteralPath (Join-Path $installedData 'hagemi_pinyin_simp.schema.yaml') -PathType Leaf) {
+        foreach ($rel in @(
+            'build\hagemi_pinyin_simp.schema.yaml',
+            'build\hagemi_pinyin_simp.table.bin',
+            'build\hagemi_pinyin_simp.prism.bin'
+        )) {
+            $p = Join-Path $rimeDir $rel
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item -LiteralPath $p).Length -le 0) {
+                throw "Compiled simplified artifact missing after first-run: $rel"
+            }
+        }
+        if (Test-Path -LiteralPath (Join-Path $installedData 'hagemi_modern_curated.dict.yaml') -PathType Leaf) {
+            $packBin = Join-Path $rimeDir 'build\hagemi_modern_curated.table.bin'
+            if (-not (Test-Path -LiteralPath $packBin -PathType Leaf) -or (Get-Item -LiteralPath $packBin).Length -le 0) {
+                throw 'Compiled hagemi_modern_curated.table.bin missing after first-run'
+            }
+        }
+        if (Test-Path -LiteralPath (Join-Path $rimeDir 'luna_pinyin.custom.yaml')) {
+            throw 'Unexpected legacy luna_pinyin.custom.yaml seeded for simplified base'
+        }
+    }
 
     # 2. Verify --status reports registered + server_ready
     $statusJson = (Invoke-Launcher @('--status') 0).Trim() | ConvertFrom-Json
