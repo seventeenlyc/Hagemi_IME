@@ -68,3 +68,7 @@ confirmed socket, has no automatic reconnect or network API, and wipes
 its owned partial message on every terminal path. Its tests split actual
 setup/audio JSON, reject mixed types, fragment and byte overflows, embedded
 NUL, partial-message timeout and stale retagging.
+
+## Synthetic playback owner
+
+`OfflinePlaybackDriver` consumes only exact session-bound playback tickets from the existing queue. The trusted backend timer calls it even without new transport traffic. It admits no work without an explicit uniquely owned synthetic sink; the sink must be nonblocking, copy bounded PCM and release bytes on completion. The driver rechecks authority before and after every sink admission/progress operation; only actual sink completion is acknowledged. Interruption, focus/lock/expiry, transport closure and sink fault discard owned PCM and call abort; an old driver may close only its own exact session. Queue/drain rules remain in OfflineLiveSession. Tests drive real wire audio bytes to a fake sink, validate FIFO completion, interrupt before and during begin/poll, reject delayed old owner and close on fault. This does not open an audio device or prove physical interruption; actual device consent, adapter and measured stop latency remain separate gates.
