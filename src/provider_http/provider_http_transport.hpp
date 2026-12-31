@@ -22,7 +22,7 @@ public:
 
     ValidatedHttpRequest(ValidatedHttpRequest&&) = delete;
     ValidatedHttpRequest& operator=(ValidatedHttpRequest&&) = delete;
-    ~ValidatedHttpRequest() noexcept = default;
+    ~ValidatedHttpRequest() noexcept { wipe_string(body_); }
 
     bool is_verified() const noexcept { return verified_; }
     ProviderHost host() const noexcept { return host_; }
@@ -46,7 +46,7 @@ private:
                          HttpMethod method,
                          std::string path,
                          std::vector<HttpHeader> headers,
-                         std::string body,
+                         const std::string& body,
                          std::uint32_t timeout_ms,
                          std::size_t max_response_bytes,
                          const std::string& ephemeral_api_key,
@@ -58,7 +58,7 @@ private:
           method_(method),
           path_(std::move(path)),
           headers_(std::move(headers)),
-          body_(std::move(body)),
+          body_(body),
           timeout_ms_(timeout_ms),
           max_response_bytes_(max_response_bytes),
           ephemeral_api_key_(ephemeral_api_key),
@@ -100,11 +100,12 @@ public:
         return policy_;
     }
 
-    // Only mutable HttpRequest entry point so ephemeral credentials are always wiped.
+    // One-shot mutable request: owned credential and JSON body are erased on
+    // every return path, including rejection, cancellation and exceptions.
     HttpResponse send(HttpRequest& request, const CancelToken& cancel) const {
-        struct CredentialWiper {
+        struct PayloadWiper {
             HttpRequest& req;
-            ~CredentialWiper() noexcept { req.wipe_credential(); }
+            ~PayloadWiper() noexcept { req.wipe_payload(); }
         } wiper{request};
         try { return send_impl(request, cancel); }
         catch (...) { HttpResponse r; r.set_error(HttpError::TransportException); return r; }
@@ -211,7 +212,12 @@ private:
             return resp;
         }
 
-        resp.error_category = error_to_string(HttpError::None);
+        try {
+            resp.error_category = error_to_string(HttpError::None);
+        } catch (...) {
+            wipe_string(resp.body);
+            throw;
+        }
         return resp;
     }
 

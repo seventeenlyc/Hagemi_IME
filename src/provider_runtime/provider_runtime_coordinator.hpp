@@ -22,6 +22,22 @@ namespace hagemi::provider_runtime {
 
 namespace detail {
 
+// Install before the first sensitive assignment, including pre-validation.
+// A validation rejection or allocation/codec exception must erase both copies.
+class WireInputWiper {
+public:
+    explicit WireInputWiper(provider_wire::WireRequestInput& input) noexcept : input_(input) {}
+    WireInputWiper(const WireInputWiper&) = delete;
+    WireInputWiper& operator=(const WireInputWiper&) = delete;
+    ~WireInputWiper() noexcept { wipe(); }
+    void wipe() noexcept {
+        provider_http::wipe_string(input_.pinyin);
+        provider_http::wipe_string(input_.minimal_context);
+    }
+private:
+    provider_wire::WireRequestInput& input_;
+};
+
 // Non-wrapping monotonic instance ID allocator (returns 0 on exhaustion).
 inline std::uint64_t allocate_runtime_instance_id() noexcept {
     static std::atomic<std::uint64_t> next_id{1U};
@@ -374,6 +390,7 @@ public:
             }
 
             provider_wire::WireRequestInput pre_in;
+            detail::WireInputWiper pre_input_wiper{pre_in};
             pre_in.request_id = req.request_id;
             pre_in.provider = req.provider;
             pre_in.model_id = normalized_model_id;
@@ -384,7 +401,9 @@ public:
             pre_in.context_auth = provider_wire::ContextAuthState::AuthorizedMinimal;
             pre_in.max_output_tokens = req.max_output_tokens;
             pre_in.cancelled = false;
-            if (provider_wire::validate_request_input(pre_in) != provider_wire::WireError::Ok) {
+            const auto pre_validation = provider_wire::validate_request_input(pre_in);
+            pre_input_wiper.wipe();
+            if (pre_validation != provider_wire::WireError::Ok) {
                 result.set_error(RuntimeError::InvalidRequest);
                 return result;
             }
@@ -475,6 +494,7 @@ public:
                 return result;
             }
             provider_wire::WireRequestInput wire_in;
+            detail::WireInputWiper wire_input_wiper{wire_in};
             wire_in.request_id = req.request_id;
             wire_in.provider = req.provider;
             wire_in.model_id = normalized_model_id;
@@ -486,7 +506,15 @@ public:
             wire_in.max_output_tokens = req.max_output_tokens;
             wire_in.cancelled = cancel.is_cancelled();
 
-            const provider_wire::WireRequestResult wire_req = wire_codec_->build_request(wire_in);
+            auto wire_req = wire_codec_->build_request(wire_in);
+            wire_input_wiper.wipe();
+            // Wire payload owns potentially sensitive pinyin/context bytes.
+            // Wipe errors before the object is released; success moves it
+            // into the single-use HttpRequest which erases it after send.
+            struct WireBodyWiper {
+                std::string& body;
+                ~WireBodyWiper() noexcept { provider_http::wipe_string(body); }
+            } wire_body_wiper{wire_req.body_json};
             if (!wire_req.ok || wire_req.error != provider_wire::WireError::Ok) {
                 cred_res.value.clear();
                 record_failure_for_gen(admitted_cfg_gen, admitted_ctx_gen, req, cancel);
@@ -547,7 +575,7 @@ public:
             http_req.method = provider_http::HttpMethod::Post;
             http_req.headers.push_back({"Content-Type", "application/json"});
             http_req.headers.push_back({"Accept", "application/json"});
-            http_req.body = wire_req.body_json;
+            http_req.body = std::move(wire_req.body_json);
             http_req.timeout_ms = static_cast<std::uint32_t>(remaining_ms);
             http_req.max_response_bytes = cfg.limits.max_response_bytes;
             http_req.ephemeral_api_key.assign(
@@ -573,7 +601,11 @@ public:
                     ? RuntimeError::Timeout : RuntimeError::None;
             });
             provider_http::ProviderHttpClient http_client(checked, http_policy);
-            const provider_http::HttpResponse http_resp = http_client.send(http_req, transport_cancel);
+            auto http_resp = http_client.send(http_req, transport_cancel);
+            struct ResponseBodyWiper {
+                std::string& body;
+                ~ResponseBodyWiper() noexcept { provider_http::wipe_string(body); }
+            } response_body_wiper{http_resp.body};
             result.http_status = http_resp.http_status;
             result.elapsed_ms = http_resp.elapsed_ms;
             if (auto err = check_active_state(admitted_cfg_gen, admitted_ctx_gen, req, cancel);

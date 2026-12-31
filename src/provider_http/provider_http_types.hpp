@@ -161,7 +161,7 @@ struct HttpRequest {
     HttpRequest(const HttpRequest&) = delete;
     HttpRequest& operator=(const HttpRequest&) = delete;
 
-    HttpRequest(HttpRequest&& other)
+    HttpRequest(HttpRequest&& other) noexcept
         : host(other.host),
           host_override(std::move(other.host_override)),
           scheme(std::move(other.scheme)),
@@ -172,13 +172,13 @@ struct HttpRequest {
           body(std::move(other.body)),
           timeout_ms(other.timeout_ms),
           max_response_bytes(other.max_response_bytes),
-          ephemeral_api_key(other.ephemeral_api_key) {
-        other.wipe_credential();
+          ephemeral_api_key(std::move(other.ephemeral_api_key)) {
+        other.wipe_payload();
     }
 
-    HttpRequest& operator=(HttpRequest&& other) {
+    HttpRequest& operator=(HttpRequest&& other) noexcept {
         if (this != &other) {
-            wipe_credential();
+            wipe_payload();
             host = other.host;
             host_override = std::move(other.host_override);
             scheme = std::move(other.scheme);
@@ -189,18 +189,26 @@ struct HttpRequest {
             body = std::move(other.body);
             timeout_ms = other.timeout_ms;
             max_response_bytes = other.max_response_bytes;
-            ephemeral_api_key = other.ephemeral_api_key;
-            other.wipe_credential();
+            ephemeral_api_key = std::move(other.ephemeral_api_key);
+            other.wipe_payload();
         }
         return *this;
     }
 
     ~HttpRequest() noexcept {
-        wipe_credential();
+        wipe_payload();
     }
 
     void wipe_credential() noexcept {
         wipe_string(ephemeral_api_key);
+    }
+
+    // HTTP body may carry typed text, audio or a transcript. Treat every
+    // attempt as one-shot and clear owned live bytes along with the key.
+    // No claim is made about copies in caller/OS/allocator storage.
+    void wipe_payload() noexcept {
+        wipe_credential();
+        wipe_string(body);
     }
 
     // Fixed tokens only: never emits arbitrary scheme, host_override, path, or credentials.
@@ -238,10 +246,10 @@ struct HttpResponse {
 
     void set_error(HttpError err) {
         error = err;
-        error_category = error_to_string(err);
         if (err != HttpError::None) {
             wipe_string(body);
         }
+        error_category = error_to_string(err);
     }
 };
 

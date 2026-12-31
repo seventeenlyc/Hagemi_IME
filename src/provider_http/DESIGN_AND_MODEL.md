@@ -38,3 +38,18 @@
 - 托管 Windows 使用真实异步请求句柄及真实 closing 回调，覆盖接管 context 后发送前撤销、send/receive 同步拒绝（在 API 返回边界注入固定错误）；每个场景关闭后独立断言保留状态归零。三种故障注入均不发送 socket 请求；receive 同步拒绝先合成 inline SENDREQUEST_COMPLETE，再注入固定错误（托管 push/PR r2 曾因发送完成未到达而无法进入 receive 注入点，故不依赖对端时序）。真实 loopback 成功/停滞/取消用例仍通过实际 OS send/receive/read 回调；三种同步故障的真实 closing 回调及配额释放独立验证。
 - 检查所有 WinHttpCloseHandle 返回值，失败累计无敏感数据的计数，句柄不盲目重试且绝不因 close 失败提前释放 callback-owned state。模拟一次失败验证计数、不重试和已注册 context 的 callback-owned state 确实保留；测试另行对未由假函数实际关闭的真实临时 request 执行唯一一次 OS close，最终通知释放配额。状态构造只允许静态 factory，避免绕开配额导致计数下溢。
 - 追加 setup 各同步 API 之间的取消/总截止检查；回环测试记录测量值，计时覆盖 session/connect/request 初始化、异步等待及请求/父句柄关闭，而非仅 mailbox。停滞场景 1s 总预算、5s 阶段超时、实际返回 <3s 的隔离验收门禁；取消同样 <3s。该实测不代表任意 OS stall 的硬实时保证；真实 HTTPS/认证/实际用户运行仍需独立授权及验收。
+
+## 单次请求正文清理（AI 后端）
+HTTP 请求 body 可能包含用户联想输入、音频编码或转录文本。将
+`ProviderHttpClient::send(HttpRequest&)` 明确为单次消费：成功、提前拒绝、
+取消、超时和异常均在返回前擦除调用者交给此请求对象的有效正文与临时令牌。
+`ValidatedHttpRequest` 仅构造一个同步受控的正文副本，析构时擦除副本。
+原请求对象 move/replace 和析构也清理当前有效字节；新尝试须重新构建
+正文与凭据，不得仅重填令牌重用上次正文。默认分配器的正文与凭据均
+无分配 move 交接，防止半构造对象释放正文；移动构造/赋值均 noexcept。
+ProviderRuntime 在准入验证和实际 wire 构造阶段均于首次敏感赋值前建立
+清理守卫，验证/构造完毕即擦除。失败响应先擦除正文再设置错误类别，
+成功响应归一化异常亦擦除。ProviderRuntime 使用 move 交接生成的 wire
+body 并擦除其临时输入/响应正文。此处是拥有缓冲区的 best-effort
+有效字节清理，不是 SSO、分配器历史存储、JSON DOM、第三方/OS 缓冲的完整
+安全擦除证明；WinHTTP 真实能力门禁保持关闭。测试全部合成，不读取真实用户输入。

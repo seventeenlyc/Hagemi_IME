@@ -835,7 +835,47 @@ void test_persistent_worker_reload_cancels_active() {
 
 }  // namespace
 
+// Long synthetic data (beyond SSO) in both successful and exceptional guard
+// paths. Guard clears directly owned logical buffers, not allocator history.
+void test_wire_input_wiper() {
+    hagemi::provider_wire::WireRequestInput input;
+    input.provider = pw::ProviderKind::Gemini;
+    input.request_id = "synthetic_guard";
+    input.model_id = "gemini-2.5-flash";
+    input.cloud_calls_enabled = true;
+    input.context_auth = pw::ContextAuthState::AuthorizedMinimal;
+    input.include_context = true;
+    {
+        hagemi::provider_runtime::detail::WireInputWiper guard(input);
+        input.pinyin = std::string(32, 'a');
+        input.minimal_context = std::string(64, 'b');
+        REQUIRE(pw::validate_request_input(input) == pw::WireError::Ok);
+        guard.wipe();
+        REQUIRE(input.pinyin.empty() && input.minimal_context.empty());
+        input.pinyin = std::string(128, 'c');
+        input.minimal_context = std::string(64, 'd');
+        REQUIRE(pw::validate_request_input(input) == pw::WireError::InvalidPinyin);
+    }
+    REQUIRE(input.pinyin.empty() && input.minimal_context.empty());
+    {
+        hagemi::provider_runtime::detail::WireInputWiper guard(input);
+        input.pinyin = std::string(32, 'a');
+        input.minimal_context = std::string(64, 'b');
+        input.cancelled = true;
+        REQUIRE(pw::validate_request_input(input) == pw::WireError::Cancelled);
+    }
+    REQUIRE(input.pinyin.empty() && input.minimal_context.empty());
+    try {
+        hagemi::provider_runtime::detail::WireInputWiper guard(input);
+        input.pinyin = std::string(128, 'e');
+        input.minimal_context = std::string(128, 'f');
+        throw 1;
+    } catch (int) {}
+    REQUIRE(input.pinyin.empty() && input.minimal_context.empty());
+}
+
 int main() {
+    test_wire_input_wiper();
     test_openai_path_and_gemini_normalization();
     test_aba_config_generation_and_focus_loss_during_build();
     test_old_failure_does_not_pollute_new_generation();
