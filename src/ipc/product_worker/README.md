@@ -125,3 +125,14 @@ disabled and requested config, checks old tickets and expiry despite continued
 heartbeats, revoke and shutdown invalidation, byte preservation and cleanup.
 The existing junction negative now first reads the owned fixture through the
 alias and verifies original bytes (positive reachability control).
+
+The joined owner loop is shared with a portable controlled-transport test;
+the production alias still hardwires the protected Windows connection. Every
+terminal transition clears the cached intent, pending ticket and expiry under
+the same owner mutex. Responses that have already exceeded the lifetime are
+not stored. The existing protocol test now holds the actual owner's in-flight
+query until a newer refresh, a revoke or shutdown is queued, verifies the
+obsolete response cannot be observed, and exercises missing reply and failed
+subsequent OFF proof. A test-only clock advances during the held query to
+verify freshness is not measured from receipt. This does not substitute for
+the actual protected Windows transport tests or establish provider authority.
