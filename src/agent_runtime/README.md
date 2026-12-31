@@ -41,3 +41,7 @@ Tests exercise actual pure tool execution, overflow at signed limits,
 strict JSON/tool allowlist, selection-source separation, exact payload,
 one-time 8-thread consumption, disabled state, expiry and context change.
 Dedicated hosted Linux/Windows Debug and Release CI with locked JSON.
+
+## Asynchronous planner response binding
+
+The host admits a planner request explicitly with `begin_plan_request()` and retains its in-memory instance/sequence ticket outside the untrusted model JSON. A new request immediately revokes previous previews/approval tokens and replaces the prior pending request. Only the exact latest ticket may be received once with `preview_reply(ticket, plan)`, even if the JSON is rejected. A fixed five-second monotonic budget starts at request admission (not reply arrival); the runtime checks again after preview creation and discards a crossing result. An exact pending ticket may be cancelled without affecting a newer one. Context/selection changes, explicit invalidation and disable all discard pending tickets. Clock rollback fails closed. After a reply, the existing exact human approval and one-use consumption still apply. Synchronous local `preview` is not an asynchronous transport entry point. Tickets are correlation, not a wire credential or proof of nonsensitive focus. This slice performs no provider request or live user text access and adds no UI or production callsite.
