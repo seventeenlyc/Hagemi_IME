@@ -5,6 +5,7 @@
 #include "../config_store/config_store_types.hpp"
 #include "../provider_http/provider_http_transport.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -120,6 +121,7 @@ public:
     // Note: total_requests_ and per-session request budgets are NEVER reset here.
     bool update_config(const RuntimeConfig& next_config) {
         std::lock_guard<std::mutex> lock(mutex_);
+        cancel_in_flight_locked();
         if (exhausted_ || config_gen_ == std::numeric_limits<std::uint64_t>::max()) {
             exhausted_ = true;
             config_.enabled = false;
@@ -140,6 +142,7 @@ public:
 
     bool update_host_context(const HostContextSnapshot& ctx) {
         std::lock_guard<std::mutex> lock(mutex_);
+        cancel_in_flight_locked();
         if (exhausted_ || context_gen_ == std::numeric_limits<std::uint64_t>::max()) {
             exhausted_ = true;
             host_ctx_ = HostContextSnapshot{};
@@ -157,6 +160,7 @@ public:
 
     void invalidate_host_context() {
         std::lock_guard<std::mutex> lock(mutex_);
+        cancel_in_flight_locked();
         if (context_gen_ < std::numeric_limits<std::uint64_t>::max()) {
             ++context_gen_;
         latest_result_ = RuntimeResult{};
@@ -231,6 +235,11 @@ public:
             return result;
         }
 
+        // Scoped linked token lets an already-started cooperative transport see
+        // caller cancellation OR coordinator revocation. The caller's token is
+        // never mutated, and the child lives until after slot unregistration.
+        provider_http::CancelToken transport_cancel(&cancel);
+        std::size_t slot = kHardMaxInFlight;
         // Checkpoint 1: admission & slot reservation under mutex.
         RuntimeConfig cfg;
         config_store::ConfigKey cred_key;
@@ -343,8 +352,24 @@ public:
                 return result;
             }
 
+            // Recheck caller cancellation and find the fixed-capacity slot
+            // before superseding anything. A rejected request must not cancel
+            // the valid current one or consume its budget.
+            if (cancel.is_cancelled()) {
+                result.set_error(RuntimeError::Cancelled);
+                return result;
+            }
+            for (std::size_t i = 0U; i < active_cancels_.size(); ++i) {
+                if (active_cancels_[i] == nullptr) { slot = i; break; }
+            }
+            if (slot == active_cancels_.size()) {
+                result.set_error(RuntimeError::ConcurrencyLimitExceeded);
+                return result;
+            }
             cfg = config_;
             latest_result_ = RuntimeResult{};
+            cancel_in_flight_locked();
+            active_cancels_[slot] = &transport_cancel;
             latest_request_seq_ = req.request_seq;
             ++in_flight_;
             ++total_requests_;
@@ -354,13 +379,13 @@ public:
         // RAII guard ensures in-flight slot is released on any exit/exception path.
         struct InFlightGuard {
             ProviderRuntimeCoordinator* self;
+            std::size_t slot;
             ~InFlightGuard() noexcept {
                 std::lock_guard<std::mutex> lock(self->mutex_);
-                if (self->in_flight_ > 0U) {
-                    --self->in_flight_;
-                }
+                self->active_cancels_[slot] = nullptr;
+                --self->in_flight_;
             }
-        } in_flight_guard{this};
+        } in_flight_guard{this, slot};
 
         const auto deadline = start + std::chrono::milliseconds(cfg.limits.timeout_ms);
 
@@ -499,7 +524,7 @@ public:
                     ? RuntimeError::Timeout : RuntimeError::None;
             });
             provider_http::ProviderHttpClient http_client(checked, http_policy);
-            const provider_http::HttpResponse http_resp = http_client.send(http_req, cancel);
+            const provider_http::HttpResponse http_resp = http_client.send(http_req, transport_cancel);
             result.http_status = http_resp.http_status;
             result.elapsed_ms = http_resp.elapsed_ms;
             if (auto err = check_active_state(admitted_cfg_gen, admitted_ctx_gen, req, cancel);
@@ -616,6 +641,16 @@ public:
     }
 
 private:
+    // Called only under mutex_: every pointer belongs to a currently admitted
+    // execute() stack frame. Unregistration happens under the same mutex
+    // before the stack token is destroyed. This operation cannot call back
+    // into an external transport or block on a transport lock.
+    void cancel_in_flight_locked() noexcept {
+        for (auto* token : active_cancels_) {
+            if (token != nullptr) token->cancel();
+        }
+    }
+
     RuntimeError check_active_state(std::uint64_t expected_cfg_gen,
                                     std::uint64_t expected_ctx_gen,
                                     const RuntimeRequest& req,
@@ -667,6 +702,7 @@ private:
     std::uint64_t context_gen_ = 1U;
     std::uint64_t latest_request_seq_ = 0U;
     std::size_t in_flight_ = 0U;
+    std::array<provider_http::CancelToken*, kHardMaxInFlight> active_cancels_{};
     std::size_t total_requests_ = 0U;
     std::unordered_map<std::uint64_t, std::size_t> session_request_counts_;
     std::size_t consecutive_failures_ = 0U;

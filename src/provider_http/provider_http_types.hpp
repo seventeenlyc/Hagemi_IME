@@ -247,6 +247,10 @@ struct HttpResponse {
 class CancelToken {
 public:
     CancelToken() noexcept = default;
+    // Scoped child token: the borrowed parent must outlive this child. Cancelling
+    // the child never cancels the parent, and neither token can be reset.
+    explicit CancelToken(const CancelToken* borrowed_parent) noexcept
+        : parent_(borrowed_parent) {}
     CancelToken(const CancelToken&) = delete;
     CancelToken& operator=(const CancelToken&) = delete;
 
@@ -255,10 +259,12 @@ public:
     }
 
     bool is_cancelled() const noexcept {
-        return cancelled_.load(std::memory_order_acquire);
+        return cancelled_.load(std::memory_order_acquire) ||
+               (parent_ != nullptr && parent_->is_cancelled());
     }
 
 private:
+    const CancelToken* const parent_ = nullptr;
     std::atomic<bool> cancelled_{false};
 };
 
