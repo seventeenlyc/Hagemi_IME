@@ -38,6 +38,13 @@ int main(){
  check(LR"(C:\Program Files\HagemiIME\active\x64\HagemiIME.dll)",LR"()");
  check(LR"(C:\Program Files\HagemiIME\active\x86\HagemiIMEx64.dll)",LR"()");
  check(LR"(C:\Program Files\HagemiIME\active\x64\weaselx64.dll)",LR"()");
+ check(LR"(C:\Program Files\HagemiIME\x64\HagemiIMEx64.dll)",LR"(C:\Program Files\HagemiIME)");
+ check(LR"(C:\Program Files\HagemiIME\x86\HagemiIME.dll)",LR"(C:\Program Files\HagemiIME)");
+ check(LR"(C:\Program Files\HagemiIME\X64\hagemiimex64.DLL)",LR"(C:\Program Files\HagemiIME)");
+ check(LR"(C:\Program Files\HagemiIME\x64\HagemiIME.dll)",LR"()");
+ check(LR"(C:\Program Files\HagemiIME\x86\HagemiIMEx64.dll)",LR"()");
+ check(LR"(C:\Program Files\HagemiIME\x64\weaselx64.dll)",LR"()");
+ check(LR"(C:\x64\HagemiIMEx64.dll)",LR"()");
  check(LR"(D:\preview\HagemiIME.dll)",LR"()");
  check(LR"(D:\preview\weaselx64.dll)",LR"(D:\preview)");
  check(LR"(D:\preview\WEASEL.DLL)",LR"(D:\preview)");
@@ -51,7 +58,7 @@ int main(){
  fake=longest+L"a"+tail;assert(fake.size()==MAX_PATH && GetHagemiInstallDir().empty());
  fake=std::wstring(300,L'x');assert(GetHagemiInstallDir().empty());
  g_hInst=0;fake=LR"(C:\preview\weasel.dll)";assert(GetHagemiInstallDir().empty());
- std::cout<<"17 path logic cases PASS (simulated Win32 API)\n";
+ std::cout<<"24 path logic cases PASS (simulated Win32 API)\n";
 }
 """
 

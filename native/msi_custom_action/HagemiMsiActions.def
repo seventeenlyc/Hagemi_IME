@@ -1,0 +1,7 @@
+LIBRARY HagemiMsiActions
+EXPORTS
+  HagemiStopProductRuntime
+  HagemiRegisterTsf
+  HagemiRollbackRegisterTsf
+  HagemiUnregisterTsf
+  HagemiRollbackUnregisterTsf

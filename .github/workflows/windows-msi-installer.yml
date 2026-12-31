@@ -1,0 +1,195 @@
+name: Windows Installer (MSI) Build & Hosted Lifecycle CI
+
+on:
+  push:
+    branches: ["ai/HAGEMI-IME-106-WINDOWS-MSI-INSTALLER"]
+    paths:
+      - ".github/workflows/windows-msi-installer.yml"
+      - "installer/wix_toolchain.lock.json"
+      - "installer/msi/**"
+      - "native/msi_common/**"
+      - "native/msi_custom_action/**"
+      - "native/msi_launcher/**"
+      - "patches/weasel-runtime-identity.patch"
+      - "scripts/build_msi_installer.py"
+      - "scripts/test_msi_hosted_lifecycle.ps1"
+      - "scripts/test_msi_hosted_child.ps1"
+      - "tests/test_msi_installer.py"
+      - "tests/test_msi_identity.cpp"
+      - "tests/test_weasel_langbar_path.py"
+      - "docs/WINDOWS_MSI_INSTALLER.md"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-msi-installer.yml"
+      - "installer/wix_toolchain.lock.json"
+      - "installer/msi/**"
+      - "native/msi_common/**"
+      - "native/msi_custom_action/**"
+      - "native/msi_launcher/**"
+      - "patches/weasel-runtime-identity.patch"
+      - "scripts/build_msi_installer.py"
+      - "scripts/test_msi_hosted_lifecycle.ps1"
+      - "scripts/test_msi_hosted_child.ps1"
+      - "tests/test_msi_installer.py"
+      - "tests/test_msi_identity.cpp"
+      - "tests/test_weasel_langbar_path.py"
+      - "docs/WINDOWS_MSI_INSTALLER.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  offline-contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact SHA-256 commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Verify WiX v5 toolchain lock and run offline MSI contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_msi_installer.py verify-lock
+          python tests/test_msi_installer.py -v
+          python -O tests/test_msi_installer.py -v
+      - name: Parse hosted PowerShell scripts in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($path in @('scripts/test_msi_hosted_lifecycle.ps1', 'scripts/test_msi_hosted_child.ps1')) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count) { throw ($errors | Out-String) }
+          }
+
+  hosted-real-msi-lifecycle:
+    needs: [offline-contract]
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      BASE_SHA: b7e5eeaae721dbf85fc045feedec6fe3d499d24a18d538d3c87ed52585252f90
+      PREVIEW_SHA256: 7ee9c19e06bb908fcbe190eebe9a9f8de38a4ba1fdff9c25a19e01723d84fe58
+    steps:
+      - name: Checkout review commit and pinned runtime source commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+          base_repo="$RUNNER_TEMP/hagemi-base-repo"
+          git init --object-format=sha256 "$base_repo"
+          git -C "$base_repo" config core.autocrlf false
+          git -C "$base_repo" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$base_repo" fetch --no-tags --depth 1 origin "$BASE_SHA"
+          git -C "$base_repo" checkout --detach FETCH_HEAD
+          test "$(git -C "$base_repo" rev-parse HEAD)" = "$BASE_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Download independently verified native preview artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: preview-b7e5eeaae721dbf85fc045feedec6fe3d499d24a18d538d3c87ed52585252f90
+          run-id: 52840291447
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/hagemi-preview-archive
+      - name: Build native MSI Custom Action DLL and user-session launcher (x64 /MT)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $caBuild = Join-Path $env:RUNNER_TEMP 'build-msi-ca'
+          $lnBuild = Join-Path $env:RUNNER_TEMP 'build-msi-launcher'
+          cmake -S native/msi_custom_action -B $caBuild -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Custom Action configure failed' }
+          cmake --build $caBuild --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Custom Action build failed' }
+
+          cmake -S native/msi_launcher -B $lnBuild -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher configure failed' }
+          cmake --build $lnBuild --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher build failed' }
+
+          if (-not (Test-Path -LiteralPath (Join-Path $caBuild 'Release/HagemiMsiActions.dll'))) { throw 'Missing HagemiMsiActions.dll' }
+          if (-not (Test-Path -LiteralPath (Join-Path $lnBuild 'Release/HagemiIME-Launcher.exe'))) { throw 'Missing HagemiIME-Launcher.exe' }
+      - name: Audit preview payload, fetch pinned WiX 5.0.2 offline feed, and build v0.1.0 + v0.1.1 MSIs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'hagemi-preview-archive/HagemiIME-preview-b7e5eeaae721-windows-x86-x64.zip'
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:PREVIEW_SHA256) {
+            throw 'Pinned preview ZIP SHA-256 mismatch'
+          }
+          $baseRepo = Join-Path $env:RUNNER_TEMP 'hagemi-base-repo'
+          $auditedGen = Join-Path $env:RUNNER_TEMP 'audited-generation'
+          python scripts/prepare_installer_generation.py `
+            --zip-path $zip `
+            --expected-zip-sha256 $env:PREVIEW_SHA256 `
+            --commit $env:BASE_SHA `
+            --repo-root $baseRepo `
+            --staging-dir $auditedGen `
+            --mode preview-only
+          if ($LASTEXITCODE -ne 0) { throw 'Preview generation audit failed' }
+
+          $wixCache = Join-Path $env:RUNNER_TEMP 'wix-502-offline'
+          python scripts/build_msi_installer.py fetch-wix --dest $wixCache
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned WiX 5.0.2 fetch/verify failed' }
+
+          $caDll = Join-Path $env:RUNNER_TEMP 'build-msi-ca/Release/HagemiMsiActions.dll'
+          $launcherExe = Join-Path $env:RUNNER_TEMP 'build-msi-launcher/Release/HagemiIME-Launcher.exe'
+          $msiOutDir = Join-Path $env:RUNNER_TEMP 'built-msis'
+          New-Item -ItemType Directory -Path $msiOutDir -Force | Out-Null
+
+          foreach ($ver in @('0.1.0', '0.1.1')) {
+            $staged = Join-Path $env:RUNNER_TEMP ("msi-stage-$ver")
+            $proj = Join-Path $env:RUNNER_TEMP ("msi-proj-$ver")
+            $msi = Join-Path $msiOutDir ("HagemiIME-$ver-x64.msi")
+            python scripts/build_msi_installer.py stage-payload --source $auditedGen --launcher $launcherExe --dest $staged --version $ver
+            if ($LASTEXITCODE -ne 0) { throw "stage-payload $ver failed" }
+            python scripts/build_msi_installer.py generate-project --payload $staged --custom-action-dll $caDll --version $ver --output $proj --culture zh-CN
+            if ($LASTEXITCODE -ne 0) { throw "generate-project $ver failed" }
+            python scripts/build_msi_installer.py build --project $proj --wix-cache $wixCache --output-msi $msi
+            if ($LASTEXITCODE -ne 0) { throw "MSI build $ver failed" }
+          }
+      - name: Run full 6-scene real msiexec install / upgrade / SEC_IMAGE lock / ARP uninstall verification
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'msi-evidence'
+          $logs = Join-Path $evidence 'logs'
+          New-Item -ItemType Directory -Path $logs -Force | Out-Null
+          $msiV1 = Join-Path $env:RUNNER_TEMP 'built-msis\HagemiIME-0.1.0-x64.msi'
+          $msiV2 = Join-Path $env:RUNNER_TEMP 'built-msis\HagemiIME-0.1.1-x64.msi'
+          $report = Join-Path $evidence 'msi-lifecycle-report.json'
+          ./scripts/test_msi_hosted_lifecycle.ps1 -MsiV1 $msiV1 -MsiV2 $msiV2 -LogDir $logs -ReportPath $report
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'Hosted MSI lifecycle failed' }
+          Get-Content -LiteralPath $report -Raw
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-msi-lifecycle-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/msi-evidence
+          if-no-files-found: ignore
+          retention-days: 7
