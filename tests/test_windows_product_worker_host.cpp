@@ -88,7 +88,8 @@ bool make_fixture_junction(OwnedSettingsFixture& fixture){
     return DeviceIoControl(h.value,FSCTL_SET_REPARSE_POINT,&data,
         static_cast<DWORD>(8+data.length),nullptr,0,&returned,nullptr)!=FALSE;
 }
-bool test_settings_directory_hold(OwnedSettingsFixture& fixture,ProductWorkerConnection& connection){
+bool test_settings_directory_hold(OwnedSettingsFixture& fixture,ProductWorkerConnection& connection,
+                                  const std::string& expected){
     // Two independently tested rename targets, root and its ancestor.
     // Exclusive ownership of both destination names is required first.
     if(fs::exists(fixture.root_move())||fs::exists(fixture.parent_move()))return false;
@@ -105,6 +106,7 @@ bool test_settings_directory_hold(OwnedSettingsFixture& fixture,ProductWorkerCon
     if(!fixture.moved_parent||!make_fixture_junction(fixture))return false;
     const auto attrs=GetFileAttributesW(fixture.root.parent_path().c_str());
     if(attrs==INVALID_FILE_ATTRIBUTES||!(attrs&FILE_ATTRIBUTE_REPARSE_POINT)||
+       fixture_bytes(fixture.file())!=expected||expected.empty()||
        SettingsIntentDirectory::open()||connection.settings_intent()!=SettingsIntent::Unavailable||
        !connection.status_off())return false;
     return fixture.restore_paths()&&connection.settings_intent()==SettingsIntent::Requested;
@@ -130,7 +132,7 @@ bool test_settings_intent(ProductWorkerConnection& connection) {
        before!=fixture_bytes(fixture.file())||!connection.status_off())return false;
     // Confirm actual no-delete-share semantics and reject a reparse ancestor
     // even when its target contains valid requested settings.
-    if(!test_settings_directory_hold(fixture,connection)||
+    if(!test_settings_directory_hold(fixture,connection,before)||
        before!=fixture_bytes(fixture.file())||!connection.status_off())return false;
     // A second link to the same owned file is rejected; removing only
     // that fixture link restores the original ordinary file.
@@ -146,6 +148,61 @@ bool test_settings_intent(ProductWorkerConnection& connection) {
        fixture_bytes(fixture.file())!="invalid"||!connection.status_off()||!fixture.cleanup())return false;
     return connection.settings_intent()==SettingsIntent::Unavailable&&connection.status_off();
 }
+bool test_backend_intent() {
+    OwnedSettingsFixture fixture;
+    ProductWorkerBackend backend;
+    auto wait_for=[&](auto predicate,std::chrono::milliseconds budget){
+        const auto deadline=std::chrono::steady_clock::now()+budget;
+        while(!predicate()&&backend.state()!=BackendState::Faulted&&
+              std::chrono::steady_clock::now()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return predicate();
+    };
+    auto wait_intent=[&](std::uint64_t ticket,SettingsIntent expected){
+        return ticket&&wait_for([&]{return backend.intent_observation(ticket)==expected;},
+                                std::chrono::seconds(6));
+    };
+    if(!wait_for([&]{return backend.state()==BackendState::LastOffProof;},std::chrono::seconds(10))||
+       backend.intent_observation(1))return false; // no automatic query
+    const auto missing=backend.request_intent_refresh();
+    if(!wait_intent(missing,SettingsIntent::Unavailable))return false;
+    if(!fixture.create())return false;
+    as::AppSettingsStore settings(fixture.root,fixture.file());
+    as::AppSettings config;
+    fixture.own_file=true;
+    if(!settings.save(config).ok())return false;
+    const auto disabled=backend.request_intent_refresh();
+    if(disabled<=missing||backend.intent_observation(missing)||
+       !wait_intent(disabled,SettingsIntent::Disabled))return false;
+    config.ai_features_enabled=true;
+    if(!settings.save(config).ok())return false;
+    const auto before=fixture_bytes(fixture.file());
+    // Last observed intent is not the current config or a subscription.
+    const auto last=backend.intent_observation(disabled);
+    if(last&&*last!=SettingsIntent::Disabled)return false;
+    const auto superseded=backend.request_intent_refresh();
+    const auto requested=backend.request_intent_refresh();
+    if(superseded<=disabled||requested<=superseded||backend.intent_observation(disabled)||
+       backend.intent_observation(superseded)||!wait_intent(requested,SettingsIntent::Requested)||
+       before.empty()||before!=fixture_bytes(fixture.file()))return false;
+    const auto initial=backend.off_proofs();
+    if(!wait_for([&]{return !backend.intent_observation(requested);},std::chrono::seconds(5))||
+       backend.state()!=BackendState::LastOffProof||backend.off_proofs()<=initial)return false;
+    // Heartbeats must not renew an expired intent.
+    std::this_thread::sleep_for(std::chrono::milliseconds(650));
+    if(backend.intent_observation(requested))return false;
+    const auto fresh=backend.request_intent_refresh();
+    if(!wait_intent(fresh,SettingsIntent::Requested))return false;
+    const auto revoke=backend.request_revoke();
+    if(!revoke||backend.intent_observation(fresh)||
+       !wait_for([&]{return backend.acknowledged_revoke()>=revoke;},std::chrono::seconds(4)))return false;
+    const auto again=backend.request_intent_refresh();
+    if(!wait_intent(again,SettingsIntent::Requested)||before!=fixture_bytes(fixture.file()))return false;
+    backend.request_shutdown();
+    if(backend.intent_observation(again)||backend.request_intent_refresh()!=0||
+       !wait_for([&]{return backend.state()==BackendState::Stopped;},std::chrono::seconds(6)))return false;
+    return fixture.cleanup();
+}
 }
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
@@ -157,7 +214,8 @@ int main(int argc, char** argv) {
         while(rejected.state()==BackendState::Starting && std::chrono::steady_clock::now()<deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if(rejected.state()!=BackendState::Faulted || !rejected.launch_refused() ||
-           rejected.off_proofs()!=0 || rejected.request_revoke()!=0) return 14;
+           rejected.off_proofs()!=0 || rejected.request_revoke()!=0 ||
+           rejected.request_intent_refresh()!=0 || rejected.intent_observation(1)) return 14;
         // Fault is terminal, not a retry; wait beyond a heartbeat interval.
         std::this_thread::sleep_for(std::chrono::milliseconds(650));
         if(rejected.state()!=BackendState::Faulted || rejected.off_proofs()!=0 ||
@@ -209,6 +267,8 @@ int main(int argc, char** argv) {
     if(backend.request_revoke()!=0) return 13;
     if(!wait_for([&]{return backend.state()==BackendState::Stopped;},std::chrono::seconds(6))) return 12;
     if(backend.acknowledged_revoke()!=third || backend.request_revoke()!=0) return 17;
+    if(!test_backend_intent())return 19;
+    std::cout<<"Actual protected backend explicit intent refresh, supersession, expiry, revoke and shutdown PASS\\n";
     std::cout<<"Protected Worker backend held beyond idle timeout, queued revoke ACK and clean shutdown PASS\n";
     return 0;
 }
