@@ -154,7 +154,7 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
             self.assertIn("- pinyin_simp", dict_text)
             self.assertIn("崇左\tchong zuo\t30", dict_text)
             self.assertIn("十章\tshi zhang\t5", dict_text)
-            self.assertEqual(rep_base["demotion_count"], 128)
+            self.assertEqual(rep_base["demotion_count"], 129)
 
             default_text = (out_base / "default.yaml").read_text(encoding="utf-8")
             self.assertIn("- schema: hagemi_pinyin_simp", default_text)
@@ -194,7 +194,7 @@ class TestPrepareSimplifiedBase(unittest.TestCase):
 
     def test_demotions_validation_and_negative_guards(self) -> None:
         demotions, digest = psb.load_weight_demotions(ROOT / "data" / "dicts" / "curated")
-        self.assertEqual(len(demotions), 128)
+        self.assertEqual(len(demotions), 129)
         self.assertEqual(digest, psb.DEMOTIONS_PIN[0])
 
         # Valid override: absent from pinyin_simp, present in essay-zh-hans with higher weight.

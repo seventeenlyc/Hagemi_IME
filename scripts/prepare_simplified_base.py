@@ -57,7 +57,7 @@ CURATED_PINS: dict[str, tuple[str, int]] = {
     "modern_tech.tsv": ("f4edb4d8e8ee403fb860eaa64ce8b8c4088f5b2e0acb5805dce74fe8724ee5c1", 135),
 }
 DEMOTIONS_FILENAME = "weight_demotions.tsv"
-DEMOTIONS_PIN: tuple[str, int] = ("aa18c7ce580971d54a8479c24196cf62e2a90527a3400da1b29f83a118f70f2a", 128)
+DEMOTIONS_PIN: tuple[str, int] = ("d20c99429bd770fc75411384f0c16dd50ea370ee630bb085328e43d791a8b073", 129)
 ALLOWED_DEMOTION_CATEGORIES = frozenset({
     "chapter_noise",
     "web_noise",
