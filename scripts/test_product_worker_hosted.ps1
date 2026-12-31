@@ -62,8 +62,9 @@ function Copy-OwnedFile([string]$source,[string]$target,[string]$hash){
 function Run-Probe([string]$exe,[string]$arguments,[int]$expected){
     $script:childStarted=$true
     $cmd='"'+$exe+'" '+$arguments
-    $rc=[HagemiStandardLaunch]::Run($name,$env:COMPUTERNAME,$pw,$exe,$cmd,(Split-Path -Parent $exe),$user.SID.Value)
+    $rc=[HagemiStandardLaunch]::RunContained($name,$env:COMPUTERNAME,$pw,$exe,$cmd,(Split-Path -Parent $exe),$user.SID.Value)
     if($rc -ne $expected){throw "Actual standard user product Worker probe exit $rc expected $expected"}
+    if(-not [HagemiStandardLaunch]::ChildStopped){throw "Contained fixture process tree was not drained"}
 }
 try{
     $pw=ConvertTo-SecureString ('aZ9!'+[guid]::NewGuid().ToString('N')) -AsPlainText -Force
@@ -105,7 +106,9 @@ try{
         try{Run-Probe $hostPath '--untrusted-location' 0}
         finally{Set-Acl -LiteralPath $workerPath -AclObject $before}
         Run-Probe $hostPath '--protected-test' 0
-        Write-Host "Actual protected launch/role, writable-image denial, production OFF protocol, revoke/stop/relaunch PASS: $layout"
+        Run-Probe $hostPath '--abandon-child' 0
+        Run-Probe $hostPath '--protected-test' 0
+        Write-Host "Actual protected launch/role, writable-image denial, production OFF protocol, revoke/stop/relaunch and abrupt host contained cleanup PASS: $layout"
     }
 }finally{
     if($childStarted -and -not [HagemiStandardLaunch]::ChildStopped){throw 'Owned child not confirmed stopped; preserve fixture'}

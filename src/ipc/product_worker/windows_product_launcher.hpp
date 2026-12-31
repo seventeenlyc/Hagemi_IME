@@ -13,12 +13,12 @@ class AttributeList {
 public:
     AttributeList() {
         SIZE_T size = 0;
-        (void)InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+        (void)InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
         if (!size) return;
         // malloc-backed vector allocation gives the required alignment.
         storage_.resize(size);
         auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage_.data());
-        if (InitializeProcThreadAttributeList(list, 1, 0, &size)) raw = list;
+        if (InitializeProcThreadAttributeList(list, 2, 0, &size)) raw = list;
     }
     ~AttributeList() { if (raw) DeleteProcThreadAttributeList(raw); }
     AttributeList(const AttributeList&) = delete;
@@ -56,10 +56,18 @@ public:
                                  &raw, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, TRUE, 0))
                 return std::nullopt;
             wc::Handle inherited(raw);
+            HANDLE job_list[] = {job.get()};
             launch_detail::AttributeList attributes;
+            // Windows 10+: attach the kill-on-close job at creation, not
+            // afterwards. A parent crash in the suspended-start interval
+            // must never leave an unowned child. Unsupported platforms fail
+            // closed rather than falling back to a race-prone launch.
             if (!attributes.raw ||
                 !UpdateProcThreadAttribute(attributes.raw, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                           &raw, sizeof(raw), nullptr, nullptr)) return std::nullopt;
+                                           &raw, sizeof(raw), nullptr, nullptr) ||
+                !UpdateProcThreadAttribute(attributes.raw, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                           job_list, sizeof(job_list), nullptr, nullptr))
+                return std::nullopt;
             STARTUPINFOEXW startup{};
             startup.StartupInfo.cb = sizeof(startup);
             startup.lpAttributeList = attributes.raw;
@@ -73,9 +81,13 @@ public:
                 cwd.c_str(), &startup.StartupInfo, &info)) return std::nullopt;
             wc::Handle process(info.hProcess), thread(info.hThread);
             inherited.reset();
-            if (!AssignProcessToJobObject(job.get(), process.get())) {
-                (void)TerminateProcess(process.get(), 1);
-                (void)WaitForSingleObject(process.get(), 2000);
+            BOOL in_job = FALSE;
+            if (!IsProcessInJob(process.get(), job.get(), &in_job) || !in_job) {
+                // Defensive failure path: creation-time binding should have
+                // already guaranteed ownership. Terminate only this handle.
+                if (!TerminateProcess(process.get(), 1) ||
+                    WaitForSingleObject(process.get(), 2000) != WAIT_OBJECT_0)
+                    job.reset();
                 return std::nullopt;
             }
             if (!proof->matches(process.get(), ProductRole::Worker) ||
