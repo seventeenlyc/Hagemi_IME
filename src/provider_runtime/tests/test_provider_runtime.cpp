@@ -414,6 +414,23 @@ void test_concurrent_revocation_releases_cooperative_transport() {
     REQUIRE(result.error == RuntimeError::ConfigChangedDropped && result.candidates.empty());
 }
 
+void test_rejected_requests_do_not_consume_session_slots() {
+    auto transport = std::make_shared<FakeTransport>();
+    ProviderRuntimeCoordinator rt(make_store_with_keys(), std::make_shared<FakeWireCodec>(), transport,
+                                  make_enabled_config());
+    for (std::uint64_t sid = 1; sid <= kHardMaxTrackedSessions + 1U; ++sid) {
+        REQUIRE(rt.update_host_context(valid_ctx(sid, 1U)));
+        auto invalid = make_req(pw::ProviderKind::OpenAiCompatible, 1U, sid);
+        invalid.pinyin = "bad?";
+        REQUIRE(rt.execute(invalid).error == RuntimeError::InvalidRequest);
+    }
+    REQUIRE(rt.total_requests_count() == 0U);
+    REQUIRE(transport->calls.load() == 0);
+    const auto sid = kHardMaxTrackedSessions + 2U;
+    REQUIRE(rt.update_host_context(valid_ctx(sid, 1U)));
+    REQUIRE(rt.execute(make_req(pw::ProviderKind::OpenAiCompatible, 1U, sid)).ok);
+}
+
 void test_scoped_keys_non_resetting_budget_and_mismatch() {
     auto store = make_store_with_keys();
     auto codec = std::make_shared<FakeWireCodec>();
@@ -486,6 +503,7 @@ int main() {
     test_old_failure_does_not_pollute_new_generation();
     test_transport_observes_revocation_and_supersession();
     test_concurrent_revocation_releases_cooperative_transport();
+    test_rejected_requests_do_not_consume_session_slots();
     test_scoped_keys_non_resetting_budget_and_mismatch();
     test_remaining_deadline_and_concurrency();
     std::printf("test_provider_runtime: ALL CHECKS PASSED (Release-safe REQUIRE)\n");

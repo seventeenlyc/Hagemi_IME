@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+namespace hagemi::provider_runtime { class ProviderRuntimeCoordinator; }
+
 namespace hagemi::provider_http {
 
 // Hard non-overridable upper/lower bounds (prevents DWORD/int overflow and DoS).
@@ -247,10 +249,6 @@ struct HttpResponse {
 class CancelToken {
 public:
     CancelToken() noexcept = default;
-    // Scoped child token: the borrowed parent must outlive this child. Cancelling
-    // the child never cancels the parent, and neither token can be reset.
-    explicit CancelToken(const CancelToken* borrowed_parent) noexcept
-        : parent_(borrowed_parent) {}
     CancelToken(const CancelToken&) = delete;
     CancelToken& operator=(const CancelToken&) = delete;
 
@@ -264,6 +262,11 @@ public:
     }
 
 private:
+    friend class hagemi::provider_runtime::ProviderRuntimeCoordinator;
+    // Only the coordinator's scoped execute frame can borrow a caller token;
+    // the borrowed parent must outlive this child. No public link constructor.
+    explicit CancelToken(const CancelToken* borrowed_parent) noexcept
+        : parent_(borrowed_parent) {}
     const CancelToken* const parent_ = nullptr;
     std::atomic<bool> cancelled_{false};
 };

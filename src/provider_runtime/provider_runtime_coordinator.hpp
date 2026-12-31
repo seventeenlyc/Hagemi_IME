@@ -308,15 +308,9 @@ public:
             }
 
             auto sess_it = session_request_counts_.find(req.session_id);
-            if (sess_it == session_request_counts_.end()) {
-                if (session_request_counts_.size() >= kHardMaxTrackedSessions) {
-                    result.set_error(RuntimeError::BudgetExceeded);
-                    return result;
-                }
-                sess_it = session_request_counts_.emplace(req.session_id, 0U).first;
-            }
-            if (sess_it->second >= config_.limits.max_requests_per_session ||
-                sess_it->second == std::numeric_limits<std::size_t>::max()) {
+            if (sess_it != session_request_counts_.end() &&
+                (sess_it->second >= config_.limits.max_requests_per_session ||
+                 sess_it->second == std::numeric_limits<std::size_t>::max())) {
                 result.set_error(RuntimeError::BudgetExceeded);
                 return result;
             }
@@ -366,8 +360,20 @@ public:
                 result.set_error(RuntimeError::ConcurrencyLimitExceeded);
                 return result;
             }
+            // A new session occupies tracking capacity only after all other
+            // admission checks have succeeded. Never reserve for invalid or
+            // concurrency-rejected requests.
+            if (sess_it == session_request_counts_.end() &&
+                session_request_counts_.size() >= kHardMaxTrackedSessions) {
+                result.set_error(RuntimeError::BudgetExceeded);
+                return result;
+            }
             cfg = config_;
-            latest_result_ = RuntimeResult{};
+            RuntimeResult empty_result;
+            if (sess_it == session_request_counts_.end()) {
+                sess_it = session_request_counts_.emplace(req.session_id, 0U).first;
+            }
+            latest_result_ = std::move(empty_result);
             cancel_in_flight_locked();
             active_cancels_[slot] = &transport_cancel;
             latest_request_seq_ = req.request_seq;

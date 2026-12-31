@@ -32,7 +32,9 @@ borrowed token. The fixed-capacity coordinator tracks only active scoped tokens
 under its state mutex. Reload (including invalid settings), context publication,
 focus invalidation and admission of a newer request signal all prior tokens
 before publishing the new state. Rejected requests do not supersede existing
-ones; caller tokens are never mutated. Slot removal precedes token destruction,
+ones; rejected requests also do not occupy tracked session capacity. Caller
+tokens are never mutated and only the coordinator may construct a linked
+child token. Slot removal precedes token destruction,
 including exceptions. The transport must observe the token during I/O; transport
 callbacks must not retain references after returning. Existing generation checks
 remain the final authority for dropped-result classification and display, even
