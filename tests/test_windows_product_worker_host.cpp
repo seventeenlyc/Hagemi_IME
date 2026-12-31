@@ -1,4 +1,7 @@
-#include "ipc/product_worker/windows_product_launcher.hpp"
+#include "ipc/product_worker/windows_product_backend.hpp"
+#include <chrono>
+#include <thread>
+#include <iostream>
 #include <string_view>
 using namespace hagemi::ipc::product_worker;
 int main(int argc, char** argv) {
@@ -25,5 +28,26 @@ int main(int argc, char** argv) {
     if (connection->status_off()) return 6;
     auto next = ProductWorkerConnection::launch();
     if (!next || !next->status_off() || !next->stop()) return 7;
+    // Real protected production Worker, held alive by backend heartbeat
+    // longer than the native endpoint's five-second idle-read timeout.
+    ProductWorkerBackend backend;
+    auto wait_for=[&](auto predicate,std::chrono::milliseconds budget) {
+        const auto deadline=std::chrono::steady_clock::now()+budget;
+        while(!predicate() && backend.state()!=BackendState::Faulted &&
+              std::chrono::steady_clock::now()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return predicate();
+    };
+    if(!wait_for([&]{return backend.state()==BackendState::LastOffProof;},std::chrono::seconds(10))) return 9;
+    const auto initial=backend.off_proofs();
+    const auto began=std::chrono::steady_clock::now();
+    if(!wait_for([&]{return std::chrono::steady_clock::now()-began>=std::chrono::milliseconds(5600) &&
+        backend.off_proofs()>initial+2;},std::chrono::seconds(12))) return 10;
+    const auto request=backend.request_revoke();
+    if(!request||!wait_for([&]{return backend.acknowledged_revoke()>=request;},std::chrono::seconds(4))) return 11;
+    backend.request_shutdown();
+    if(!wait_for([&]{return backend.state()==BackendState::Stopped;},std::chrono::seconds(6))) return 12;
+    if(backend.request_revoke()!=0) return 13;
+    std::cout<<"Protected Worker backend held beyond idle timeout, queued revoke ACK and clean shutdown PASS\n";
     return 0;
 }
