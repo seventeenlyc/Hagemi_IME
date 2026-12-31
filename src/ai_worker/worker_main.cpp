@@ -1,6 +1,9 @@
 // Local, offline mock worker. It deliberately understands only a bounded ASCII
 // pinyin request and cannot read arbitrary application context or credentials.
 #include "ai_worker/mock_provider.hpp"
+#if defined(_WIN32) && !defined(HAGEMI_WORKER_PROVIDER_FIXTURE)
+#include "ipc/product_worker/windows_product_worker.hpp"
+#endif
 #ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
 #include "ai_worker/provider_runtime_fixture.hpp"
 #include <memory>
@@ -87,6 +90,10 @@ int main(int argc, char** argv) {
         configured = std::make_unique<hagemi::app_settings::AppSettingsStore>(root, root / "settings.cfg");
     }
 #else
+#if defined(_WIN32)
+    if (argc == 4 && std::string_view(argv[1]) == "--native-worker-channel")
+        return hagemi::ipc::product_worker::run_product_worker(argv[2], argv[3]);
+#endif
     (void)argv;
     if (argc != 1) return 2;
 #endif
