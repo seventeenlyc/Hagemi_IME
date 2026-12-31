@@ -44,9 +44,11 @@ public:
     ph::HttpResponse execute(const ph::ValidatedHttpRequest& req,const ph::CancelToken& tok) override {
         auto response=inner_.execute(req,tok);
         if (hook) hook();
+        cancelled_after_hook = tok.is_cancelled();
         return response;
     }
     std::function<void()> hook;
+    bool cancelled_after_hook=false;
 private:
     fixture::FixtureTransport inner_;
 };
@@ -133,6 +135,7 @@ int main(){
     transport->hook=[&]{clock.now=4504;REQUIRE(!gate.tick(4504));};
     REQUIRE(bound.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
     REQUIRE(reply.empty()&&calls==3&&!worker.current_view().stamp.complete());
+    REQUIRE(transport->cancelled_after_hook);
     transport->hook={};
     obs.sequence=10;obs.sampled_at_ms=4505;
     REQUIRE(gate.observe(obs,4505)==FocusDecision::Authorized);
@@ -164,9 +167,27 @@ int main(){
     REQUIRE(gate.observe(obs,obs.sampled_at_ms-1)==FocusDecision::StaleObservation);
     ++obs.sequence;++obs.focus_instance;++obs.sampled_at_ms;
     REQUIRE(gate.observe(obs,obs.sampled_at_ms)==FocusDecision::Authorized);
+    // Independently isolate a generation change while the old reply is
+    // demonstrably still within TTL (same session/revision and request ID).
+    const auto start=obs.sampled_at_ms;
+    auto before=gate.current_stamp(obs.session_id,obs.revision_id,start);
+    Request active{before,obs.session_id,obs.revision_id,5,"synthetic-ttl-invalidation","ai"};
+    REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,active,message));
+    clock.now=start;
+    REQUIRE(bound.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Reply&&calls==4);
+    ReplyGate control(active,start,start+1000), stale_reply(active,start,start+1000);
+    REQUIRE(control.receive(reply,before,active.session_id,active.revision_id,active.request_seq,active.request_id,start+3,candidates));
+    REQUIRE(candidates.expires_at_host_ms>start+3&&!candidates.candidates.empty());
+    gate.invalidate(++obs.sequence,start+1);
+    ++obs.sequence;++obs.focus_instance;obs.sampled_at_ms=start+2;
+    REQUIRE(gate.observe(obs,start+2)==FocusDecision::Authorized);
+    auto after=gate.current_stamp(active.session_id,active.revision_id,start+3);
+    REQUIRE(after.complete()&&!same_authority(before,after));
+    REQUIRE(!stale_reply.receive(reply,after,active.session_id,active.revision_id,active.request_seq,active.request_id,start+3,candidates));
+    REQUIRE(candidates.candidates.empty());
     REQUIRE(!gate.tick(obs.sampled_at_ms-1)); // monotonic rollback latches
     ++obs.sequence;++obs.focus_instance;++obs.sampled_at_ms;
     REQUIRE(gate.observe(obs,obs.sampled_at_ms)==FocusDecision::ClockFault);
-    REQUIRE(!worker.current_view().stamp.complete()&&calls==3);
+    REQUIRE(!worker.current_view().stamp.complete()&&calls==4);
     std::cout<<"Trusted fresh focus, exact generation, fail-closed revocation and synthetic worker PASS\n";
 }
