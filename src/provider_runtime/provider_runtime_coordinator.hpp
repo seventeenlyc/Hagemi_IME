@@ -81,7 +81,8 @@ public:
         : instance_id_(detail::allocate_runtime_instance_id()),
           config_store_(std::move(config_store)),
           wire_codec_(std::move(wire_codec)),
-          transport_(std::move(transport)) {
+          transport_(std::move(transport)),
+          authority_binding_required_(config.require_authority_binding) {
         if (instance_id_ != 0U && validate_runtime_config(config)) {
             config_ = std::move(config);
             config_valid_ = true;
@@ -107,6 +108,18 @@ public:
         return context_gen_;
     }
 
+    // Obtain all three authority fields under one lock. Callers bind the
+    // exact stamp to the request before releasing their trusted settings/focus
+    // transaction. Admission re-checks it under the same runtime mutex.
+    RuntimeAuthorityStamp current_authority_stamp() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (exhausted_ || instance_id_ == 0 || !config_valid_ || !config_.enabled ||
+            !host_ctx_.valid_focus || host_ctx_.session_id == 0 ||
+            host_ctx_.context_auth != provider_wire::ContextAuthState::AuthorizedMinimal)
+            return {};
+        return {instance_id_, config_gen_, context_gen_};
+    }
+
     std::size_t in_flight_count() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return in_flight_;
@@ -129,7 +142,11 @@ public:
         }
         ++config_gen_;
         latest_result_ = RuntimeResult{};
-        if (!validate_runtime_config(next_config)) {
+        // Binding is a monotonic property of this runtime instance. A faulty
+        // trusted reload cannot reactivate the legacy unbound execution path.
+        authority_binding_required_ = authority_binding_required_ || next_config.require_authority_binding;
+        if ((authority_binding_required_ && !next_config.require_authority_binding) ||
+            !validate_runtime_config(next_config)) {
             config_.enabled = false;
             config_valid_ = false;
             return false;
@@ -265,6 +282,27 @@ public:
                 result.set_error(RuntimeError::DisabledByDefault);
                 return result;
             }
+            if (config_.require_authority_binding || !req.authority.empty()) {
+                if (!req.authority.complete()) {
+                    result.set_error(RuntimeError::InvalidRequest);
+                    return result;
+                }
+                if (req.authority.instance_id != instance_id_ ||
+                    req.authority.context_generation != admitted_ctx_gen) {
+                    result.set_error(RuntimeError::StaleResultDropped);
+                    return result;
+                }
+                if (req.authority.config_generation != admitted_cfg_gen) {
+                    result.set_error(RuntimeError::ConfigChangedDropped);
+                    return result;
+                }
+            }
+            // This first authoritative Worker path is deliberately pinyin-only.
+            // UI preferences alone do not grant consent to read surrounding text.
+            if (config_.require_authority_binding && (req.include_context || !req.minimal_context.empty())) {
+                result.set_error(RuntimeError::InvalidContext);
+                return result;
+            }
             if (req.provider == provider_wire::ProviderKind::OpenAiCompatible) {
                 if (!config_.openai_enabled) {
                     result.set_error(RuntimeError::ProviderDisabled);
@@ -328,6 +366,11 @@ public:
                 }
             } else {
                 normalized_model_id = req.model_id;
+            }
+
+            if (config_.require_authority_binding && normalized_model_id != config_.bound_model_id) {
+                result.set_error(RuntimeError::InvalidModelId);
+                return result;
             }
 
             provider_wire::WireRequestInput pre_in;
@@ -701,6 +744,7 @@ private:
     std::shared_ptr<IWireCodec> wire_codec_;
     std::shared_ptr<provider_http::IHttpTransport> transport_;
     RuntimeConfig config_;
+    bool authority_binding_required_ = false;
     bool config_valid_ = false;
     bool exhausted_ = false;
     HostContextSnapshot host_ctx_;
