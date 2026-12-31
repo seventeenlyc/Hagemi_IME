@@ -256,6 +256,7 @@ public:
         ch->pending_token_id.clear();
 
         ch->state = SessionState::Active;
+        ch->capture_admitted = false;
         ch->active_seq = ++session_seq_;
         ch->active_label = make_session_label(instance_id_, confirm.kind, ch->active_seq);
         ch->started_at_ms = now;
@@ -295,6 +296,20 @@ public:
         if (read_clock_locked(now) != VoiceStatus::Ok) return false;
         const ChannelState* ch = channel_locked(handle.kind);
         return ch && is_matching_active_handle_locked(*ch, handle);
+    }
+
+    // Consume physical capture authorization exactly once for the current
+    // confirmed session, independently of the device or lease object's lifetime.
+    // Completion does not revoke the session needed for downstream results.
+    bool try_admit_capture(const SessionHandle& handle) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::uint64_t now = 0;
+        if (read_clock_locked(now) != VoiceStatus::Ok) return false;
+        ChannelState* ch = channel_locked(handle.kind);
+        if (!ch || !is_matching_active_handle_locked(*ch, handle) || ch->capture_admitted)
+            return false;
+        ch->capture_admitted = true;
+        return true;
     }
 
     // Stop only the exact owned active session; never revoke a pending token
@@ -453,6 +468,7 @@ private:
         std::string last_expired_token_id;
         std::string latest_candidate_text;
 
+        bool capture_admitted = false;
         std::uint64_t active_seq = 0;
         std::string active_label;
         std::uint64_t started_at_ms = 0;
