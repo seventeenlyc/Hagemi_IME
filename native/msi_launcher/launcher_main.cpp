@@ -382,6 +382,62 @@ int run_quit(const fs::path& root) {
   return 68;
 }
 
+bool uses_simplified_base(const fs::path& root) {
+  return first_run::regular_file(root / L"x64" / L"data" / L"hagemi_pinyin_simp.schema.yaml");
+}
+
+bool uses_curated_pack(const fs::path& root) {
+  return first_run::regular_file(root / L"x64" / L"data" / L"hagemi_modern_curated.dict.yaml");
+}
+
+bool msi_configs_present(const fs::path& root, const UserTree& t) {
+  if (!uses_simplified_base(root)) {
+    return first_run::configs_present(t);
+  }
+  return first_run::regular_file(t.rime / L"default.custom.yaml");
+}
+
+bool msi_build_present(const fs::path& root, UserTree& t) {
+  if (!uses_simplified_base(root)) {
+    return first_run::build_present(t);
+  }
+  const auto build = t.rime / L"build";
+  UserTree check{t.roaming, t.rime, {}};
+  if (!first_run::hold_dir(check, build) ||
+      !first_run::nonempty_compiled(build / L"default.yaml") ||
+      !first_run::nonempty_compiled(build / L"hagemi_pinyin_simp.schema.yaml") ||
+      !first_run::nonempty_compiled(build / L"hagemi_pinyin_simp.table.bin") ||
+      !first_run::nonempty_compiled(build / L"hagemi_pinyin_simp.prism.bin")) {
+    return false;
+  }
+  if (uses_curated_pack(root) &&
+      !first_run::nonempty_compiled(build / L"hagemi_modern_curated.table.bin")) {
+    return false;
+  }
+  return true;
+}
+
+bool msi_seed_defaults_locked(const fs::path& root, UserTree& t, const gate::Gate& owner) {
+  if (!uses_simplified_base(root)) {
+    return first_run::seed_defaults_locked(t, owner);
+  }
+  if (!owner.owns_maintenance_for(t.rime) || !first_run::profile_tree_safe(t.rime)) {
+    return false;
+  }
+  constexpr std::string_view ascii =
+      "patch:\n"
+      "  ascii_composer/switch_key/Shift_L: commit_code\n"
+      "  ascii_composer/switch_key/Shift_R: commit_code\n";
+  return first_run::seed_missing_file(t.rime, L"default.custom.yaml", ascii) &&
+         msi_configs_present(root, t);
+}
+
+bool msi_deploy_after_seed(const fs::path& root, UserTree& t, const std::wstring& pipe) {
+  return msi_configs_present(root, t) && first_run::deploy_preflight(root, t, pipe) &&
+         first_run::run(root / L"x64" / L"WeaselDeployer.exe", L"/deploy", root / L"x64", 120000) &&
+         msi_build_present(root, t);
+}
+
 bool deploy_with_or_without_server(const fs::path& root, UserTree& t, const std::wstring& pipe,
                                    bool force_deploy) {
   const fs::path server = root / L"x64" / L"WeaselServer.exe";
@@ -398,24 +454,24 @@ bool deploy_with_or_without_server(const fs::path& root, UserTree& t, const std:
     auto g = gate::Gate::open_current_user();
     if (!g) return false;
     if (g->try_acquire(gate::Role::maintenance) != gate::Result::acquired) return false;
-    if (!first_run::deploy_preflight(root, t, pipe) || !first_run::seed_defaults_locked(t, *g)) {
+    if (!first_run::deploy_preflight(root, t, pipe) || !msi_seed_defaults_locked(root, t, *g)) {
       return false;
     }
     if (!g->release()) return false;
     g.reset();
 
-    if (force_deploy || !first_run::build_present(t)) {
-      return first_run::deploy_after_seed(root, t, pipe);
+    if (force_deploy || !msi_build_present(root, t)) {
+      return msi_deploy_after_seed(root, t, pipe);
     }
     return true;
   }
 
   // Server is already running for this user/session.
-  if (force_deploy || !first_run::build_present(t)) {
+  if (force_deploy || !msi_build_present(root, t)) {
     // WeaselDeployer coordinates maintenance directly with the live server
     // via weasel-shared-runtime-gate.patch without killing the process.
-    return first_run::run(deployer, L"/deploy", root / L"x64", 65000) &&
-           first_run::build_present(t);
+    return first_run::run(deployer, L"/deploy", root / L"x64", 120000) &&
+           msi_build_present(root, t);
   }
   return true;
 }
@@ -495,7 +551,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return 68;
   }
 
-  if (!first_run::build_present(*tree) ||
+  if (!msi_build_present(*root, *tree) ||
       !first_run::actual_service_ready(*pipe, started ? started->pid : 0, server)) {
     return 69;
   }

@@ -77,6 +77,23 @@ REQUIRED_LICENSE_FILES = (
     "licenses/WEASEL_GPL-3.0.txt",
 )
 
+SIMPLIFIED_BASE_REQUIRED_FILES = (
+    "default.yaml",
+    "key_bindings.yaml",
+    "punctuation.yaml",
+    "symbols.yaml",
+    "stroke.dict.yaml",
+    "stroke.schema.yaml",
+    "pinyin_simp.dict.yaml",
+    "essay-zh-hans.txt",
+    "grammar.yaml",
+    "zh-hans-t-essay-bgw.gram",
+    "hagemi_pinyin_simp.dict.yaml",
+    "hagemi_pinyin_simp.schema.yaml",
+)
+
+SIMPLIFIED_BASE_LICENSE_NAME = "RIME_PINYIN_SIMP_APACHE-2.0.txt"
+
 FORBIDDEN_TOP_LEVEL = frozenset({
     "active",
     "parked",
@@ -390,6 +407,8 @@ def stage_msi_payload(
     destination: Path,
     version: str,
     drop_legacy_first_run: bool = True,
+    simplified_base_dir: Path | None = None,
+    repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
     """Assemble a clean, audited flat MSI payload tree into a new destination directory."""
     validate_msi_version(version)
@@ -400,6 +419,27 @@ def stage_msi_payload(
     arch, is_dll = parse_pe_arch_and_kind(launcher_exe.read_bytes(), str(launcher_exe))
     require(arch == "x64" and not is_dll, "HagemiIME-Launcher.exe must be an x64 PE executable")
     require(not destination.exists(), f"Refusing to overwrite existing staging destination: {destination}")
+
+    simp_files: dict[str, Path] = {}
+    simp_license_src: Path | None = None
+    if simplified_base_dir is not None:
+        require(
+            simplified_base_dir.is_dir() and not _is_link_or_reparse(simplified_base_dir),
+            f"Simplified base directory invalid: {simplified_base_dir}",
+        )
+        for child in sorted(simplified_base_dir.iterdir(), key=lambda p: p.name):
+            _ensure_safe_tree_path(simplified_base_dir, child)
+            require(child.is_file(), f"Unexpected subdirectory in simplified base: {child.name}")
+            _validate_rel_path(f"x64/data/{child.name}")
+            require(child.stat().st_size > 0, f"Empty file in simplified base: {child.name}")
+            simp_files[child.name] = child
+        for req_name in SIMPLIFIED_BASE_REQUIRED_FILES:
+            require(req_name in simp_files, f"Missing required simplified base file: {req_name}")
+        simp_license_src = repo_root / "installer" / "licenses" / SIMPLIFIED_BASE_LICENSE_NAME
+        require(
+            simp_license_src.is_file() and not _is_link_or_reparse(simp_license_src),
+            f"Missing Apache-2.0 license for rime-pinyin-simp: {simp_license_src}",
+        )
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".hagemi-msi-stage-", dir=destination.parent) as tmp:
@@ -424,6 +464,12 @@ def stage_msi_payload(
                         continue
                     if rel.startswith("x64/first_run/"):
                         continue
+                # When staging the native simplified Chinese base, keep Weasel UI
+                # configuration (weasel.yaml) and OpenCC data while replacing all
+                # legacy luna_pinyin / essay.txt Rime recipes cleanly.
+                if simplified_base_dir is not None and rel.startswith("x64/data/"):
+                    if rel != "x64/data/weasel.yaml" and not rel.startswith("x64/data/opencc/"):
+                        continue
                 # Support normalizing preview DLL names if staging directly from a preview tree.
                 target_rel = rel
                 if target_rel == "x64/weaselx64.dll":
@@ -435,15 +481,27 @@ def stage_msi_payload(
                 out_file.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(fpath, out_file)
 
+        if simplified_base_dir is not None:
+            data_dir = work / "x64" / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            for fname, src_file in sorted(simp_files.items()):
+                shutil.copyfile(src_file, data_dir / fname)
+            assert simp_license_src is not None
+            lic_dest = work / "licenses" / SIMPLIFIED_BASE_LICENSE_NAME
+            lic_dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(simp_license_src, lic_dest)
+
         # Install the MSI user-session launcher at x64/HagemiIME-Launcher.exe.
         launcher_dest = work / "x64" / "HagemiIME-Launcher.exe"
         launcher_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(launcher_exe, launcher_dest)
 
         entries = audit_flat_payload(work)
+        dict_base = "hagemi_pinyin_simp" if simplified_base_dir is not None else "legacy_preview"
         manifest_obj = {
             "schema_version": 1,
             "installer": "windows-installer-msi",
+            "dictionary_base": dict_base,
             "version": version,
             "upgrade_code": UPGRADE_CODE,
             "file_count": len(entries),
@@ -456,6 +514,7 @@ def stage_msi_payload(
     return {
         "destination": str(destination.resolve()),
         "version": version,
+        "dictionary_base": dict_base,
         "file_count": len(entries) + 1,
         "payload_manifest_sha256": _sha256_bytes(manifest_bytes),
     }
@@ -967,6 +1026,8 @@ def main(argv: list[str] | None = None) -> int:
     p_stage.add_argument("--launcher", type=Path, required=True)
     p_stage.add_argument("--dest", type=Path, required=True)
     p_stage.add_argument("--version", required=True)
+    p_stage.add_argument("--simplified-base", type=Path, default=None,
+                         help="Optional staged native simplified Chinese base directory to replace legacy recipes")
 
     p_gen = sub.add_parser("generate-project", help="Generate WiX v5 project files offline")
     p_gen.add_argument("--payload", type=Path, required=True)
@@ -995,7 +1056,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(fetch_wix_offline_feed(args.lock, args.dest), sort_keys=True))
         return 0
     if args.command == "stage-payload":
-        print(json.dumps(stage_msi_payload(args.source, args.launcher, args.dest, args.version), sort_keys=True))
+        print(json.dumps(stage_msi_payload(
+            args.source, args.launcher, args.dest, args.version,
+            simplified_base_dir=args.simplified_base,
+        ), sort_keys=True))
         return 0
     if args.command == "generate-project":
         print(json.dumps(generate_wix_project(

@@ -236,6 +236,47 @@ class MsiInstallerTests(unittest.TestCase):
             with self.assertRaises(bmi.MsiBuildError):
                 bmi.stage_msi_payload(src, launcher, staged, "0.1.0")
 
+    def test_stage_simplified_base_overlay(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hagemi-msi-simp-") as tmp:
+            t = Path(tmp)
+            src = t / "src"
+            populate_synthetic_generation(src)
+            # Legacy files that must be replaced when simplified base is overlaid
+            (src / "x64" / "data" / "luna_pinyin.schema.yaml").write_bytes(b"schema:\n  schema_id: luna_pinyin\n")
+            (src / "x64" / "data" / "essay.txt").write_bytes(b"legacy\t1\n")
+
+            simp = t / "simp"
+            simp.mkdir()
+            for fname in bmi.SIMPLIFIED_BASE_REQUIRED_FILES:
+                (simp / fname).write_bytes(f"# {fname}\n".encode("utf-8"))
+            (simp / "hagemi_modern_curated.dict.yaml").write_bytes(b"---\nname: hagemi_modern_curated\n...\n")
+
+            launcher = t / "HagemiIME-Launcher.exe"
+            launcher.write_bytes(make_minimal_pe("x64", False))
+            staged = t / "staged"
+            info = bmi.stage_msi_payload(
+                src, launcher, staged, "0.1.0", simplified_base_dir=simp, repo_root=REPO_ROOT
+            )
+            self.assertEqual(info["dictionary_base"], "hagemi_pinyin_simp")
+            self.assertFalse((staged / "x64" / "data" / "luna_pinyin.schema.yaml").exists())
+            self.assertFalse((staged / "x64" / "data" / "essay.txt").exists())
+            self.assertTrue((staged / "x64" / "data" / "weasel.yaml").is_file())
+            self.assertTrue((staged / "x64" / "data" / "opencc" / "t2s.json").is_file())
+            self.assertTrue((staged / "x64" / "data" / "hagemi_pinyin_simp.schema.yaml").is_file())
+            self.assertTrue((staged / "x64" / "data" / "zh-hans-t-essay-bgw.gram").is_file())
+            self.assertTrue((staged / "x64" / "data" / "hagemi_modern_curated.dict.yaml").is_file())
+            self.assertTrue((staged / "licenses" / bmi.SIMPLIFIED_BASE_LICENSE_NAME).is_file())
+
+            manifest = json.loads((staged / "payload-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["dictionary_base"], "hagemi_pinyin_simp")
+
+            # Missing required simplified file must fail closed
+            (simp / "zh-hans-t-essay-bgw.gram").unlink()
+            with self.assertRaises(bmi.MsiBuildError):
+                bmi.stage_msi_payload(
+                    src, launcher, t / "staged_bad", "0.1.0", simplified_base_dir=simp, repo_root=REPO_ROOT
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
