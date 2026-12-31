@@ -137,7 +137,7 @@ function Get-HagemiArpEntries {
             } finally { $uninst.Dispose() }
         }
     } finally { $base.Dispose() }
-    return @($found)
+    return , @($found)
 }
 
 function Assert-UpstreamWeaselUntouched {
@@ -295,7 +295,7 @@ try {
     $rcInstallV1 = Invoke-MsiExec @('/i', "`"$MsiV1`"") (Join-Path $LogDir '01-install-v1.log') @(0)
     Assert-NoLegacySlotResidue
     Assert-TsfRegistered
-    $arpV1 = Get-HagemiArpEntries
+    $arpV1 = @(Get-HagemiArpEntries)
     if ($arpV1.Count -ne 1 -or $arpV1[0].DisplayVersion -cne '0.1.0') {
         throw "Unexpected ARP after v0.1.0 install: $($arpV1 | ConvertTo-Json -Compress)"
     }
@@ -325,7 +325,7 @@ try {
 
     Assert-NoLegacySlotResidue
     Assert-TsfRegistered
-    $arpV2 = Get-HagemiArpEntries
+    $arpV2 = @(Get-HagemiArpEntries)
     if ($arpV2.Count -ne 1 -or $arpV2[0].DisplayVersion -cne '0.1.1') {
         throw "Unexpected ARP after MajorUpgrade: $($arpV2 | ConvertTo-Json -Compress)"
     }
@@ -350,7 +350,7 @@ try {
 
     Assert-TsfAbsent
     Assert-NoLegacySlotResidue
-    if ((Get-HagemiArpEntries).Count -ne 0) { throw 'ARP entry still present after locked uninstall' }
+    if (@(Get-HagemiArpEntries).Count -ne 0) { throw 'ARP entry still present after locked uninstall' }
     if ($null -ne (Get-RunAutoStartValue)) { throw 'Run autostart key still present after locked uninstall' }
     if (Test-Path -LiteralPath $startMenuDir) { throw 'Start Menu folder still present after locked uninstall' }
     if ($rcUninstallLocked -eq 3010 -and $pendingAfterUninstall.Count -eq 0) {
@@ -366,13 +366,13 @@ try {
 
     Assert-NoLegacySlotResidue
     Assert-TsfRegistered
-    $arpRe = Get-HagemiArpEntries
+    $arpRe = @(Get-HagemiArpEntries)
     if ($arpRe.Count -ne 1 -or $arpRe[0].ProductCode -cne $productCodeV2) {
         throw 'Reinstall ARP mismatch after locked recovery'
     }
     $rcUninstallClean = Invoke-MsiExec @('/x', $productCodeV2) (Join-Path $LogDir '05-uninstall-clean.log') @(0)
     Assert-TsfAbsent
-    if ((Get-HagemiArpEntries).Count -ne 0) { throw 'ARP entry remained after clean uninstall' }
+    if (@(Get-HagemiArpEntries).Count -ne 0) { throw 'ARP entry remained after clean uninstall' }
     if (Test-Path -LiteralPath $installRoot) { throw "Install directory remained after clean unlocked uninstall: $installRoot" }
     Run-StandardChild 'verify-sentinel'
     Write-Host "Scene 6 PASS: no-reboot locked reinstall exit=$rcReinstallWhileLocked + clean zero-residue uninstall exit=$rcUninstallClean + user dictionary sentinel intact"
