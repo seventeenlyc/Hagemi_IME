@@ -285,6 +285,8 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(rows)
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     print(json.dumps(report, ensure_ascii=False))
     print("Actual hosted simplified base A/B evidence complete; NOT a production integration gate.")
 
