@@ -49,3 +49,38 @@ never increments fake calls.
 
 The transport and final commit remain separate next integrations; the
 existing production protected Worker protocol is deliberately unchanged.
+
+## Trusted focus lease (offline fixture only)
+
+`TrustedFocusGate` accepts **in-process** observations from a separately
+trusted host adapter. A wire client cannot supply a focus classification, an
+observation sequence, a timestamp, or user permission. The sample must
+positively classify normal/unlocked desktop, ordinary text field and
+nonprivate window, with an explicit association permission. Unknown,
+password, sensitive, private or locked evidence denies and revokes. A real
+TSF adapter must conservatively prove these independently; ordinary input
+scope alone cannot prove a browser window is nonprivate. This patch does not
+implement OS classification, collect any surrounding text, or change UI.
+
+The observer owns a monotonic event sequence, strictly increasing
+focus-instance identity across focus loss/revocation, and monotonic revisions
+within a focus. Invalid/old observations retire the previous focus rather
+than allow delayed positive evidence to resurrect it. The gate uses an
+absolute maximum 1000-ms freshness window from sample time; genuine fresh
+identical samples renew without changing the Worker context generation,
+but after expiry a new generation is required. The clock is trusted and
+rollback latches closed. The coordinator must call `tick` on its own bounded
+backend timer and invoke ordered `invalidate` on focus loss, lock and consent
+revocation; lack of a timer is not a verified cancellation bound.
+
+`FocusBoundOfflineDispatcher` binds the existing strict role-aware wire
+dispatcher to the focus lease at request admission and again at return,
+wiping any reply when stale. The runtime independently rechecks its own
+instance/config/context/session/revision and cancellation. Before display or
+one-use selection, the trusted host must independently recheck the exact
+current stamp, latest sequence and request ID via the existing ReplyGate. There are no real provider calls,
+OS credentials, real user input, hardware, or normal production server
+call sites. This test uses the same deterministic fake provider with
+synthetic settings and clock, including expiry during a callback, simulated timer revocation and all
+denial branches. Actual focus event sources and timer behavior remain
+unverified; real provider and production focus gates remain OFF.
