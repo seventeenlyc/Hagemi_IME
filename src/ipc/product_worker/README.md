@@ -59,3 +59,16 @@ profile directories. No installed MSI or existing desktop is changed.
 This is a backend diagnostic integration, not yet a suggestion request
 route from the real long-running server; no end-to-end typing or model
 provider readiness is established.
+
+## Backend OFF-only owner (not connected to normal startup)
+
+ProductWorkerBackend owns the actual protected connection on a single joined
+backend thread. No caller performs pipe/process I/O. It publishes only last
+observed OFF proof counts and bounded coalesced revoke acknowledgments, sends
+a nominal 500 ms status heartbeat to maintain the five-second idle channel,
+and revokes/stops on shutdown. A launch/exchange/cleanup failure is terminal;
+there is no auto-restart or new command/permission. The protected standard
+account harness proves the Worker remains connected beyond its idle timeout,
+acknowledges a queued revoke and shuts down cleanly. There is no actual normal
+server startup, TSF, UI, settings, credentials, input or provider call site.
+The owner must not wait for destruction/join on the UI or key callback path.
