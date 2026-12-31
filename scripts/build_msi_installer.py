@@ -705,10 +705,12 @@ def generate_wix_project(
     <Property Id="ARPHELPLINK" Value="https://github.com/seventeenlyc/Hagemi_IME/issues" />
     <Property Id="ARPCOMMENTS" Value="Hagemi IME Windows Input Method (GPL-3.0). User dictionaries in %APPDATA%\\HagemiIME\\Rime are preserved on uninstall." />
     <Property Id="ARPNOMODIFY" Value="1" />
-    <!-- Detect locked TSF DLLs via Restart Manager without ever auto-killing
-         external host apps (Explorer, browsers, IDEs, ChatGPT, Antigravity).
-         Our own WeaselServer is gracefully stopped by HagemiStopProductRuntime. -->
-    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <!-- Disable Windows Restart Manager auto-shutdown so uninstall/upgrade NEVER
+         kills external host apps (Explorer, browsers, IDEs, ChatGPT, Antigravity)
+         holding TSF DLLs. Our own WeaselServer is stopped gracefully by
+         HagemiStopProductRuntime, and locked DLLs fall back to native MSI
+         PendingFileRenameOperations / reboot cleanup (exit 3010). -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
 
     <!-- Standard flat Program Files layout (no legacy active/ wrapper) -->
     <StandardDirectory Id="ProgramFiles64Folder">
