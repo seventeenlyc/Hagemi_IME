@@ -293,6 +293,68 @@ int main() {
         cfg.locale="";
         REQUIRE(m.configure(cfg)==VoiceStatus::InvalidInput && !m.indicators().asr_active,"invalid config revokes");
     }
+    // A settings-bound fixture is not enabled by legacy set_enabled().
+    // The existing model clock and mutex bind grants to one fresh publication.
+    {
+        FakeClock clock;
+        VoiceSessionModel m(clock,VoiceAuthorityMode::SettingsBoundOfflineFixture);
+        using namespace hagemi::app_settings;
+        REQUIRE(m.update_host_context(make_host_ctx())==VoiceStatus::Ok,"context");
+        REQUIRE(m.configure(make_cfg(SessionKind::Asr))==VoiceStatus::Ok,"configure ASR");
+        REQUIRE(m.configure(make_cfg(SessionKind::Live))==VoiceStatus::Ok,"configure Live");
+        m.set_enabled(SessionKind::Asr,true);m.set_enabled(SessionKind::Live,true);
+        SessionConfirmation c,l;SessionHandle a,h;
+        REQUIRE(m.request_confirmation(SessionKind::Asr,c)==VoiceStatus::FeatureDisabled,"manual enable refused");
+        VoiceSettingsPublication p;
+        p.source_instance=1;p.generation=1;p.expires_at_ms=5000;p.load_ok=true;
+        p.settings.voice_input_enabled=true;p.settings.live_companion_enabled=true;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::FeatureDisabled,"master/cloud default off");
+        p.generation=2;p.settings.ai_features_enabled=true;p.settings.provider=ProviderChoice::GeminiApi;
+        p.settings.model_id="models/fixture";
+        REQUIRE(m.publish_settings(p)==VoiceStatus::FeatureDisabled,"cloud still off");
+        p.generation=3;p.settings.cloud_calls_enabled=true;p.settings.live_companion_enabled=false;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::Ok&&m.is_enabled(SessionKind::Asr)&&!m.is_enabled(SessionKind::Live),"ASR only");
+        REQUIRE(m.request_confirmation(SessionKind::Live,l)==VoiceStatus::FeatureDisabled,"Live off");
+        REQUIRE(m.request_confirmation(SessionKind::Asr,c)==VoiceStatus::Ok,"confirm");
+        REQUIRE(m.start_session(c,a)==VoiceStatus::ConfigMismatch,"bound model required");
+        REQUIRE(m.start_session(c,a,"wrong")==VoiceStatus::ConfigMismatch,"wrong model rejected");
+        REQUIRE(m.start_session(c,a,"fixture")==VoiceStatus::Ok,"normalized name");
+        VirtualCandidate v;
+        REQUIRE(m.ingest_virtual_result(a,1,"fixture",v)==VoiceStatus::Ok&&m.candidate_is_current(v),"candidate");
+        p.generation=4;p.settings.live_companion_enabled=true;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::Ok&&!m.session_is_current(a)&&!m.candidate_is_current(v),"new gen revokes old");
+        REQUIRE(m.request_confirmation(SessionKind::Live,l)==VoiceStatus::Ok,"pending Live");
+        p.generation=5; p.settings.model_id="fixture-next";
+        REQUIRE(m.publish_settings(p)==VoiceStatus::Ok,"new model");
+        REQUIRE(m.start_session(l,h,"fixture-next")!=VoiceStatus::Ok,"old confirmation invalidated");
+        REQUIRE(m.request_confirmation(SessionKind::Live,l)==VoiceStatus::Ok&&m.start_session(l,h,"models/fixture-next")==VoiceStatus::Ok,"fresh Live");
+        clock.set(5000);
+        REQUIRE(!m.session_is_current(h)&&!m.indicators().mic_indicator_visible&&!m.is_enabled(SessionKind::Live),"settings deadline earlier than session");
+        p.expires_at_ms=10000;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::ConfigMismatch,"same generation not renewable");
+        p.generation=6;p.load_ok=false;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::InvalidInput,"invalid higher generation");
+        p.load_ok=true;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::ConfigMismatch,"failed generation not replayable");
+        p.source_instance=2;p.generation=1;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::Ok,"fresh source");
+        auto old=p;old.source_instance=1;old.generation=100;
+        REQUIRE(m.publish_settings(old)==VoiceStatus::ConfigMismatch&&!m.is_enabled(SessionKind::Asr),"old source fail closed");
+        p.generation=2;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::Ok,"higher generation");
+        clock.set(4999);p.generation=3;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::ClockRollback,"rollback publication rejected");
+        clock.set(5001);
+        REQUIRE(m.publish_settings(p)==VoiceStatus::ConfigMismatch,"faulted generation consumed");
+        p.generation=4;p.expires_at_ms=20000;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::InvalidInput,"TTL bounded");
+        p.generation=5;p.expires_at_ms=10000;
+        REQUIRE(m.publish_settings(p)==VoiceStatus::Ok,"fresh publication");
+        m.revoke_settings();
+        REQUIRE(!m.is_enabled(SessionKind::Asr)&&!m.is_enabled(SessionKind::Live),"explicit revoke");
+        m.set_enabled(SessionKind::Asr,true);
+        REQUIRE(!m.is_enabled(SessionKind::Asr),"cannot bypass revoke");
+    }
     std::cout << "test_voice_session: ALL CHECKS PASSED (Release-safe REQUIRE)\n";
     return 0;
 }

@@ -48,7 +48,7 @@ public:
         if(active_.instance_id&&model_.session_is_current(active_))return LiveStatus::Busy;
         clear_locked();
         if(confirmation.kind!=vs::SessionKind::Live||!setup_message(trusted_model,wire))return LiveStatus::Rejected;
-        if(model_.start_session(confirmation,out)!=vs::VoiceStatus::Ok){ph::wipe_string(wire);out={};return LiveStatus::Disabled;}
+        if(model_.start_session(confirmation,out,trusted_model)!=vs::VoiceStatus::Ok){ph::wipe_string(wire);out={};return LiveStatus::Disabled;}
         try{active_=out;phase_=LivePhase::AwaitSetup;}
         catch(...){(void)model_.stop_session_if_current(out);clear_locked();out={};ph::wipe_string(wire);return LiveStatus::Rejected;}
         return LiveStatus::Ok;

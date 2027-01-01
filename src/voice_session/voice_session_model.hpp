@@ -1,6 +1,8 @@
 #pragma once
 
 #include "voice_session_types.hpp"
+#include "../app_settings/app_settings_types.hpp"
+#include <string_view>
 
 #include <atomic>
 #include <limits>
@@ -16,10 +18,23 @@ namespace hagemi::voice_session {
 //   and revoke pending confirmations until a valid HostContext is republished.
 // - Enforces cumulative PCM16 sample duration budget, monotonic frame/result sequences,
 //   auto-expiry on tick() and indicators(), and candidate-only output.
+// Settings-bound mode is a trusted, in-process offline fixture boundary only.
+// The caller supplies a fresh settings publication from its trusted source;
+// no production broker/IPC authentication or hardware enablement is implied.
+enum class VoiceAuthorityMode { LegacyOfflineFixture, SettingsBoundOfflineFixture };
+struct VoiceSettingsPublication {
+    std::uint64_t source_instance=0, generation=0, expires_at_ms=0;
+    bool load_ok=false;
+    app_settings::AppSettings settings;
+};
+inline constexpr std::uint64_t kVoiceSettingsMaxTtlMs=10000;
+
 class VoiceSessionModel {
 public:
-    explicit VoiceSessionModel(const IClock& clock)
-        : clock_(clock), instance_id_(allocate_instance_id()) {}
+    explicit VoiceSessionModel(const IClock& clock,
+                               VoiceAuthorityMode mode=VoiceAuthorityMode::LegacyOfflineFixture)
+        : clock_(clock), instance_id_(allocate_instance_id()),
+          settings_bound_(mode==VoiceAuthorityMode::SettingsBoundOfflineFixture) {}
 
     VoiceSessionModel(const VoiceSessionModel&) = delete;
     VoiceSessionModel& operator=(const VoiceSessionModel&) = delete;
@@ -31,6 +46,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         ChannelState* ch = channel_locked(kind);
         if (!ch) return;
+        // Existing fixtures may still explicitly configure ON/OFF. In the
+        // settings-bound mode manual enables are never an alternate grant;
+        // explicit disable revokes the whole current publication.
+        if(settings_bound_){if(!enabled)revoke_settings_locked();return;}
         const bool was_enabled=ch->enabled;
         ch->enabled=enabled && instance_id_!=0;
         if (was_enabled && !ch->enabled) terminate_channel_locked(*ch);
@@ -38,8 +57,49 @@ public:
 
     bool is_enabled(SessionKind kind) const {
         std::lock_guard<std::mutex> lock(mutex_);
+        std::uint64_t now=0;
+        if(settings_bound_&&read_clock_locked(now)!=VoiceStatus::Ok)return false;
         const ChannelState* ch = channel_locked(kind);
         return ch ? ch->enabled : false;
+    }
+
+    // Authoritative snapshot copy, from a trusted offline owner. Markers
+    // must strictly advance (source instance assigned monotonically by the
+    // owner; generation monotonic within instance). Never grant from replay,
+    // same-generation renewal, old instance, malformed or expired settings.
+    // Even a valid new generation invalidates old candidates/confirmations.
+    VoiceStatus publish_settings(const VoiceSettingsPublication& publication){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!settings_bound_)return VoiceStatus::InvalidInput;
+        revoke_settings_locked();
+        if(!publication.source_instance||!publication.generation||
+           publication.source_instance<settings_source_||
+           (publication.source_instance==settings_source_&&publication.generation<=settings_generation_))
+            return VoiceStatus::ConfigMismatch;
+        settings_source_=publication.source_instance;
+        settings_generation_=publication.generation;
+        std::uint64_t now=0;
+        const auto status=read_clock_locked(now);
+        if(status!=VoiceStatus::Ok)return status;
+        const auto& cfg=publication.settings;
+        if(!publication.load_ok||app_settings::validate_settings(cfg)!=app_settings::SettingsStatus::Ok||
+           !now||publication.expires_at_ms<=now||
+           publication.expires_at_ms-now>kVoiceSettingsMaxTtlMs)
+            return VoiceStatus::InvalidInput;
+        if(cfg.provider!=app_settings::ProviderChoice::GeminiApi||!cfg.effective_cloud_calls())
+            return VoiceStatus::FeatureDisabled;
+        try {
+            settings_model_=std::string(normalized_model(cfg.model_id));
+            settings_expires_=publication.expires_at_ms;
+            asr_.enabled=instance_id_!=0&&cfg.effective_voice_input();
+            live_.enabled=instance_id_!=0&&cfg.effective_live_companion();
+            return VoiceStatus::Ok;
+        }catch(...){revoke_settings_locked();return VoiceStatus::InvalidInput;}
+    }
+
+    void revoke_settings(){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(settings_bound_)revoke_settings_locked();
     }
 
     VoiceStatus configure(const SessionConfig& cfg) {
@@ -177,7 +237,8 @@ public:
     }
 
     // Atomically consumes a single-use instance-scoped confirmation and starts the session.
-    VoiceStatus start_session(const SessionConfirmation& confirm, SessionHandle& out_handle) {
+    VoiceStatus start_session(const SessionConfirmation& confirm, SessionHandle& out_handle,
+                              std::string_view trusted_model = {}) {
         out_handle = SessionHandle{};
         if (confirm.kind != SessionKind::Asr && confirm.kind != SessionKind::Live) {
             return VoiceStatus::UnknownKind;
@@ -210,6 +271,8 @@ public:
         if (!ch->enabled) {
             return VoiceStatus::FeatureDisabled;
         }
+        if(settings_bound_&&(trusted_model.empty()||normalized_model(trusted_model)!=settings_model_))
+            return VoiceStatus::ConfigMismatch;
         if (!ch->configured) {
             return VoiceStatus::NotConfigured;
         }
@@ -554,9 +617,21 @@ private:
         ch.state = SessionState::Ended;
     }
 
+    static std::string_view normalized_model(std::string_view model)noexcept{
+        if(model.substr(0,7)=="models/")model.remove_prefix(7);
+        return model;
+    }
+    void revoke_settings_locked()const noexcept{
+        settings_expires_=0;
+        settings_model_.clear();
+        asr_.enabled=false;live_.enabled=false;
+        terminate_channel_locked(asr_);terminate_channel_locked(live_);
+    }
+
     VoiceStatus read_clock_locked(std::uint64_t& out_now) const {
         const std::uint64_t now = clock_.now_ms();
-        if (clock_initialized_ && now < last_now_ms_) {
+        if ((settings_bound_&&!now)||(clock_initialized_ && now < last_now_ms_)) {
+            if(settings_bound_)revoke_settings_locked();
             has_host_context_=false;
             terminate_channel_locked(asr_);
             terminate_channel_locked(live_);
@@ -564,6 +639,7 @@ private:
         }
         clock_initialized_ = true;
         last_now_ms_ = now;
+        if(settings_bound_&&settings_expires_&&now>=settings_expires_)revoke_settings_locked();
         const auto sweep=[&](ChannelState& ch) {
             if (ch.state==SessionState::AwaitingConfirmation && now>=ch.pending_expires_at_ms) {
                 ch.last_expired_token_id.swap(ch.pending_token_id);
@@ -580,6 +656,10 @@ private:
 
     const IClock& clock_;
     const std::uint64_t instance_id_;
+    const bool settings_bound_;
+    std::uint64_t settings_source_=0,settings_generation_=0;
+    mutable std::uint64_t settings_expires_=0;
+    mutable std::string settings_model_;
     mutable std::mutex mutex_;
     mutable bool clock_initialized_ = false;
     mutable std::uint64_t last_now_ms_ = 0;

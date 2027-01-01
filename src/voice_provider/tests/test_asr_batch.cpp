@@ -478,4 +478,29 @@ static void shared_asr_live_arbiter(){
     REQUIRE(!driver.poll()&&s.phase()==lr::LivePhase::Receiving);
     driver.cancel();exchange->release();
 }
-int main(){shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
+static void settings_revoke_blocked_exchange(){
+    Clock clock;vs::VoiceSessionModel model(clock,vs::VoiceAuthorityMode::SettingsBoundOfflineFixture);
+    vc::CaptureArbiter arbiter;CaptureFixture device;device.frames={{1,2,3,4}};
+    auto exchange=std::make_shared<BlockingExchange>();
+    vs::VoiceSettingsPublication p;p.source_instance=9;p.generation=1;p.expires_at_ms=6000;p.load_ok=true;
+    p.settings.ai_features_enabled=true;p.settings.cloud_calls_enabled=true;p.settings.voice_input_enabled=true;
+    p.settings.provider=hagemi::app_settings::ProviderChoice::GeminiApi;p.settings.model_id="models/fixture-asr";
+    REQUIRE(model.publish_settings(p)==vs::VoiceStatus::Ok);
+    const auto confirm=prepare(model);
+    {
+        OfflineAsrCaptureDriver wrong(model,device,arbiter,exchange,true);
+        REQUIRE(wrong.start(confirm,"fixture-other",true)==vc::CaptureStatus::Denied&&device.opens==0);
+    }
+    OfflineAsrCaptureDriver driver(model,device,arbiter,exchange,true);
+    REQUIRE(driver.start(confirm,"fixture-asr",true)==vc::CaptureStatus::Ready);
+    REQUIRE(driver.pump()==vc::CaptureStatus::Frame&&driver.finish()==BatchStatus::Ok);
+    exchange->await_entry();
+    p.generation=2;p.settings.voice_input_enabled=false;
+    REQUIRE(model.publish_settings(p)==vs::VoiceStatus::Ok&&!model.indicators().mic_indicator_visible);
+    exchange->release();
+    std::optional<AsrCompletion> completion;
+    wait_bounded([&]{completion=driver.poll();return completion.has_value();});
+    REQUIRE(completion->status==BatchStatus::Stale&&completion->candidate.text.empty());
+    REQUIRE(device.closes==1&&!driver.poll());
+}
+int main(){settings_revoke_blocked_exchange();shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}

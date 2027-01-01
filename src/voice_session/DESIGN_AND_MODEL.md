@@ -39,3 +39,37 @@ g++ -std=c++17 -g -O1 -fsanitize=undefined -fno-omit-frame-pointer -pthread -Wal
 ## 5. 豆龙独立 QA 补强
 
 原 r1 Debug/Release/UBSan 均通过，但独立复测确认合法焦点变化和授权事件后仍可直接发起确认、时钟回退恢复后仍可复用旧宿主、Unicode Tag 不可见文本可作为候选，且无可信宿主可调用的候选最新性检查。现补强：任意焦点及权限事件、时钟回退后清除有效宿主、必须重新发布；配置无效时停止对应会话、待确认到期 tick 清除；只保留最新限长候选并由 candidate_is_current() 重新校验精确全文、实例/会话/结果序号、期限、当前权限和状态，不允许直接上屏。补充拒绝更多默认忽略字符。新增独立 QA 回归，Linux Debug/Release/UBSan 三组通过；Windows/Linux CI 待验。真实执行器还需可信宿主串行化设备生命周期与显示动作，绝非跨进程凭证或真实语音功能。
+
+## Settings-bound offline voice authority
+
+The explicit `SettingsBoundOfflineFixture` mode binds the existing in-memory
+voice model to a trusted owner-supplied, non-secret `AppSettings` publication.
+This is an offline fixture contract, **not** the production settings broker,
+new disk writer, credential access, IPC authentication, or hardware permission.
+The owner must provide a monotonically increasing source instance and a
+strictly increasing generation per source, a successful settings-load flag
+and an absolute monotonic expiry no more than 10 seconds in the future.
+Every new publication invalidates both prior active sessions and pending
+confirmations, even if settings are unchanged. Invalid/replayed/old/expired
+or rollback observations revoke the bound grant; a failed new generation
+cannot be replayed. Explicit disable/revoke is not a disk write and a legacy
+`set_enabled(true)` cannot bypass the bound mode. Recovery needs a fresh
+higher generation (or newer source) and fresh host context after clock
+rollback, plus new explicit consent.
+
+ASR and Live cloud-shaped synthetic adapters both require master+cloud and
+valid Gemini settings/model; their feature switches remain independent.
+The model accepts only its exact normalized configured model at the same
+locked confirmation-consumption step; ASR and Live session adapters forward
+the requested model. All existing model candidate, frame and current-session
+checks observe the absolute settings cutoff. Settings do not grant host
+permission, device consent, or actual backend access. The model's existing
+unbound legacy mode is retained for pre-existing synthetic unit fixtures,
+never a real service enable path. Tests cover replay, source rollover,
+invalid settings, clock rollback, UTC-independent deadlines, independent
+flags, wrong model and old candidate/confirmation rejection. Actual ASR and
+Live synthetic drivers are exercised during settings revocation and expiry;
+pending Live playback and capture are discarded by the serialized owner.
+Blocked ASR exchange results are rejected, not a claim of physical network
+cancellation. A production source must bind authenticated broker identity and
+real protected settings readback; external requests remain disabled.

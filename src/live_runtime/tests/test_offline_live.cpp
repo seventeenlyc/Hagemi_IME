@@ -685,4 +685,58 @@ static void capture_old_owner(){
     REQUIRE(device.opens==2);
     next.cancel();
 }
-int main(){host_roundtrip();host_exhaustion();host_terminal_cases();capture_old_owner();capture_to_playback(false);capture_to_playback(true);capture_denials();codec();lifecycle();bounds();abrupt_close();receive_fragments();receive_terminal_regressions();playback_driver();playback_races(true);playback_races(false);playback_fault_and_old_owner();playback_begin_failure(false);playback_begin_failure(true);playback_poll_exception();std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}
+static void host_settings_revoke(bool playback){
+    Clock clock;vs::VoiceSessionModel model(clock,vs::VoiceAuthorityMode::SettingsBoundOfflineFixture);
+    vc::CaptureArbiter arbiter;LiveCaptureFixture device;FakePlayback sink;
+    vs::VoiceSettingsPublication p;p.source_instance=7;p.generation=1;p.expires_at_ms=6000;p.load_ok=true;
+    p.settings.ai_features_enabled=true;p.settings.cloud_calls_enabled=true;p.settings.live_companion_enabled=true;
+    p.settings.provider=hagemi::app_settings::ProviderChoice::GeminiApi;p.settings.model_id="models/fixture-live";
+    REQUIRE(model.publish_settings(p)==vs::VoiceStatus::Ok);
+    const auto confirm=prepare(model);
+    {
+        auto tx=std::make_unique<TransportFixture>();auto* t=tx.get();
+        OfflineLiveHost denied(model,clock,device,arbiter,std::move(tx),std::make_unique<HostSink>(sink),true);
+        REQUIRE(denied.start(confirm,"fixture-other",true)==LiveStatus::Disabled&&t->sent.empty()&&device.opens==0);
+    }
+    auto tx=std::make_unique<TransportFixture>();auto* t=tx.get();
+    OfflineLiveHost host(model,clock,device,arbiter,std::move(tx),std::make_unique<HostSink>(sink),true);
+    REQUIRE(host.start(confirm,"fixture-live",true)==LiveStatus::Ok);
+    t->events.push_back({ReceiveKind::TextFinal,0,ack});
+    REQUIRE(host.receive_once()==LiveStatus::Ok&&host.begin_capture()==vc::CaptureStatus::Ready);
+    device.timeout_first=false;
+    REQUIRE(host.capture_once()==vc::CaptureStatus::Frame);
+    if(playback){
+        REQUIRE(host.finish_capture()==LiveStatus::Ok);
+        t->events.push_back({ReceiveKind::TextFinal,1,audio});
+        REQUIRE(host.receive_once()==LiveStatus::Ok&&host.tick()==PlaybackProgress::InFlight);
+        REQUIRE(!sink.pending.empty());
+        p.generation=2;p.settings.live_companion_enabled=false;
+        REQUIRE(model.publish_settings(p)==vs::VoiceStatus::Ok);
+    }else clock.now=6000;
+    const auto sent=t->sent.size();
+    REQUIRE(host.tick()==PlaybackProgress::Closed&&device.closes==1&&t->closes==1);
+    REQUIRE(sink.pending.empty()&&sink.aborts==(playback?1u:0u));
+    REQUIRE(host.capture_once()==vc::CaptureStatus::Denied&&t->sent.size()==sent);
+}
+static void host_transport_exceptions(bool during_send){
+    Clock clock;vs::VoiceSessionModel model(clock);vc::CaptureArbiter arbiter;LiveCaptureFixture device;
+    FakePlayback sink;auto tx=std::make_unique<TransportFixture>();auto* t=tx.get();
+    OfflineLiveHost host(model,clock,device,arbiter,std::move(tx),std::make_unique<HostSink>(sink),true);
+    REQUIRE(host.start(prepare(model),"fixture-live",true)==LiveStatus::Ok);
+    t->events.push_back({ReceiveKind::TextFinal,0,ack});
+    REQUIRE(host.receive_once()==LiveStatus::Ok&&host.begin_capture()==vc::CaptureStatus::Ready);
+    device.timeout_first=false;
+    if(during_send){
+        t->on_send=[] {throw 1;};
+        REQUIRE(host.capture_once()==vc::CaptureStatus::Fault);
+    }else{
+        REQUIRE(host.capture_once()==vc::CaptureStatus::Frame&&host.finish_capture()==LiveStatus::Ok);
+        t->events.push_back({ReceiveKind::TextFinal,1,audio});
+        REQUIRE(host.receive_once()==LiveStatus::Ok&&host.tick()==PlaybackProgress::InFlight);
+        t->on_poll=[] {throw 1;};
+        REQUIRE(host.receive_once()==LiveStatus::Rejected&&sink.aborts==1&&sink.pending.empty());
+    }
+    REQUIRE(device.closes==1&&t->closes==1);
+    host.close();REQUIRE(t->closes==1&&device.closes==1);
+}
+int main(){host_settings_revoke(false);host_settings_revoke(true);host_transport_exceptions(false);host_transport_exceptions(true);host_roundtrip();host_exhaustion();host_terminal_cases();capture_old_owner();capture_to_playback(false);capture_to_playback(true);capture_denials();codec();lifecycle();bounds();abrupt_close();receive_fragments();receive_terminal_regressions();playback_driver();playback_races(true);playback_races(false);playback_fault_and_old_owner();playback_begin_failure(false);playback_begin_failure(true);playback_poll_exception();std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}
