@@ -1,5 +1,6 @@
 #include "offline_asr_capture_driver.hpp"
 #include "offline_voice_host.hpp"
+#include "offline_agent_voice_owner.hpp"
 #include "live_runtime/offline_live_capture_driver.hpp"
 #include <functional>
 #include <deque>
@@ -679,4 +680,106 @@ static void integrated_settings_voice_host(){
     REQUIRE(host.retire_asr()&&device.opens==8&&device.closes==8&&fresh->calls==1);
 
 }
-int main(){integrated_settings_voice_host();settings_revoke_blocked_exchange();shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
+// Actual file mutation between the source read and the consumers: this
+// must not split the Agent and voice generation. The next reload sees OFF.
+static void shared_agent_voice_generation(){
+    namespace ar=hagemi::agent_runtime;
+    using Owner=hagemi::ai_backend::OfflineAgentVoiceOwner;
+    HostSettingsDirectory dir;
+    hagemi::app_settings::AppSettingsStore store(dir.root,dir.root/"settings.cfg");
+    auto cfg=hagemi::app_settings::AppSettings::safe_defaults();
+    cfg.ai_features_enabled=true;cfg.cloud_calls_enabled=true;cfg.voice_input_enabled=true;cfg.live_companion_enabled=true;
+    cfg.provider=hagemi::app_settings::ProviderChoice::GeminiApi;cfg.model_id="fixture-asr";
+    REQUIRE(store.save(cfg).ok());
+    struct SharedFixtureClock final:ar::ac::IClock{
+        std::atomic<std::uint64_t> now{1000};
+        mutable std::atomic<unsigned> samples{0};
+        std::function<void()> after_read;
+        std::uint64_t now_ms()const noexcept override{
+            if(++samples==2&&after_read)after_read();
+            return now.load();
+        }
+    } clock;
+    CaptureFixture device;device.frames.assign(3,{1,2,3,4});
+    std::mutex mu;std::condition_variable cv;bool release=false;
+    const std::atomic_bool* token=nullptr;std::atomic<unsigned> calls{0};
+    auto planner=[&](const std::string&,const std::atomic_bool& cancel){
+        if(++calls==1){
+            std::unique_lock<std::mutex> lock(mu);token=&cancel;cv.notify_all();
+            REQUIRE(cv.wait_for(lock,std::chrono::seconds(4),[&]{return release;}));
+            REQUIRE(cancel.load());token=nullptr;
+        }
+        return std::string(R"({"tool":"calculate","op":"add","a":20,"b":22})");
+    };
+    Owner off(clock,store,device,planner);
+    REQUIRE(off.reload(5000).generation==0&&!off.agent_enabled()&&!off.voice_enabled(vs::SessionKind::Asr));
+    Owner host(clock,store,device,planner,true);
+    REQUIRE(!host.agent_enabled()&&!host.voice_enabled(vs::SessionKind::Live));
+    auto disabled=hagemi::app_settings::AppSettings::safe_defaults();
+    clock.samples=0;
+    clock.after_read=[&]{REQUIRE(store.save(disabled).ok());};
+    auto first=host.reload(5000);
+    REQUIRE(first.generation==1&&first.agent==ar::AgentSettingsStatus::Applied&&first.voice==vs::VoiceStatus::Ok);
+    REQUIRE(store.load().ok()&&!store.load().settings.ai_features_enabled);
+    REQUIRE(host.agent_enabled()&&host.voice_enabled(vs::SessionKind::Asr)&&host.voice_enabled(vs::SessionKind::Live));
+    auto second=host.reload(5000);
+    REQUIRE(second.generation==2&&second.agent==ar::AgentSettingsStatus::Disabled&&second.voice==vs::VoiceStatus::FeatureDisabled);
+    REQUIRE(!host.agent_enabled()&&!host.voice_enabled(vs::SessionKind::Asr)&&!host.voice_enabled(vs::SessionKind::Live));
+
+    REQUIRE(store.save(cfg).ok()&&host.reload(5000).generation==3);
+    ar::ac::ExecutionContext context;context.session_id="fixture";context.focus_id="fixture_focus";
+    context.revision=1;context.permission_epoch=1;context.scope=ar::kInsertionScope;
+    std::uint64_t seq=0;
+    auto sample=[&]{return ar::AgentHostObservation{++seq,clock.now.load(),context,ar::AgentFocusClass::OrdinaryUnlocked,true};};
+    auto ticket=host.submit_agent(sample(),"calculate","synthetic");REQUIRE(ticket);
+    {std::unique_lock<std::mutex> lock(mu);REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return token!=nullptr;}));}
+    vs::SessionConfig asr_cfg;asr_cfg.kind=vs::SessionKind::Asr;asr_cfg.locale="zh-CN";
+    asr_cfg.max_frames=128;asr_cfg.max_duration_ms=10000;
+    vs::HostContext ctx;ctx.session_id="fixture";ctx.focus_id="fixture_focus";ctx.permission_epoch=1;ctx.revision=1;
+    ctx.asr_permission_granted=true;ctx.live_permission_granted=true;
+    REQUIRE(host.configure_voice(asr_cfg)==vs::VoiceStatus::Ok&&host.update_voice_context(ctx)==vs::VoiceStatus::Ok);
+    vs::SessionConfirmation confirm;
+    REQUIRE(host.confirm_voice(vs::SessionKind::Asr,confirm)==vs::VoiceStatus::Ok);
+    auto blocked=std::make_shared<BlockingExchange>();
+    REQUIRE(host.start_asr(confirm,"fixture-asr",blocked,true)==vc::CaptureStatus::Ready);
+    REQUIRE(host.capture_asr_once()==vc::CaptureStatus::Frame&&host.finish_asr()==BatchStatus::Ok);
+    {std::unique_lock<std::mutex> lock(blocked->mu);
+        REQUIRE(blocked->cv.wait_for(lock,std::chrono::seconds(3),[&]{return blocked->entered;}));}
+    // Same-content reload cancels both physical callbacks before publication.
+    REQUIRE(host.reload(5000).generation==4);
+    {std::lock_guard<std::mutex> lock(mu);REQUIRE(token&&token->load());release=true;}cv.notify_all();
+    REQUIRE(blocked->cancellation_requested()&&!host.poll_asr());blocked->release();
+    wait_bounded([&]{return host.planner_idle()&&host.retire_asr();});
+    REQUIRE(blocked->cancelled&&!host.poll_agent(ticket,sample()).preview);
+    REQUIRE(host.start_asr(confirm,"fixture-asr",blocked,true)==vc::CaptureStatus::Denied);
+    REQUIRE(host.agent_enabled()&&host.voice_enabled(vs::SessionKind::Asr));
+    auto live_cfg=asr_cfg;live_cfg.kind=vs::SessionKind::Live;
+    REQUIRE(host.configure_voice(live_cfg)==vs::VoiceStatus::Ok);
+    vs::SessionConfirmation live_confirm;
+    REQUIRE(host.confirm_voice(vs::SessionKind::Live,live_confirm)==vs::VoiceStatus::Ok);
+    HostTransportState transport;HostPlaybackState sink;
+    REQUIRE(host.start_live(live_confirm,"fixture-asr",std::make_unique<HostTransport>(transport),
+                            std::make_unique<HostPlayback>(sink),true)==lr::LiveStatus::Ok);
+    transport.incoming.push_back({0,R"({"setupComplete":{}})"});
+    REQUIRE(host.receive_live_once()==lr::LiveStatus::Ok&&host.begin_live_capture()==vc::CaptureStatus::Ready);
+    // One explicit aggregate revocation releases the Live transport and
+    // capture, invalidates the old confirmation and denies Agent as well.
+    host.revoke();
+    REQUIRE(transport.closes==1&&device.opens==2&&device.closes==2);
+    REQUIRE(host.generation()==0&&!host.agent_enabled()&&!host.voice_enabled(vs::SessionKind::Live));
+    REQUIRE(host.capture_live_once()==vc::CaptureStatus::Denied);
+    REQUIRE(host.reload(5000).generation==5);
+    REQUIRE(host.start_live(live_confirm,"fixture-asr",std::make_unique<HostTransport>(transport),
+                            std::make_unique<HostPlayback>(sink),true)!=lr::LiveStatus::Ok);
+
+    clock.now=6000;host.sweep();
+    REQUIRE(host.generation()==0&&!host.agent_enabled()&&!host.voice_enabled(vs::SessionKind::Asr));
+    clock.now=6001;REQUIRE(host.reload(100).generation==6);
+    {std::ofstream out(dir.root/"settings.cfg",std::ios::binary|std::ios::trunc);out<<"bad";}
+    REQUIRE(host.reload(100).generation==0&&!host.agent_enabled()&&!host.voice_enabled(vs::SessionKind::Asr));
+    REQUIRE(store.save(cfg).ok()&&host.reload(100).generation==8);
+    clock.now=6000;REQUIRE(host.generation()==0);
+    clock.now=7000;REQUIRE(host.reload(100).generation==0&&!host.agent_enabled()&&!host.voice_enabled(vs::SessionKind::Asr));
+}
+
+int main(){shared_agent_voice_generation();integrated_settings_voice_host();settings_revoke_blocked_exchange();shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}

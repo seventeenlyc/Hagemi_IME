@@ -142,6 +142,7 @@ public:
     }
 
 private:
+    friend class hagemi::ai_backend::OfflineAgentVoiceOwner;
     // Declaration order ensures joined workers and Live die before model.
     voice_runtime::OfflineVoiceSettingsSource settings_;
     vc::ICaptureDevice& device_;
