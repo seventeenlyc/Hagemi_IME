@@ -313,5 +313,67 @@ int main(){
         ticket=owner.select(d4,0,true);REQUIRE(ticket);
         REQUIRE(owner.consume(*ticket,text)&&text=="AI 助手");
     }
+    // Real isolated file reload and independent timer: shorter config lease
+    // expires while both focus and candidate are still valid. No caller
+    // poll/tick/revoke is involved in withdrawing the Worker authority.
+    {
+        FakeClock clock;
+        TimedAssociationHost owner(worker,clock,true,AssociationSettingsMode::ExplicitBoundLease);
+        FocusObservation sample{1,1000,1,42,1,DesktopState::NormalUnlocked,
+            FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+        REQUIRE(!worker.current_view().enabled);
+        REQUIRE(owner.observe(sample)==FocusDecision::Denied);
+        REQUIRE(!owner.submit("ai",500));
+        REQUIRE(owner.reload_settings(100)==ai::WorkerReloadStatus::Applied);
+        REQUIRE(owner.observe(sample)==FocusDecision::StaleObservation);
+        ++sample.sequence;
+        auto ready=[&](){
+            REQUIRE(owner.observe(sample)==FocusDecision::Authorized);
+            REQUIRE(owner.submit("ai",500));
+            std::vector<std::string> candidates;
+            std::uint64_t deadline=0;
+            std::optional<HostSelectionLease::DisplayTicket> display;
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(!(display=owner.poll(candidates,&deadline))&&std::chrono::steady_clock::now()<until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            REQUIRE(display&&candidates.size()==2&&deadline>clock.now.load());
+            return std::make_pair(*display,deadline);
+        };
+        const auto first=ready();
+        auto selected=owner.select(first.first,1,true);REQUIRE(selected);
+        REQUIRE(first.second>1100);
+        clock.now=1100;
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(worker.current_view().enabled&&std::chrono::steady_clock::now()<until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        REQUIRE(!worker.current_view().enabled);
+        std::string text="old";
+        REQUIRE(!owner.consume(*selected,text)&&text.empty());
+        REQUIRE(!owner.submit("ai",500));
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        ++sample.sequence;++sample.focus_instance;sample.sampled_at_ms=1100;
+        const auto second=ready();
+        REQUIRE(!owner.select(first.first,1,true));
+        // An identical successful reload must revoke an old preview too.
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        REQUIRE(!owner.select(second.first,1,true));
+        REQUIRE(!owner.submit("ai",500));
+        ++sample.sequence;++sample.focus_instance;
+        auto third=ready();selected=owner.select(third.first,1,true);REQUIRE(selected);
+        REQUIRE(owner.consume(*selected,text)&&text=="AI 输入法");
+        REQUIRE(!owner.consume(*selected,text)&&text.empty());
+        synthetic.ai_features_enabled=false;
+        REQUIRE(settings.save(synthetic).ok());
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Disabled);
+        REQUIRE(!worker.current_view().enabled&&!owner.submit("ai",500));
+        synthetic.ai_features_enabled=true;
+        REQUIRE(settings.save(synthetic).ok());
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        clock.now=1099;
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::RuntimeRejected);
+        clock.now=1200;
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(!worker.current_view().enabled);
+    }
     std::cout<<"Actual offline host session exact latest display and one-use explicit selection, focus revoke, deadline and binding PASS\n";
 }

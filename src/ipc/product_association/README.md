@@ -208,3 +208,23 @@ host runs. The actual wrapper clears any old caller output, retires focus and
 cancels work on poll/select/consume failures, and recovers only with a new
 positive focus instance. Production-name alias remains fixed to the timed
 focus authority and the fixture remains OFF by default.
+
+### Explicit bounded settings lease for the timed association owner
+
+The new ExplicitBoundLease fixture mode requires a successful explicit
+reload of the actual isolated AppSettingsStore through ProviderWorkerSession
+before any association. Its borrowed Worker must be exclusively controlled
+by that authority (no independent reload or host-context mutator). The
+existing external fixture mode remains compatible. Reload is a serialized
+backend-owner operation, not a UI/key-thread API; it retires focus and the
+prior request before reading and does not write the settings file. The lease
+starts before the read (1–10000 ms), and zero or backward clock samples
+permanently deny the lease owner. Existing worker provider/model validation
+and both settings switches remain required. Focus renewal or a heartbeat
+cannot extend settings authority. The same independent timer also revokes
+the Worker and cancels active offline transport at settings expiry, even
+while the focus evidence is still valid; final host checks reject old
+display/selection on expiry and reload. This is not hard real-time guarantee,
+a live file watcher, production settings IPC, or authorization for cloud
+calls. Native product startup remains OFF; only isolated synthetic transport
+and credentials are used here.

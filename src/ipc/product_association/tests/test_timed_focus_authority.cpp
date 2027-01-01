@@ -36,8 +36,22 @@ struct TempSettings {
 };
 class FakeClock final : public IFocusClock {
 public:
-    std::uint64_t now_ms() const noexcept override {return now.load();}
-    std::atomic<std::uint64_t> now{1000};
+    std::uint64_t now_ms() const noexcept override {
+        // Only the owner-thread's second sample (post-read) steps the
+        // clock; the independent timer sees the same atomic time.
+        if(std::this_thread::get_id()==owner_&&armed_&&++reads_==2) {
+            now.store(target_);armed_=false;stepped_=true;
+        }
+        return now.load();
+    }
+    void arm(std::uint64_t target){target_=target;reads_=0;armed_=true;stepped_=false;}
+    bool stepped()const noexcept{return stepped_;}
+    mutable std::atomic<std::uint64_t> now{1000};
+private:
+    const std::thread::id owner_=std::this_thread::get_id();
+    mutable bool armed_=false,stepped_=false;
+    mutable unsigned reads_=0;
+    std::uint64_t target_=0;
 };
 class HookTransport final : public ph::IHttpTransport {
 public:
@@ -119,5 +133,67 @@ int main(){
         // Leave authorization active; destruction must revoke and join.
     }
     REQUIRE(!worker.current_view().stamp.complete()&&calls==2);
+    // A short settings lease revokes and cancels the actual in-flight
+    // transport without any host API while focus is still fresh.
+    {
+        clock.now=3000;
+        TimedFocusAuthority owner(worker,clock,true,AssociationSettingsMode::ExplicitBoundLease);
+        REQUIRE(owner.reload_settings(100)==ai::WorkerReloadStatus::Applied);
+        FocusObservation obs{1,3000,1,4,5,DesktopState::NormalUnlocked,
+                             FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+        REQUIRE(owner.observe(obs)==FocusDecision::Authorized);
+        const auto stamp=owner.current_stamp(4,5);
+        REQUIRE(stamp.complete());
+        Request request{stamp,4,5,1,"synthetic-settings-expiry","ai"};
+        std::string message,reply;
+        ph::CancelToken token;
+        REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,request,message));
+        transport->hook=[&]{
+            clock.now=3100;
+            auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(worker.current_view().enabled&&std::chrono::steady_clock::now()<deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            REQUIRE(!worker.current_view().enabled);
+        };
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
+        REQUIRE(reply.empty()&&calls==3&&transport->cancelled_after_hook);
+        transport->hook={};
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        obs.sequence++;obs.focus_instance++;obs.sampled_at_ms=3100;
+        REQUIRE(owner.observe(obs)==FocusDecision::Authorized);
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
+        request={owner.current_stamp(4,5),4,5,2,"synthetic-settings-recovery","ai"};
+        REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,request,message));
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Reply);
+        REQUIRE(calls==4&&!reply.empty());
+        // A missing real settings file revokes before load and cannot leave
+        // the previous successful provider generation active.
+        REQUIRE(std::filesystem::remove(temp.root/"settings.cfg"));
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::SettingsUnavailable);
+        REQUIRE(!worker.current_view().enabled);
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
+        REQUIRE(reply.empty()&&calls==4);
+    }
+    // Independent invalid TTL, overflow and read-completion boundary
+    // regressions with a valid real isolated settings file. A successful
+    // read must not establish a lease whose entire lifetime is exhausted.
+    {
+        REQUIRE(settings.save(synthetic).ok());
+        clock.now=4000;
+        TimedFocusAuthority owner(worker,clock,true,AssociationSettingsMode::ExplicitBoundLease);
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        REQUIRE(owner.reload_settings(0)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(!worker.current_view().enabled);
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        REQUIRE(owner.reload_settings(10001)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(!worker.current_view().enabled);
+        clock.arm(4100);
+        REQUIRE(owner.reload_settings(100)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(clock.stepped()&&!worker.current_view().enabled);
+        REQUIRE(owner.reload_settings(1)==ai::WorkerReloadStatus::Applied);
+        clock.now=(std::numeric_limits<std::uint64_t>::max)()-9;
+        REQUIRE(owner.reload_settings(10)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(!worker.current_view().enabled&&calls==4);
+    }
     std::cout<<"Independent backend focus timer cancellation and joined teardown PASS\n";
 }
