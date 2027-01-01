@@ -11,9 +11,10 @@ namespace hagemi::ipc::product_association {
 // request, one unconsumed result. The owner serializes submission, revocation
 // and polling with its current host binding. No IO on the caller thread;
 // shutdown/join must run off the input/UI thread. Not a production call site.
-class LatestAssociationQueue {
+template<class Dispatcher>
+class LatestAssociationQueueOwner {
 public:
-    explicit LatestAssociationQueue(FocusBoundOfflineDispatcher& dispatcher,
+    explicit LatestAssociationQueueOwner(Dispatcher& dispatcher,
                                     bool isolated_fixture_enabled=false)
         : dispatcher_(dispatcher) {
         if (isolated_fixture_enabled) {
@@ -21,7 +22,7 @@ public:
             thread_=std::thread([this]{ run(); });
         }
     }
-    ~LatestAssociationQueue() {
+    ~LatestAssociationQueueOwner() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             running_=false;
@@ -30,8 +31,8 @@ public:
         wake_.notify_one();
         if(thread_.joinable()) thread_.join();
     }
-    LatestAssociationQueue(const LatestAssociationQueue&)=delete;
-    LatestAssociationQueue& operator=(const LatestAssociationQueue&)=delete;
+    LatestAssociationQueueOwner(const LatestAssociationQueueOwner&)=delete;
+    LatestAssociationQueueOwner& operator=(const LatestAssociationQueueOwner&)=delete;
 
     // A new composition supersedes ALL prior queued/active/completed work.
     // Invalid inputs also revoke the previous ticket. The local ticket is
@@ -130,7 +131,7 @@ private:
             } catch (...) {}
         }
     }
-    FocusBoundOfflineDispatcher& dispatcher_; // must outlive the joined owner
+    Dispatcher& dispatcher_; // must outlive the joined owner
     std::mutex mutex_;
     std::condition_variable wake_;
     bool running_=false;
@@ -138,4 +139,5 @@ private:
     std::shared_ptr<Job> pending_,completed_,active_; // owner keeps in-flight token alive
     std::thread thread_;
 };
+using LatestAssociationQueue=LatestAssociationQueueOwner<FocusBoundOfflineDispatcher>;
 } // namespace hagemi::ipc::product_association

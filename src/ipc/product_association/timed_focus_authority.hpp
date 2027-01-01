@@ -63,11 +63,12 @@ public:
         }
         return result;
     }
-private:
+    // Current authority, sampled under the same lock as the timer.
     bool allows(const Request& request) {
         std::lock_guard<std::mutex> lock(mutex_);
         return !stopping_ && fixture_enabled_ && gate_.allows(request, clock_.now_ms());
     }
+private:
     void timer_loop() {
         std::unique_lock<std::mutex> lock(mutex_);
         while (!wake_.wait_for(lock, kPollInterval, [this]{ return stopping_; })) {
