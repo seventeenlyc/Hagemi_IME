@@ -7,6 +7,7 @@
 #include <iostream>
 #include <condition_variable>
 #include <atomic>
+#include <new>
 namespace pa=hagemi::ipc::product_association;
 namespace fixture=hagemi::ai::fixture;
 namespace as=hagemi::app_settings;
@@ -60,6 +61,18 @@ public:
     }
     std::atomic<unsigned> calls{0};
 private: fixture::FixtureTransport inner_;
+};
+// Only the synthetic host owner instantiates this type; every ordinary
+// query and the actual timed dispatcher/timer are inherited unchanged.
+// Throw from precisely the binding lookup before nested host output wiping.
+class FaultingTimedAuthority : public TimedFocusAuthority {
+public:
+    using TimedFocusAuthority::TimedFocusAuthority;
+    static inline std::atomic<bool> fail_next{false};
+    pr::RuntimeAuthorityStamp current_stamp(std::uint64_t s,std::uint64_t r) {
+        if(fail_next.exchange(false))throw std::bad_alloc();
+        return TimedFocusAuthority::current_stamp(s,r);
+    }
 };
 int main(){
     TempSettings temp;
@@ -202,10 +215,11 @@ int main(){
         REQUIRE(!owner.submit("ai",500));
         REQUIRE(!owner.poll(candidates)&&candidates.empty()&&transport->calls==0);
         REQUIRE(owner.observe(sample)==FocusDecision::Authorized);
+        std::uint64_t deadline=0;
         auto wait=[&](){
             std::optional<HostSelectionLease::DisplayTicket> display;
             const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-            while(!(display=owner.poll(candidates))&&std::chrono::steady_clock::now()<until)
+            while(!(display=owner.poll(candidates,&deadline))&&std::chrono::steady_clock::now()<until)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             REQUIRE(display&&candidates==std::vector<std::string>({"AI 助手","AI 输入法"}));
             return *display;
@@ -215,8 +229,10 @@ int main(){
         REQUIRE(!owner.select(stale,0,false));
         REQUIRE(!owner.submit("invalid/context",500));
         REQUIRE(!owner.poll(candidates)&&candidates.empty());
+        time.now=1990; // focus sampled at 1000 expires at 2000
         REQUIRE(owner.submit("ai",500));
         auto fresh=wait();
+        REQUIRE(deadline>2000); // exact defensive TTL still valid at focus expiry
         REQUIRE(!owner.select(stale,0,true));
         auto selected=owner.select(fresh,1,true);REQUIRE(selected);
         // Advance only the shared fixture clock, not any host API: the
@@ -227,6 +243,7 @@ int main(){
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         REQUIRE(!worker.current_view().stamp.complete());
         std::string edit="old";
+        REQUIRE(time.now.load()<deadline);
         REQUIRE(!owner.consume(*selected,edit)&&edit.empty());
         REQUIRE(!owner.submit("ai",500));
         sample={2,2000,2,9,2,DesktopState::NormalUnlocked,
@@ -252,6 +269,49 @@ int main(){
         REQUIRE(!owner.select(denied,0,true));
         REQUIRE(!owner.poll(candidates)&&candidates.empty());
         REQUIRE(!owner.submit("ai",500)&&transport->calls==5);
+    }
+    // Fault deterministically during the actual host's authority binding
+    // lookup. Verify output erasure and retirement before any nested
+    // display/select/consume operation could execute.
+    {
+        FakeClock clock;
+        TimedAssociationHostOwner<FaultingTimedAuthority> owner(worker,clock,true);
+        FocusObservation sample{1,1000,1,15,1,DesktopState::NormalUnlocked,
+            FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+        std::vector<std::string> candidates;
+        std::uint64_t deadline=0;
+        auto prepare=[&](){
+            REQUIRE(owner.observe(sample)==FocusDecision::Authorized);
+            REQUIRE(owner.submit("ai",500));
+            std::optional<HostSelectionLease::DisplayTicket> display;
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(!(display=owner.poll(candidates,&deadline))&&std::chrono::steady_clock::now()<until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            REQUIRE(display&&candidates.size()==2&&deadline>clock.now.load());
+            return *display;
+        };
+        auto d1=prepare();
+        FaultingTimedAuthority::fail_next=true;
+        REQUIRE(!owner.poll(candidates,&deadline)&&candidates.empty()&&deadline==0);
+        REQUIRE(!worker.current_view().stamp.complete());
+        REQUIRE(!owner.select(d1,0,true)&&!owner.submit("ai",500));
+        ++sample.sequence;++sample.focus_instance;
+        auto d2=prepare();
+        auto ticket=owner.select(d2,1,true);REQUIRE(ticket);
+        std::string text="old caller edit";
+        FaultingTimedAuthority::fail_next=true;
+        REQUIRE(!owner.consume(*ticket,text)&&text.empty());
+        REQUIRE(!worker.current_view().stamp.complete());
+        REQUIRE(!owner.consume(*ticket,text)&&text.empty());
+        ++sample.sequence;++sample.focus_instance;
+        auto d3=prepare();
+        FaultingTimedAuthority::fail_next=true;
+        REQUIRE(!owner.select(d3,0,true)&&!worker.current_view().stamp.complete());
+        REQUIRE(!owner.poll(candidates,&deadline)&&candidates.empty()&&deadline==0);
+        ++sample.sequence;++sample.focus_instance;
+        auto d4=prepare();
+        ticket=owner.select(d4,0,true);REQUIRE(ticket);
+        REQUIRE(owner.consume(*ticket,text)&&text=="AI 助手");
     }
     std::cout<<"Actual offline host session exact latest display and one-use explicit selection, focus revoke, deadline and binding PASS\n";
 }

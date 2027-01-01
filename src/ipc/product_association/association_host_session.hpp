@@ -41,7 +41,9 @@ public:
     // escape this owner. A caller must clear any external display snapshot
     // whenever no valid display ticket is returned, including invalidation.
     std::optional<HostSelectionLease::DisplayTicket> poll(
-        const HostSelectionAuthority& current,std::vector<std::string>& out) {
+        const HostSelectionAuthority& current,std::vector<std::string>& out,
+        std::uint64_t* display_deadline_ms=nullptr) {
+        if(display_deadline_ms)*display_deadline_ms=0;
         detail::wipe_candidates(out);
         const auto now=clock_.now_ms();
         if(!valid(current,now)) {close();return {};}
@@ -66,6 +68,9 @@ public:
         if(!display||!valid(current,clock_.now_ms())) {
             detail::wipe_candidates(out);close();return {};
         }
+        // Informational deadline only; the caller still must clear on
+        // authority revocation and revalidate before selection/consumption.
+        if(display_deadline_ms)*display_deadline_ms=deadline_;
         return display;
     }
 
