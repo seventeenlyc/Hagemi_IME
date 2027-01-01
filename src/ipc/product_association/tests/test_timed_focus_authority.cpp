@@ -36,8 +36,22 @@ struct TempSettings {
 };
 class FakeClock final : public IFocusClock {
 public:
-    std::uint64_t now_ms() const noexcept override {return now.load();}
-    std::atomic<std::uint64_t> now{1000};
+    std::uint64_t now_ms() const noexcept override {
+        // Only the owner-thread's second sample (post-read) steps the
+        // clock; the independent timer sees the same atomic time.
+        if(std::this_thread::get_id()==owner_&&armed_&&++reads_==2) {
+            now.store(target_);armed_=false;stepped_=true;
+        }
+        return now.load();
+    }
+    void arm(std::uint64_t target){target_=target;reads_=0;armed_=true;stepped_=false;}
+    bool stepped()const noexcept{return stepped_;}
+    mutable std::atomic<std::uint64_t> now{1000};
+private:
+    const std::thread::id owner_=std::this_thread::get_id();
+    mutable bool armed_=false,stepped_=false;
+    mutable unsigned reads_=0;
+    std::uint64_t target_=0;
 };
 class HookTransport final : public ph::IHttpTransport {
 public:
@@ -159,6 +173,27 @@ int main(){
         REQUIRE(!worker.current_view().enabled);
         REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
         REQUIRE(reply.empty()&&calls==4);
+    }
+    // Independent invalid TTL, overflow and read-completion boundary
+    // regressions with a valid real isolated settings file. A successful
+    // read must not establish a lease whose entire lifetime is exhausted.
+    {
+        REQUIRE(settings.save(synthetic).ok());
+        clock.now=4000;
+        TimedFocusAuthority owner(worker,clock,true,AssociationSettingsMode::ExplicitBoundLease);
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        REQUIRE(owner.reload_settings(0)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(!worker.current_view().enabled);
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        REQUIRE(owner.reload_settings(10001)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(!worker.current_view().enabled);
+        clock.arm(4100);
+        REQUIRE(owner.reload_settings(100)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(clock.stepped()&&!worker.current_view().enabled);
+        REQUIRE(owner.reload_settings(1)==ai::WorkerReloadStatus::Applied);
+        clock.now=(std::numeric_limits<std::uint64_t>::max)()-9;
+        REQUIRE(owner.reload_settings(10)==ai::WorkerReloadStatus::RuntimeRejected);
+        REQUIRE(!worker.current_view().enabled&&calls==4);
     }
     std::cout<<"Independent backend focus timer cancellation and joined teardown PASS\n";
 }
