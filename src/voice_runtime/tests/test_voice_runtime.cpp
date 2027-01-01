@@ -1,12 +1,16 @@
 #include "synthetic_fixture.hpp"
+#include "offline_voice_settings_source.hpp"
 #include "voice_runtime_coordinator.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -888,9 +892,137 @@ void test_expiry_during_eof_read_closes_without_stale_candidate() {
     REQUIRE(rt.current_candidates().empty());
 }
 
+static_assert(!std::is_constructible_v<OfflineVoiceSettingsSource,FakeClock&&,
+              hagemi::app_settings::AppSettingsStore&>,"temporary clocks must not bind");
+static_assert(std::is_constructible_v<OfflineVoiceSettingsSource,FakeClock&,
+              hagemi::app_settings::AppSettingsStore&>,"lvalue clocks remain supported");
+
+class PrivateSettingsFixture {
+public:
+    PrivateSettingsFixture() {
+        const auto base=std::filesystem::temp_directory_path();
+        for (unsigned n=0;n<64;++n) {
+            auto path=base/("hagemi-voice-settings-"+std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(n));
+            if (std::filesystem::create_directory(path)) { root=std::move(path); return; }
+        }
+        std::abort();
+    }
+    ~PrivateSettingsFixture() {
+        std::error_code ec;
+        if(!root.empty()) std::filesystem::remove_all(root,ec);
+    }
+    std::filesystem::path root;
+    std::filesystem::path file() const { return root/"settings.cfg"; }
+};
+
+hagemi::app_settings::AppSettings voice_test_settings() {
+    hagemi::app_settings::AppSettings cfg;
+    cfg.ai_features_enabled=true;
+    cfg.cloud_calls_enabled=true;
+    cfg.voice_input_enabled=true;
+    cfg.live_companion_enabled=true;
+    cfg.provider=hagemi::app_settings::ProviderChoice::GeminiApi;
+    cfg.model_id="models/fixture";
+    return cfg;
+}
+
+void test_real_isolated_settings_reload_and_runtime() {
+    PrivateSettingsFixture temp;
+    hagemi::app_settings::AppSettingsStore store(temp.root,temp.file());
+    FakeClock clock;
+    OfflineVoiceSettingsSource settings(clock,store);
+    auto& model=settings.model();
+    SyntheticPcm16Source src;
+    FakeVirtualTranscriber tr;
+    AsrVoiceRuntimeCoordinator rt(settings.clock(),model,&src,&tr);
+    REQUIRE(model.update_host_context(make_valid_ctx()) == VoiceStatus::Ok);
+    REQUIRE(model.configure(make_asr_cfg()) == VoiceStatus::Ok);
+    REQUIRE(!model.is_enabled(SessionKind::Asr));
+    REQUIRE(settings.reload(10000) == VoiceStatus::InvalidInput); // missing
+    auto cfg=voice_test_settings();
+    REQUIRE(store.save(cfg).ok());
+    REQUIRE(settings.reload(10001) == VoiceStatus::InvalidInput);
+    REQUIRE(!model.is_enabled(SessionKind::Asr));
+    REQUIRE(settings.reload(10000) == VoiceStatus::Ok);
+    REQUIRE(model.is_enabled(SessionKind::Asr) && model.is_enabled(SessionKind::Live));
+    auto stale=confirm_asr(model);
+    REQUIRE(settings.reload(10000) == VoiceStatus::Ok); // identical bytes, new generation
+    REQUIRE(!rt.start_asr(stale,"fixture").ok());
+    REQUIRE(src.open_count==0 && tr.open_count==0);
+    auto fresh=confirm_asr(model);
+    REQUIRE(!rt.start_asr(fresh,"wrong").ok());
+    REQUIRE(rt.start_asr(fresh,"fixture").ok());
+    REQUIRE(rt.pump_one_frame().ok());
+    auto candidate=rt.current_candidates().at(0);
+    REQUIRE(settings.reload(10000) == VoiceStatus::Ok); // active session revoked
+    REQUIRE(rt.current_candidates().empty());
+    REQUIRE(src.close_count==1 && tr.close_count==1);
+    std::string output="sentinel";
+    REQUIRE(!rt.verify_and_select_candidate(candidate.session_seq,candidate.result_seq,output).ok());
+    REQUIRE(output.empty());
+    REQUIRE(rt.start_asr(confirm_asr(model),"fixture").ok());
+    cfg.voice_input_enabled=false;
+    REQUIRE(store.save(cfg).ok());
+    REQUIRE(settings.reload(10000) == VoiceStatus::Ok);
+    REQUIRE(!model.is_enabled(SessionKind::Asr) && model.is_enabled(SessionKind::Live));
+    REQUIRE(!rt.is_session_active());
+    REQUIRE(src.close_count==2 && tr.close_count==2);
+    { std::ofstream out(temp.file(),std::ios::binary|std::ios::trunc); out<<"corrupt"; }
+    REQUIRE(settings.reload(10000) == VoiceStatus::InvalidInput);
+    REQUIRE(!model.is_enabled(SessionKind::Live));
+    cfg.voice_input_enabled=true;
+    REQUIRE(store.save(cfg).ok());
+    REQUIRE(settings.reload(10000) == VoiceStatus::Ok);
+    clock.advance(9999);
+    REQUIRE(model.is_enabled(SessionKind::Asr));
+    clock.advance(1);
+    REQUIRE(!model.is_enabled(SessionKind::Asr));
+    REQUIRE(settings.reload(10000) == VoiceStatus::Ok);
+    settings.revoke();
+    REQUIRE(!model.is_enabled(SessionKind::Live));
+    REQUIRE(store.load().ok() && store.load().settings==cfg); // no write by source
+}
+
+class ReadBudgetClock final : public IClock {
+public:
+    mutable unsigned reads=0;
+    std::uint64_t first=1000, later=1000;
+    std::uint64_t now_ms() const noexcept override { return reads++==0 ? first : later; }
+};
+
+void test_settings_read_budget_and_sticky_clock() {
+    PrivateSettingsFixture temp;
+    hagemi::app_settings::AppSettingsStore store(temp.root,temp.file());
+    REQUIRE(store.save(voice_test_settings()).ok());
+    ReadBudgetClock partial;
+    partial.later=2000;
+    OfflineVoiceSettingsSource budget(partial,store);
+    REQUIRE(budget.reload(10000)==VoiceStatus::Ok);
+    partial.later=10999;
+    REQUIRE(budget.model().is_enabled(SessionKind::Asr));
+    partial.later=11000;
+    REQUIRE(!budget.model().is_enabled(SessionKind::Asr));
+    ReadBudgetClock slow;
+    slow.later=11000;
+    OfflineVoiceSettingsSource expired(slow,store);
+    REQUIRE(expired.reload(10000)==VoiceStatus::InvalidInput);
+    REQUIRE(!expired.model().is_enabled(SessionKind::Asr));
+    ReadBudgetClock rollback;
+    rollback.later=999;
+    OfflineVoiceSettingsSource bad(rollback,store);
+    REQUIRE(bad.reload(10000)==VoiceStatus::ClockRollback);
+    rollback.later=2000;
+    REQUIRE(bad.reload(10000)==VoiceStatus::ClockRollback);
+    REQUIRE(!bad.model().is_enabled(SessionKind::Asr));
+    REQUIRE(bad.model().instance_id()!=expired.model().instance_id());
+}
+
 }  // namespace
 
 int main() {
+    test_real_isolated_settings_reload_and_runtime();
+    test_settings_read_budget_and_sticky_clock();
     test_default_off_never_opens_source_or_transcriber();
     test_latest_candidate_only_and_stale_probe_rejected();
     test_external_ingest_prechecks_full_handle_without_disturbing_seq();

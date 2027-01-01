@@ -47,10 +47,24 @@ session check/conditional stop; no duplicate consent model).
 ## Isolated Build & Test (no CMake required)
 ```bash
 g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -g -O0 \
-  -Isrc/voice_session -Isrc/voice_runtime \
+  -Isrc -Isrc/voice_session -Isrc/voice_runtime \
   src/voice_runtime/tests/test_voice_runtime.cpp -o test_voice_runtime_debug && ./test_voice_runtime_debug
 
 g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -O2 -DNDEBUG \
-  -Isrc/voice_session -Isrc/voice_runtime \
+  -Isrc -Isrc/voice_session -Isrc/voice_runtime \
   src/voice_runtime/tests/test_voice_runtime.cpp -o test_voice_runtime_release && ./test_voice_runtime_release
 ```
+### Isolated read-only settings source
+
+`OfflineVoiceSettingsSource` owns a distinct settings-bound voice model and
+a lazy `settings_control::ControlSession` over the caller's **private test**
+`AppSettingsStore`. The caller keeps its store and clock alive; finish all
+borrowed model/runtime calls before destroying the owner. The owner alone
+publishes settings. It does not discover a real user path, write settings,
+query credentials, open hardware or send network traffic. Initial state is
+OFF, even with valid bytes on disk. Explicit reload revokes the prior
+publication before reading, uses the actual ControlSession generation and
+the model's unique source identity, and starts its bounded TTL before I/O.
+A shared checked clock fails the owner closed on rollback/zero. The synthetic
+ASR coordinator forwards the trusted model ID at its existing confirmation
+gate (legacy callers can omit it). No production IPC or authentication claim.

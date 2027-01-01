@@ -8,6 +8,7 @@
 #include <exception>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -124,7 +125,8 @@ public:
 
     // Starts a new user-initiated ASR session using a valid single-use confirmation.
     // Never opens source or transcriber unless model_.start_session() succeeds.
-    RuntimeOpResult start_asr(const hagemi::voice_session::SessionConfirmation& confirm) {
+    RuntimeOpResult start_asr(const hagemi::voice_session::SessionConfirmation& confirm,
+                              std::string_view trusted_model = {}) {
         std::unique_lock<std::mutex> lock(mutex_);
         if (confirm.kind != hagemi::voice_session::SessionKind::Asr) {
             return RuntimeOpResult::make(
@@ -146,7 +148,7 @@ public:
             return RuntimeOpResult::make(RuntimeStatus::OperationInFlight);
 
         hagemi::voice_session::SessionHandle handle;
-        const auto st = model_.start_session(confirm, handle);
+        const auto st = model_.start_session(confirm, handle, trusted_model);
         if (st != hagemi::voice_session::VoiceStatus::Ok) {
             return RuntimeOpResult::make(RuntimeStatus::InvalidState, st);
         }
