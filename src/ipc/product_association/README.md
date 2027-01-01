@@ -197,3 +197,14 @@ expiry without host polling, stale display rejection after replacement,
 one-use consumption, worker generation reload requiring fresh evidence,
 and denied focus. This is an isolated application-side
 backend contract; no TSF adapter, UI, real permission, provider or device.
+
+The composed host optionally returns its effective monotonic display deadline
+only with a successful display ticket; absent/rejected/faulted calls zero it.
+It is an informational upper bound, not consent or a reason to retain a
+snapshot after focus loss. The test proves the independent focus timer revokes
+at 2000 ms while that exact candidate deadline is still in the future.
+A test-only authority subclass throws during binding lookup before the nested
+host runs. The actual wrapper clears any old caller output, retires focus and
+cancels work on poll/select/consume failures, and recovers only with a new
+positive focus instance. Production-name alias remains fixed to the timed
+focus authority and the fixture remains OFF by default.
