@@ -8,14 +8,15 @@ namespace hagemi::ipc::product_association {
 // composition and focus events, and holds its actual edit lock for consume.
 // The gate/clock/dispatcher must outlive the queue owner. Destruction joins
 // the cooperative worker off the input thread. No TSF or UI call site here.
-class AssociationHostSession final {
+template<class Gate,class Dispatcher,bool GateSamplesClock=false>
+class AssociationHostSessionOwner final {
 public:
-    AssociationHostSession(TrustedFocusGate& gate,FocusBoundOfflineDispatcher& dispatcher,
+    AssociationHostSessionOwner(Gate& gate,Dispatcher& dispatcher,
                           const IFocusClock& clock,bool isolated_fixture_enabled=false)
         :gate_(gate),clock_(clock),queue_(dispatcher,isolated_fixture_enabled),
          enabled_(isolated_fixture_enabled){}
-    AssociationHostSession(const AssociationHostSession&)=delete;
-    AssociationHostSession& operator=(const AssociationHostSession&)=delete;
+    AssociationHostSessionOwner(const AssociationHostSessionOwner&)=delete;
+    AssociationHostSessionOwner& operator=(const AssociationHostSessionOwner&)=delete;
 
     // The trusted caller supplies a current request using the gate's stamp.
     // Caller owns request bytes; this owner retains only the exact binding
@@ -104,14 +105,21 @@ public:
 
 private:
     bool valid(const HostSelectionAuthority& a,std::uint64_t now) {
-        return lease_&&ticket_&&now<deadline_&&a.focus_and_permission&&
+        if(!(lease_&&ticket_&&now<deadline_&&a.focus_and_permission&&
             same_authority(stamp_,a.stamp)&&session_==a.session&&revision_==a.revision&&
             sequence_==a.sequence&&id_==a.request_id&&
-            same_authority(stamp_,gate_.current_stamp(a.session,a.revision,now));
+            same_authority(stamp_,gate_.current_stamp(a.session,a.revision,now)))) return false;
+        // A timed gate may sample inside its own synchronization boundary.
+        // Recheck the host deadline after that check, not just before it.
+        if constexpr (GateSamplesClock) {
+            const auto after=clock_.now_ms();
+            return after>=now&&after<deadline_;
+        }
+        return true;
     }
-    TrustedFocusGate& gate_;
+    Gate& gate_;
     const IFocusClock& clock_;
-    LatestAssociationQueue queue_;
+    LatestAssociationQueueOwner<Dispatcher> queue_;
     const bool enabled_;
     std::unique_ptr<HostSelectionLease> lease_;
     pr::RuntimeAuthorityStamp stamp_;
@@ -119,4 +127,5 @@ private:
     std::string id_;
     bool received_=false,selected_=false;
 };
+using AssociationHostSession=AssociationHostSessionOwner<TrustedFocusGate,FocusBoundOfflineDispatcher>;
 } // namespace hagemi::ipc::product_association

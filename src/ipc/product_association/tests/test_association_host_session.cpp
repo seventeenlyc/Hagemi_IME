@@ -1,4 +1,5 @@
 #include "association_host_session.hpp"
+#include "timed_association_host.hpp"
 #include "ai_worker/provider_runtime_fixture.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -77,6 +78,7 @@ int main(){
     synthetic.provider=as::ProviderChoice::GeminiApi;synthetic.model_id="fixture-gemini";
     REQUIRE(settings.save(synthetic).ok());
     REQUIRE(worker.reload()==ai::WorkerReloadStatus::Applied);
+    {
     TrustedFocusGate gate(worker);
     FocusObservation obs{1,1000,1,4,5,DesktopState::NormalUnlocked,
         FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
@@ -182,5 +184,74 @@ int main(){
     REQUIRE(clock.stepped()&&gate.allows(r,advance_to));
     REQUIRE(!session.consume(*selected,authority(),text)&&text.empty());
     REQUIRE(transport->calls==8);
+    }
+    // A single timed host owns focus, derives the exact request binding and
+    // uses the same timed authority in queue dispatch, display and selection.
+    transport->calls=0;
+    FakeClock time;
+    FocusObservation sample{1,1000,1,9,1,DesktopState::NormalUnlocked,
+        FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+    {
+        TimedAssociationHost disabled(worker,time);
+        REQUIRE(disabled.observe(sample)==FocusDecision::Denied);
+        REQUIRE(!disabled.submit("ai",500)&&transport->calls==0);
+    }
+    {
+        TimedAssociationHost owner(worker,time,true);
+        std::vector<std::string> candidates{"old"};
+        REQUIRE(!owner.submit("ai",500));
+        REQUIRE(!owner.poll(candidates)&&candidates.empty()&&transport->calls==0);
+        REQUIRE(owner.observe(sample)==FocusDecision::Authorized);
+        auto wait=[&](){
+            std::optional<HostSelectionLease::DisplayTicket> display;
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(!(display=owner.poll(candidates))&&std::chrono::steady_clock::now()<until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            REQUIRE(display&&candidates==std::vector<std::string>({"AI 助手","AI 输入法"}));
+            return *display;
+        };
+        REQUIRE(owner.submit("ai",500));
+        auto stale=wait();
+        REQUIRE(!owner.select(stale,0,false));
+        REQUIRE(!owner.submit("invalid/context",500));
+        REQUIRE(!owner.poll(candidates)&&candidates.empty());
+        REQUIRE(owner.submit("ai",500));
+        auto fresh=wait();
+        REQUIRE(!owner.select(stale,0,true));
+        auto selected=owner.select(fresh,1,true);REQUIRE(selected);
+        // Advance only the shared fixture clock, not any host API: the
+        // independent timed authority must revoke the actual worker lease.
+        time.now=2000;
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(worker.current_view().stamp.complete()&&std::chrono::steady_clock::now()<until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        REQUIRE(!worker.current_view().stamp.complete());
+        std::string edit="old";
+        REQUIRE(!owner.consume(*selected,edit)&&edit.empty());
+        REQUIRE(!owner.submit("ai",500));
+        sample={2,2000,2,9,2,DesktopState::NormalUnlocked,
+            FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+        REQUIRE(owner.observe(sample)==FocusDecision::Authorized);
+        REQUIRE(owner.submit("ai",500));
+        auto recovered=wait();
+        REQUIRE(!owner.select(fresh,0,true));
+        selected=owner.select(recovered,0,true);REQUIRE(selected);
+        REQUIRE(owner.consume(*selected,edit)&&edit=="AI 助手");
+        REQUIRE(!owner.consume(*selected,edit)&&edit.empty());
+        REQUIRE(owner.submit("ai",500));
+        auto before_reload=wait();
+        REQUIRE(worker.reload()==ai::WorkerReloadStatus::Applied);
+        REQUIRE(!owner.select(before_reload,0,true));
+        REQUIRE(!owner.submit("ai",500)); // new generation requires fresh evidence
+        ++sample.sequence;++sample.revision_id;
+        REQUIRE(owner.observe(sample)==FocusDecision::Authorized);
+        REQUIRE(owner.submit("ai",500));
+        auto denied=wait();
+        sample.sequence++;sample.privacy=PrivacyState::Unknown;
+        REQUIRE(owner.observe(sample)==FocusDecision::Denied);
+        REQUIRE(!owner.select(denied,0,true));
+        REQUIRE(!owner.poll(candidates)&&candidates.empty());
+        REQUIRE(!owner.submit("ai",500)&&transport->calls==5);
+    }
     std::cout<<"Actual offline host session exact latest display and one-use explicit selection, focus revoke, deadline and binding PASS\n";
 }

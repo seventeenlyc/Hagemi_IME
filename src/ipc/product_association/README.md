@@ -185,3 +185,15 @@ The host owner retains the decoded effective deadline (including the worker's
 shorter TTL) across final display/select/consume clock checks, including after
 one-shot lease cleanup. Tests advance the host clock between samples while
 focus remains valid, independently rejecting all three boundary crossings.
+
+### Single timed host owner (offline)
+TimedAssociationHost shares a single timed focus authority across the actual
+latest-only queue and host selection gate. The serialized trusted adapter
+supplies focus evidence and synthetic pinyin, never request IDs, stamps or
+sequence. It derives the current identity and strictly increasing request
+sequence itself and clears prior work on invalid input or changed authority.
+The default remains disabled. The host-facing test exercises actual timer
+expiry without host polling, stale display rejection after replacement,
+one-use consumption, worker generation reload requiring fresh evidence,
+and denied focus. This is an isolated application-side
+backend contract; no TSF adapter, UI, real permission, provider or device.
