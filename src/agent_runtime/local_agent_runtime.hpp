@@ -2,6 +2,7 @@
 #include "local_agent_tools.hpp"
 #include "agent_consent/agent_consent_model.hpp"
 #include <mutex>
+#include <optional>
 
 namespace hagemi::agent_runtime {
 // A trusted in-process IME host publishes scope, current focus/revision, and
@@ -113,13 +114,16 @@ public:
 
     // Exact pending check for a joined planner owner before dispatch or poll.
     // Never extends the request deadline or authorizes a display.
-    PlannerRequestState planner_request_state(PlannerTicket ticket) {
+    PlannerRequestState planner_request_state(PlannerTicket ticket,
+        std::optional<std::uint64_t> dispatch_not_after=std::nullopt) {
         std::lock_guard<std::mutex> lock(mu_);
         if(!enabled_||!valid_||!ticket||ticket.instance!=pending_.instance||
            ticket.sequence!=pending_.sequence)return PlannerRequestState::Unavailable;
         const auto now=clock_.now_ms();
         if(clock_.rolled_back()){clear_context_locked();return PlannerRequestState::ClockRollback;}
-        if(now>=deadline_){pending_={};return PlannerRequestState::Expired;}
+        if(now>=deadline_||(dispatch_not_after&&now>=*dispatch_not_after)){
+            pending_={};return PlannerRequestState::Expired;
+        }
         return PlannerRequestState::Live;
     }
     bool planner_request_live(PlannerTicket ticket) {

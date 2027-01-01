@@ -47,7 +47,13 @@ public:
                 retire();return {};
             }
             context_=sample.context;
-            ticket_=agent_.submit(instruction);
+            // Bind the original explicit gesture evidence, not a later
+            // heartbeat. Overflow is refused rather than wrapping or silently
+            // granting an unlimited deadline.
+            if(sampled_at_>(std::numeric_limits<std::uint64_t>::max)()-kObservationBudgetMs){
+                retire();return {};
+            }
+            ticket_=agent_.submit(instruction,sampled_at_+kObservationBudgetMs);
             if(!ticket_||!fresh()) {retire();return {};}
             return ticket_;
         } catch (...) {retire();return {};}

@@ -93,3 +93,20 @@ The injected clock must be thread-safe and outlive the joined owner.
 The synthetic tests cover denied/replayed/future evidence, independent
 expiry/cancellation, forged ticket, exact display tampering, permission
 change, focus invalidation, disable/re-enable, rollback and one-use output.
+
+### Immutable initial dispatch grant
+
+The explicit host command binds its original observation's absolute
+one-second deadline to the queued planner job (overflow fails closed).
+Admission and the actual worker dispatch gate check that deadline with the
+same monotonic clock, in addition to the original five-second request
+deadline. Heartbeats can keep host evidence fresh for polling/confirmation
+but never extend the initial dispatch grant. A callback admitted before that
+deadline retains its existing bounded cooperative cancellation/reply
+contract. The worker-side sample is the dispatch admission linearization
+point, not a promise of atomic physical external I/O or a live transport.
+The independent blocked-worker test renews the host sample, advances to
+the original grant deadline, releases the earlier exchange, then waits
+for worker sampling without host polling or tick; the queued callback
+must never start. The original low-level offline submit API retains its
+default behavior without a caller-supplied bound.

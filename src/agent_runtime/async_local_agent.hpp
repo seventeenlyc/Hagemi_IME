@@ -62,7 +62,8 @@ public:
     // Every new attempt replaces queued/in-flight/ready work and previous
     // consent. The queue owns one latest pending item plus one physical
     // exchange, never waits for a callback on the host thread.
-    PlannerTicket submit(const std::string& instruction){
+    PlannerTicket submit(const std::string& instruction,
+                         std::optional<std::uint64_t> dispatch_not_after=std::nullopt){
         std::lock_guard<std::mutex> lock(mu_);
         retire_locked(PlannerPollStatus::Superseded);
         try{
@@ -71,7 +72,11 @@ public:
             if(!exchange_||!ac::is_strict_utf8_text(instruction,kMaxInstructionBytes,false,true)){
                 runtime_.cancel_plan_request(ticket);return {};
             }
-            pending_.emplace(Job{ticket,instruction,std::make_shared<std::atomic_bool>(false)});
+            // The immutable grant bound applies only to admission/dispatch;
+            // the existing five-second reply budget remains independent.
+            if(dispatch_not_after&&runtime_.planner_request_state(ticket,dispatch_not_after)
+               !=PlannerRequestState::Live)return {};
+            pending_.emplace(Job{ticket,instruction,std::make_shared<std::atomic_bool>(false),dispatch_not_after});
             latest_=ticket;
             cv_.notify_one();
             return ticket;
@@ -135,6 +140,7 @@ private:
         PlannerTicket ticket;
         std::string instruction;
         std::shared_ptr<std::atomic_bool> cancelled;
+        std::optional<std::uint64_t> dispatch_not_after;
     };
     struct Reply{std::string plan;bool fault=false;};
     static PlannerPollStatus terminal_for(PlannerRequestState state) noexcept {
@@ -167,7 +173,7 @@ private:
             if(stopping_)return;
             Job job=std::move(*pending_);pending_.reset();
             if(!same(job.ticket,latest_)){wipe(job.instruction);continue;}
-            const auto before=runtime_.planner_request_state(job.ticket);
+            const auto before=runtime_.planner_request_state(job.ticket,job.dispatch_not_after);
             if(before!=PlannerRequestState::Live){
                 wipe(job.instruction);retire_locked(terminal_for(before));continue;
             }
