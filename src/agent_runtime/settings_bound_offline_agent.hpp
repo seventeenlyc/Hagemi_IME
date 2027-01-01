@@ -2,12 +2,18 @@
 
 #include "agent_host_adapter.hpp"
 #include "settings_control/settings_control.hpp"
+#include <chrono>
+#include <condition_variable>
 #include <limits>
+#include <thread>
 #include <optional>
 
 namespace hagemi::agent_runtime {
 
 enum class AgentSettingsStatus { Applied, Disabled, Rejected, ClockFault };
+// Manual tick remains for deterministic fixtures. The independent mode owns
+// a joined timer, not the UI or planner thread.
+enum class AgentExpiryMode { ManualFixtureTick, IndependentBackendTimer };
 
 // Explicit in-process offline fixture. The existing 11-field settings schema
 // has no dedicated Agent switch. Master AI permission alone never enables a
@@ -41,12 +47,27 @@ class SettingsBoundOfflineAgent final {
 public:
     static constexpr std::uint64_t kMaxSettingsTtlMs=10000;
     SettingsBoundOfflineAgent(const ac::IClock& clock,app_settings::AppSettingsStore& isolated_store,
-                              AsyncLocalAgent::Exchange synthetic={},bool isolated_fixture_enabled=false)
+                              AsyncLocalAgent::Exchange synthetic={},bool isolated_fixture_enabled=false,
+                              AgentExpiryMode expiry=AgentExpiryMode::ManualFixtureTick)
         :clock_(clock),store_(isolated_store),
          enabled_(isolated_fixture_enabled&&static_cast<bool>(synthetic)),
-         host_(clock_,enabled_?std::move(synthetic):AsyncLocalAgent::Exchange{}){}
+         host_(clock_,enabled_?std::move(synthetic):AsyncLocalAgent::Exchange{}) {
+        if(enabled_&&expiry==AgentExpiryMode::IndependentBackendTimer)
+            timer_=std::thread([this]{run_timer();});
+    }
+    ~SettingsBoundOfflineAgent(){
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_=true;
+            deny_locked();
+        }
+        wake_.notify_all();
+        if(timer_.joinable())timer_.join();
+        // The host joins its planner after the timer can no longer reach it.
+    }
     SettingsBoundOfflineAgent(const ac::IClock&&,app_settings::AppSettingsStore&,
-                              AsyncLocalAgent::Exchange={},bool=false)=delete;
+                              AsyncLocalAgent::Exchange={},bool=false,
+                              AgentExpiryMode=AgentExpiryMode::ManualFixtureTick)=delete;
     SettingsBoundOfflineAgent(const SettingsBoundOfflineAgent&)=delete;
     SettingsBoundOfflineAgent& operator=(const SettingsBoundOfflineAgent&)=delete;
 
@@ -77,6 +98,7 @@ public:
             // this local fixture; actual remote Agent has no implementation.
             if(!host_.enable_until(start+ttl_ms))return clock_.now_ms()?AgentSettingsStatus::Rejected:AgentSettingsStatus::ClockFault;
             deadline_=start+ttl_ms;
+            wake_.notify_one();
             return AgentSettingsStatus::Applied;
         }catch(...){deny_locked();return AgentSettingsStatus::Rejected;}
     }
@@ -127,6 +149,27 @@ public:
     }
 
 private:
+    void run_timer() noexcept {
+        // Wait without sampling when there is no settings lease. With a lease,
+        // run the same serialized expiry path even during a blocked planner.
+        // Nominal 25ms cadence, not a hard real-time/callback interrupt bound.
+        std::unique_lock<std::mutex> lock(mutex_);
+        while(!stopping_){
+            wake_.wait(lock,[this]{return stopping_||deadline_!=0;});
+            if(stopping_)break;
+            if(wake_.wait_for(lock,std::chrono::milliseconds(25),[this]{return stopping_;}))break;
+            if(!deadline_)continue;
+            try {
+                if(current_locked()){
+                    (void)host_.tick();
+                    (void)current_locked();
+                }
+            }catch(...){
+                // Do not allow a failed timer sample to leave a grant alive.
+                deny_locked();
+            }
+        }
+    }
     void deny_locked(){deadline_=0;host_.set_enabled(false);}
     bool current_locked(){
         const auto now=clock_.now_ms();
@@ -141,6 +184,9 @@ private:
     AgentHostAdapter host_;
     std::mutex mutex_;
     std::uint64_t deadline_=0,generation_=0;
+    std::condition_variable wake_;
+    bool stopping_=false;
+    std::thread timer_; // last member; starts only after all state exists
 };
 
 } // namespace hagemi::agent_runtime

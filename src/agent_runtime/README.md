@@ -167,3 +167,22 @@ transport. The child checks the precise three-request wire sequence; the
 selection and approval remain local. The parent independently checks the
 exact callback sequence after the joined worker exits, including the refused
 closed exchange. The original native host test remains.
+
+### Independent idle expiry owner
+
+The settings-bound Agent can explicitly select `IndependentBackendTimer`
+for a joined backend timer. Nothing starts without the existing fixture
+opt-in and synthetic planner. The timer waits for a settings lease, then
+samples the same serialized settings and host-focus expiry gates every
+25 ms nominally, even while the planner callback is blocked and no host
+poll occurs. No sampling or reload grants permission; focus expiry only
+retires the command, whereas settings expiry or clock rollback disables
+its authorization. Destruction revokes and joins the timer before the
+planner owner is destroyed; perform it off the UI/key path. Cooperative
+cancellation does not guarantee a physical interruption or hard deadline.
+The manual fixture mode remains for deterministic scripted clocks. Tests
+observe the actual blocked callback cancellation token before releasing it
+(with no host expiry call) for settings expiry, focus expiry and rollback,
+then check stale result refusal and explicit fresh reload recovery or
+permanent clock-fault denial. No OS focus classification, real providers,
+credentials, input or production startup is introduced.
