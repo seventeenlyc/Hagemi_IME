@@ -156,3 +156,12 @@ The worker callback remains cooperative, not a hard cancellation guarantee.
 renew or revoke authority, read settings, or consume a candidate.
 No credentials or system paths are discovered; no settings are written,
 no real network/input/device/production Worker/UI integration.
+
+The Windows-only native planner test also launches an independent second
+exact-process child for the settings-bound owner. It uses an isolated
+settings.cfg, rejects missing authority, master OFF, denied gestures,
+exact TTL expiry and malformed settings before transport, and demonstrates
+that reloading identical bytes retires an old preview. A new generation
+can authorize a fresh local one-use candidate, but cannot reopen a failed
+transport. The child checks the precise three-request wire sequence; the
+selection and approval remain local. The original native host test remains.
