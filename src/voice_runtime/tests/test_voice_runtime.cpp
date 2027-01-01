@@ -10,6 +10,7 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -890,6 +891,11 @@ void test_expiry_during_eof_read_closes_without_stale_candidate() {
     REQUIRE(!rt.is_session_active());
     REQUIRE(rt.current_candidates().empty());
 }
+
+static_assert(!std::is_constructible_v<OfflineVoiceSettingsSource,FakeClock&&,
+              hagemi::app_settings::AppSettingsStore&>,"temporary clocks must not bind");
+static_assert(std::is_constructible_v<OfflineVoiceSettingsSource,FakeClock&,
+              hagemi::app_settings::AppSettingsStore&>,"lvalue clocks remain supported");
 
 class PrivateSettingsFixture {
 public:

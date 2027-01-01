@@ -45,6 +45,7 @@ public:
                                app_settings::AppSettingsStore& isolated_store)
         : clock_(clock), store_(isolated_store),
           model_(clock_,voice_session::VoiceAuthorityMode::SettingsBoundOfflineFixture) {}
+    OfflineVoiceSettingsSource(const voice_session::IClock&&, app_settings::AppSettingsStore&)=delete;
     OfflineVoiceSettingsSource(const OfflineVoiceSettingsSource&)=delete;
     OfflineVoiceSettingsSource& operator=(const OfflineVoiceSettingsSource&)=delete;
 

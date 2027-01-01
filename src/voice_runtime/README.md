@@ -47,11 +47,11 @@ session check/conditional stop; no duplicate consent model).
 ## Isolated Build & Test (no CMake required)
 ```bash
 g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -g -O0 \
-  -Isrc/voice_session -Isrc/voice_runtime \
+  -Isrc -Isrc/voice_session -Isrc/voice_runtime \
   src/voice_runtime/tests/test_voice_runtime.cpp -o test_voice_runtime_debug && ./test_voice_runtime_debug
 
 g++ -std=c++17 -pthread -Wall -Wextra -Wpedantic -O2 -DNDEBUG \
-  -Isrc/voice_session -Isrc/voice_runtime \
+  -Isrc -Isrc/voice_session -Isrc/voice_runtime \
   src/voice_runtime/tests/test_voice_runtime.cpp -o test_voice_runtime_release && ./test_voice_runtime_release
 ```
 ### Isolated read-only settings source
