@@ -55,12 +55,13 @@ struct Child {
         }
     }
 };
-wc::Handle launch(const std::wstring& name) {
+wc::Handle launch(const std::wstring& name, bool bound=false) {
     std::vector<wchar_t> path(32768);
     const DWORD size=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
     REQUIRE(size && size<path.size());
     const std::wstring exe(path.data(),size);
-    std::wstring command=L"\""+exe+L"\" --synthetic-child \""+name+L"\" "+
+    std::wstring command=L"\""+exe+L"\" "+
+        (bound ? L"--synthetic-settings-child" : L"--synthetic-child")+L" \""+name+L"\" "+
         std::to_wstring(GetCurrentProcessId());
     STARTUPINFOW startup{};startup.cb=sizeof(startup);
     PROCESS_INFORMATION info{};
@@ -84,7 +85,7 @@ pr::RuntimeAuthorityStamp parse_stamp(std::string_view line) {
         detail::number(parts[3],result.context_generation)&&result.complete());
     return result;
 }
-int child_main(const std::wstring& name,DWORD parent_pid) {
+int child_main(const std::wstring& name,DWORD parent_pid,bool bound) {
     // Neither the pipe name nor a claimed PID alone grants a role.
     // The private test launcher uses the exact live parent process for the
     // same-SID/session channel check; no production role is established.
@@ -109,9 +110,11 @@ int child_main(const std::wstring& name,DWORD parent_pid) {
     synthetic.ai_features_enabled=true;synthetic.cloud_calls_enabled=true;
     synthetic.provider=as::ProviderChoice::GeminiApi;synthetic.model_id="fixture-gemini";
     REQUIRE(settings.save(synthetic).ok());
-    REQUIRE(worker.reload()==ai::WorkerReloadStatus::Applied);
+    if (!bound) REQUIRE(worker.reload()==ai::WorkerReloadStatus::Applied);
     TestClock clock;
-    TimedFocusAuthority gate(worker,clock,true);
+    TimedFocusAuthority gate(worker,clock,true,bound ? AssociationSettingsMode::ExplicitBoundLease :
+        AssociationSettingsMode::ExternalFixture);
+    if (bound) REQUIRE(!worker.current_view().enabled);
     FocusObservation obs{0,0,0,4,5,DesktopState::NormalUnlocked,
         FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
     bool positive=false;
@@ -126,6 +129,39 @@ int child_main(const std::wstring& name,DWORD parent_pid) {
             reply=stamp_record(gate.current_stamp(4,5));
         } else if (message=="TEST_CALLS") {
             reply=std::to_string(calls);
+        } else if (message=="TEST_BOUND_DENIED" && bound) {
+            ++obs.sequence;++obs.focus_instance;obs.sampled_at_ms=clock.now_ms();
+            REQUIRE(gate.observe(obs)==FocusDecision::Denied);
+            REQUIRE(!worker.current_view().enabled);
+            reply=stamp_record(gate.current_stamp(4,5));
+        } else if (message=="TEST_BOUND_LOAD" && bound) {
+            REQUIRE(gate.reload_settings(100)==ai::WorkerReloadStatus::Applied);
+            positive=false;
+            reply=stamp_record(gate.current_stamp(4,5));
+        } else if (message=="TEST_BOUND_EXPIRE" && bound) {
+            REQUIRE(positive&&worker.current_view().enabled&&worker.current_view().stamp.complete());
+            // Less than focus freshness and candidate TTL, but past the
+            // settings lease. No gate query drives the idle revocation.
+            static_assert(kFocusFreshnessMs>100);
+            clock.tick.fetch_add(100);
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+            while(worker.current_view().enabled &&
+                  std::chrono::steady_clock::now()<deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            REQUIRE(!worker.current_view().enabled);
+            REQUIRE(!worker.current_view().stamp.complete());
+            positive=false;
+            reply=stamp_record(worker.current_view().stamp);
+        } else if (message=="TEST_BOUND_DROP" && bound) {
+            REQUIRE(std::filesystem::remove(temp.root/"settings.cfg"));
+            REQUIRE(gate.reload_settings(100)==ai::WorkerReloadStatus::SettingsUnavailable);
+            REQUIRE(!worker.current_view().enabled);
+            positive=false;
+            reply=stamp_record(gate.current_stamp(4,5));
+        } else if (message=="TEST_BOUND_RESTORE" && bound) {
+            REQUIRE(settings.save(synthetic).ok());
+            REQUIRE(!worker.current_view().enabled);
+            reply=stamp_record(gate.current_stamp(4,5));
         } else if (message=="TEST_POSITIVE") {
             REQUIRE(!positive);
             ++obs.sequence;++obs.focus_instance;obs.sampled_at_ms=clock.now_ms();
@@ -255,10 +291,111 @@ void parent_main() {
     REQUIRE(GetExitCodeProcess(child.process.get(),&exit_code)&&exit_code==0);
     std::cout<<"actual authenticated Windows cross-process association, focus and Worker fixture PASS\n";
 }
+
+void settings_parent_main() {
+    const auto name=wc::new_address();
+    REQUIRE(!name.empty());
+    auto server=wc::create_server(name);
+    REQUIRE(server);
+    Child child{launch(name,true)};
+    wc::AcceptStatus status{};
+    auto channel=wc::accept_peer(server,child.process.get(),5000,status);
+    REQUIRE(channel&&status==wc::AcceptStatus::Authenticated);
+    auto call=[&](std::string_view message) {
+        std::string reply;
+        REQUIRE(channel.write(message,3000));
+        REQUIRE(channel.read(reply,3000));
+        return reply;
+    };
+    auto frame=[](const Request& r) {
+        std::string message;
+        REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,r,message));
+        return message;
+    };
+    const Request forged{{1,1,1},4,5,1,"settings-forged","ai"};
+    REQUIRE(call("TEST_STAMP")=="OFF");
+    REQUIRE(call("TEST_BOUND_DENIED")=="OFF");
+    REQUIRE(call(frame(forged))=="REJECT"&&call("TEST_CALLS")=="0");
+    REQUIRE(call("TEST_BOUND_LOAD")=="OFF");
+    auto stamp=parse_stamp(call("TEST_POSITIVE"));
+    Request first{stamp,4,5,1,"settings-first","ai"};
+    const auto reply=call(frame(first));
+    HostSelectionAuthority binding{stamp,4,5,1,first.request_id,true};
+    HostSelectionLease lease(first,1000,1500);
+    REQUIRE(lease.receive(reply,binding,1001));
+    std::vector<std::string> visible;
+    auto display=lease.visible(binding,1002,visible);
+    REQUIRE(display&&visible==std::vector<std::string>({"AI 助手","AI 输入法"}));
+    auto ticket=lease.select(*display,1,true,binding,1002);
+    REQUIRE(ticket&&call("TEST_CALLS")=="1");
+    // Same-content reload must revoke even a selected but unconsumed
+    // candidate. This uses a newly sampled child stamp, not a fabricated
+    // mismatch. Rejected old wire requests never reach the transport.
+    REQUIRE(call("TEST_BOUND_LOAD")=="OFF");
+    const auto renewed=parse_stamp(call("TEST_POSITIVE"));
+    REQUIRE(!same_authority(renewed,stamp));
+    binding.stamp=renewed;
+    std::string edit;
+    REQUIRE(lease.effective_expiry_ms()>1003);
+    REQUIRE(!lease.consume(*ticket,binding,1003,edit)&&edit.empty());
+    detail::wipe_candidates(visible);
+    REQUIRE(call(frame(first))=="REJECT"&&call("TEST_CALLS")=="1");
+    Request second{renewed,4,5,2,"settings-second","ai"};
+    binding={renewed,4,5,2,second.request_id,true};
+    HostSelectionLease current(second,1004,1500);
+    REQUIRE(current.receive(call(frame(second)),binding,1005));
+    auto d2=current.visible(binding,1006,visible);
+    REQUIRE(d2&&visible.size()==2);
+    auto t2=current.select(*d2,1,true,binding,1006);
+    REQUIRE(t2&&call("TEST_CALLS")=="2");
+    REQUIRE(current.effective_expiry_ms()>1107);
+    REQUIRE(call("TEST_BOUND_EXPIRE")=="OFF");
+    detail::wipe_candidates(visible);
+    // The child clock was advanced only 100 ms. Both independent host
+    // candidate and focus bounds have remaining time at this boundary.
+    auto expired=binding;expired.stamp={};expired.focus_and_permission=false;
+    REQUIRE(!current.consume(*t2,expired,1107,edit)&&edit.empty());
+    REQUIRE(call(frame(second))=="REJECT"&&call("TEST_CALLS")=="2");
+    REQUIRE(call("TEST_BOUND_LOAD")=="OFF");
+    auto recovered=parse_stamp(call("TEST_POSITIVE"));
+    REQUIRE(!same_authority(recovered,renewed));
+    Request third{recovered,4,5,3,"settings-third","ai"};
+    binding={recovered,4,5,3,third.request_id,true};
+    HostSelectionLease fresh(third,1110,1500);
+    REQUIRE(fresh.receive(call(frame(third)),binding,1111));
+    auto d3=fresh.visible(binding,1112,visible);
+    REQUIRE(d3&&visible.size()==2);
+    REQUIRE(!fresh.select(*display,1,true,binding,1112));
+    auto t3=fresh.select(*d3,1,true,binding,1112);
+    REQUIRE(t3);
+    binding.stamp=parse_stamp(call("TEST_STAMP"));
+    REQUIRE(fresh.consume(*t3,binding,1113,edit)&&edit=="AI 输入法");
+    REQUIRE(!fresh.consume(*t3,binding,1114,edit)&&edit.empty());
+    REQUIRE(call("TEST_CALLS")=="3");
+    REQUIRE(call("TEST_BOUND_DROP")=="OFF");
+    REQUIRE(call(frame(third))=="REJECT"&&call("TEST_CALLS")=="3");
+    REQUIRE(call("TEST_BOUND_RESTORE")=="OFF");
+    REQUIRE(call("TEST_BOUND_DENIED")=="OFF");
+    REQUIRE(call("TEST_BOUND_LOAD")=="OFF");
+    auto restored=parse_stamp(call("TEST_POSITIVE"));
+    REQUIRE(!same_authority(restored,recovered));
+    const Request fourth{restored,4,5,4,"settings-fourth","ai"};
+    ReplyGate allowed(fourth,1115,1500);
+    Reply output;
+    REQUIRE(allowed.receive(call(frame(fourth)),restored,4,5,4,fourth.request_id,1116,output));
+    REQUIRE(output.candidates.size()==2&&call("TEST_CALLS")=="4");
+    detail::wipe_candidates(visible);
+    REQUIRE(channel.write("TEST_STOP",3000));
+    REQUIRE(WaitForSingleObject(child.process.get(),5000)==WAIT_OBJECT_0);
+    DWORD exit_code=255;
+    REQUIRE(GetExitCodeProcess(child.process.get(),&exit_code)&&exit_code==0);
+    std::cout<<"actual authenticated Windows association settings lease, expiry and reload PASS\n";
+}
 }
 int wmain(int argc,wchar_t** argv) {
     try {
-        if (argc==4&&std::wstring_view(argv[1])==L"--synthetic-child") {
+        if (argc==4&&(std::wstring_view(argv[1])==L"--synthetic-child"||
+                     std::wstring_view(argv[1])==L"--synthetic-settings-child")) {
             std::wstring_view digits(argv[3]);
             REQUIRE(!digits.empty()&&digits.size()<=10);
             for (const auto ch:digits) REQUIRE(ch>=L'0'&&ch<=L'9');
@@ -266,10 +403,12 @@ int wmain(int argc,wchar_t** argv) {
             errno=0;
             const auto pid=std::wcstoul(argv[3],&end,10);
             REQUIRE(!errno&&pid&&end&&*end==L'\0');
-            return child_main(argv[2],static_cast<DWORD>(pid));
+            return child_main(argv[2],static_cast<DWORD>(pid),
+                              std::wstring_view(argv[1])==L"--synthetic-settings-child");
         }
         REQUIRE(argc==1);
         parent_main();
+        settings_parent_main();
         return 0;
     } catch (const std::exception& error) {
         std::cerr<<error.what()<<"\n";
