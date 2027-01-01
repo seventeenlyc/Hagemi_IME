@@ -16,6 +16,7 @@ add_executable(test_voice_runtime
 target_include_directories(test_voice_runtime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${HAGEMI_VOICE_SESSION_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/.."
 )
 target_link_libraries(test_voice_runtime PRIVATE Threads::Threads)
 if(MSVC)
