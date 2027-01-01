@@ -44,7 +44,7 @@ public:
         std::string model_id=trusted_model;
         auto token=std::make_shared<ph::CancelToken>();
         pcm_.reserve(kMaxPcmBytes);
-        if (model_.start_session(confirmation,out)!=vs::VoiceStatus::Ok) return BatchStatus::Disabled;
+        if (model_.start_session(confirmation,out,trusted_model)!=vs::VoiceStatus::Ok) return BatchStatus::Disabled;
         try {
             active_=out;
             model_id_=std::move(model_id);
