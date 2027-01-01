@@ -7,6 +7,8 @@
 #include <mutex>
 #include <optional>
 
+namespace hagemi::ai_backend { class OfflineAgentVoiceOwner; }
+
 namespace hagemi::voice_runtime {
 
 // Trusted in-process OFFLINE fixture only. A caller supplies a private isolated
@@ -72,17 +74,7 @@ public:
             } else {
                 snapshot=control_->reload();
             }
-            const auto after=clock_.now_ms();
-            if (!after) return Status::ClockRollback;
-            voice_session::VoiceSettingsPublication publication;
-            publication.source_instance=model_.instance_id();
-            publication.generation=snapshot.generation;
-            publication.expires_at_ms=start+ttl_ms;
-            publication.load_ok=snapshot.ok&&!snapshot.fallback&&snapshot.error==app_settings::SettingsStatus::Ok;
-            publication.settings=std::move(snapshot.settings);
-            // publish_settings samples the same checked clock once more.
-            // Failed/expired snapshots cannot renew or restore authorization.
-            return model_.publish_settings(publication);
+            return publish_locked(snapshot,start+ttl_ms);
         } catch (...) {
             model_.revoke_settings();
             return Status::InvalidInput;
@@ -95,6 +87,24 @@ public:
     }
 
 private:
+    friend class hagemi::ai_backend::OfflineAgentVoiceOwner;
+    Status publish_shared(const settings_control::Snapshot& snapshot,std::uint64_t deadline){
+        std::lock_guard<std::mutex> lock(mutex_);
+        model_.revoke_settings();
+        try{return publish_locked(snapshot,deadline);}
+        catch(...){model_.revoke_settings();return Status::InvalidInput;}
+    }
+    Status publish_locked(const settings_control::Snapshot& snapshot,std::uint64_t deadline){
+        if(!clock_.now_ms())return Status::ClockRollback;
+        voice_session::VoiceSettingsPublication publication;
+        publication.source_instance=model_.instance_id();
+        publication.generation=snapshot.generation;
+        publication.expires_at_ms=deadline;
+        publication.load_ok=snapshot.ok&&!snapshot.fallback&&snapshot.error==app_settings::SettingsStatus::Ok;
+        publication.settings=snapshot.settings;
+        return model_.publish_settings(publication);
+    }
+
     CheckedClock clock_;
     app_settings::AppSettingsStore& store_;
     NoCredentials credentials_;

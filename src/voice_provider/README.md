@@ -98,3 +98,29 @@ until its test exchange returns; no second physical ASR exchange can begin
 while it drains. `retire_asr()` returns false until the cancelled worker can
 be joined; explicit user gestures are required for a new session. Destruction
 joins the worker and must never run on a key/UI thread.
+
+### Shared offline Agent/voice generation
+
+`offline_agent_voice_owner.hpp` is an opt-in, in-process backend entry for
+the local Agent and offline ASR/Live host. One actual read-only ControlSession
+snapshot and one read-start absolute deadline feed both private adapters.
+Each reload revokes both old paths first (even identical bytes), then
+publishes both from that single generation. A malformed/expired snapshot,
+clock fault or rejected publication leaves both paths denied. A valid
+publication may deliberately disable either or both feature paths; its
+generation is not itself a feature grant. Explicit host focus, gesture,
+consent, device permission and provider/model checks remain mandatory.
+The common clock has one sticky monotonic high-water mark.
+
+The host backend must serialize all calls and schedule `sweep()` even without
+input/audio; it does not play audio. Agent's independent timer additionally
+cancels an expired in-flight planner without a host poll. Cooperative
+cancellation/drain is unchanged. Neither adapter can be independently reloaded
+through this owner. This does not bind the separate association Worker,
+implement a real settings broker, or activate ordinary IME startup, actual
+cloud calls, microphone/playback or real user input. Default OFF is preserved.
+
+The existing offline ASR test suite exercises a real isolated settings file
+changed after the single read but before publication, shared generation
+and simultaneous Agent/ASR cancellation with both synthetic exchanges
+blocked, stale results, expiry, corrupt settings and sticky rollback.

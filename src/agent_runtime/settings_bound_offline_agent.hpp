@@ -8,6 +8,8 @@
 #include <thread>
 #include <optional>
 
+namespace hagemi::ai_backend { class OfflineAgentVoiceOwner; }
+
 namespace hagemi::agent_runtime {
 
 enum class AgentSettingsStatus { Applied, Disabled, Rejected, ClockFault };
@@ -86,20 +88,7 @@ public:
             settings_control::Snapshot snapshot;
             if(!control_){control_.emplace(store_,credentials_);snapshot=control_->snapshot();}
             else snapshot=control_->reload();
-            const auto after=clock_.now_ms();
-            if(!after)return AgentSettingsStatus::ClockFault;
-            if(!snapshot.generation||snapshot.generation<=generation_)return AgentSettingsStatus::Rejected;
-            generation_=snapshot.generation; // even a rejected generation is consumed
-            if(!snapshot.ok||snapshot.fallback||snapshot.error!=app_settings::SettingsStatus::Ok||
-               app_settings::validate_settings(snapshot.settings)!=app_settings::SettingsStatus::Ok||
-               after>=start+ttl_ms)return AgentSettingsStatus::Rejected;
-            if(!snapshot.settings.ai_features_enabled)return AgentSettingsStatus::Disabled;
-            // Cloud provider and model flags are intentionally NOT a grant to
-            // this local fixture; actual remote Agent has no implementation.
-            if(!host_.enable_until(start+ttl_ms))return clock_.now_ms()?AgentSettingsStatus::Rejected:AgentSettingsStatus::ClockFault;
-            deadline_=start+ttl_ms;
-            wake_.notify_one();
-            return AgentSettingsStatus::Applied;
+            return publish_locked(snapshot,start+ttl_ms);
         }catch(...){deny_locked();return AgentSettingsStatus::Rejected;}
     }
 
@@ -149,6 +138,32 @@ public:
     }
 
 private:
+    friend class hagemi::ai_backend::OfflineAgentVoiceOwner;
+    // Only the aggregate owner can supply its one actual ControlSession
+    // snapshot. The existing standalone fixture never accepts external data.
+    AgentSettingsStatus publish_shared(const settings_control::Snapshot& snapshot,
+                                       std::uint64_t deadline){
+        std::lock_guard<std::mutex> lock(mutex_);
+        deny_locked();
+        if(!enabled_)return AgentSettingsStatus::Disabled;
+        try{return publish_locked(snapshot,deadline);}
+        catch(...){deny_locked();return AgentSettingsStatus::Rejected;}
+    }
+    AgentSettingsStatus publish_locked(const settings_control::Snapshot& snapshot,
+                                       std::uint64_t deadline){
+        const auto after=clock_.now_ms();
+        if(!after)return AgentSettingsStatus::ClockFault;
+        if(!snapshot.generation||snapshot.generation<=generation_)return AgentSettingsStatus::Rejected;
+        generation_=snapshot.generation;
+        if(!snapshot.ok||snapshot.fallback||snapshot.error!=app_settings::SettingsStatus::Ok||
+           app_settings::validate_settings(snapshot.settings)!=app_settings::SettingsStatus::Ok||
+           after>=deadline||deadline-after>kMaxSettingsTtlMs)return AgentSettingsStatus::Rejected;
+        if(!snapshot.settings.ai_features_enabled)return AgentSettingsStatus::Disabled;
+        if(!host_.enable_until(deadline))return clock_.now_ms()?AgentSettingsStatus::Rejected:AgentSettingsStatus::ClockFault;
+        deadline_=deadline;
+        wake_.notify_one();
+        return AgentSettingsStatus::Applied;
+    }
     void run_timer() noexcept {
         // Wait without sampling when there is no settings lease. With a lease,
         // run the same serialized expiry path even during a blocked planner.
