@@ -136,3 +136,21 @@ drain is not a hard real-time guarantee). No production Worker call site.
 The Windows-only test launches the exact child fixture, sends two synthetic
 instructions (never selected text), verifies local preview and separate
 one-use consent, then mismatches a reply sequence and proves channel refusal.
+
+### Read-only settings-bound local fixture
+`SettingsBoundOfflineAgent` owns the existing `AgentHostAdapter` and lazy
+`ControlSession` over a caller-owned private isolated AppSettingsStore.
+Default OFF. The unchanged settings schema has no dedicated Agent flag:
+the master AI flag is necessary, plus an explicit offline fixture opt-in
+and an injected synthetic planner; the cloud flags never authorize a real
+Agent. Every gesture still requires valid trusted focus/permission, exact
+selection context, separate preview and one-use approval. Reload revokes
+the old plan before read, uses the real monotonic ControlSession generation,
+and bounds the new authority to at most 10000ms measured **before** I/O.
+A shared checked clock permanently denies this owner after zero/rollback.
+The existing joined worker's dispatch deadline is clamped to the earlier
+settings expiry without extending the normal reply budget; polls/approval
+and the explicit host idle tick recheck expiry and cancel blocked work.
+The worker callback remains cooperative, not a hard cancellation guarantee.
+No credentials or system paths are discovered; no settings are written,
+no real network/input/device/production Worker/UI integration.

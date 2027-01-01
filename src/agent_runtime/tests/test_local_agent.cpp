@@ -1,6 +1,9 @@
 #include "agent_host_adapter.hpp"
 #include "offline_planner_channel.hpp"
+#include "settings_bound_offline_agent.hpp"
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
@@ -870,4 +873,140 @@ static void planner_channel_exchange(){
     REQUIRE(state.instructions==std::vector<std::string>({"normalize","forbidden"}));
     REQUIRE(state.last.sequence==state.first.sequence+1);
 }
-int main(){planner_channel_codec();planner_channel_exchange();trusted_agent_shared_rollback();dispatched_agent_keeps_reply_budget();trusted_agent_dispatch_deadline();trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+struct AgentSettingsDirectory {
+    std::filesystem::path root;
+    AgentSettingsDirectory(){
+        const auto temp=std::filesystem::temp_directory_path();
+        for(unsigned n=0;n<64;++n){
+            auto path=temp/("hagemi-agent-settings-"+std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(n));
+            if(std::filesystem::create_directory(path)){root=std::move(path);return;}
+        }
+        std::abort();
+    }
+    ~AgentSettingsDirectory(){std::error_code ec;if(!root.empty())std::filesystem::remove_all(root,ec);}
+};
+static void settings_bound_agent_channel(){
+    AgentSettingsDirectory temp;
+    hagemi::app_settings::AppSettingsStore store(temp.root,temp.root/"settings.cfg");
+    auto cfg=hagemi::app_settings::AppSettings::safe_defaults();
+    cfg.ai_features_enabled=true; // explicitly offline local only, not cloud
+    Clock clock;PlannerTransportState state;
+    auto pipe=std::make_shared<pc::OfflinePlannerExchange>(std::make_unique<PlannerTransportFixture>(state),true);
+    auto exchange=[pipe](const std::string& text,const std::atomic_bool& cancel){return pipe->exchange(text,cancel);};
+    SettingsBoundOfflineAgent disabled(clock,store,exchange);
+    REQUIRE(disabled.reload(10000)==AgentSettingsStatus::Disabled);
+    SettingsBoundOfflineAgent host(clock,store,exchange,true);
+    std::uint64_t seq=0;
+    auto sample=[&]{return AgentHostObservation{++seq,clock.now.load(),context(),AgentFocusClass::OrdinaryUnlocked,true};};
+    REQUIRE(!host.settings_current()&&!host.submit_command(sample(),"normalize","synthetic"));
+    REQUIRE(host.reload(10000)==AgentSettingsStatus::Rejected); // missing file
+    REQUIRE(store.save(cfg).ok());
+    REQUIRE(host.reload(10001)==AgentSettingsStatus::Rejected&&!host.settings_current());
+    REQUIRE(host.reload(10000)==AgentSettingsStatus::Applied&&host.settings_current());
+    auto no_permission=sample();no_permission.explicit_agent_permission=false;
+    REQUIRE(!host.submit_command(no_permission,"normalize","synthetic"));
+    auto poll=[&](PlannerTicket t){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        for(;;){auto r=host.poll(t,sample());if(r.status!=PlannerPollStatus::Waiting)return r;
+            REQUIRE(std::chrono::steady_clock::now()<end);std::this_thread::yield();}
+    };
+    auto first=host.submit_command(sample(),"normalize","  合成  选择  ");REQUIRE(first);
+    auto p=poll(first);REQUIRE(p.status==PlannerPollStatus::Delivered&&p.preview);
+    const auto shown=p.preview->proposal.display_plan;
+    REQUIRE(shown.immutable_payload=="合成 选择");
+    REQUIRE(host.reload(10000)==AgentSettingsStatus::Applied); // identical bytes, old preview retired
+    REQUIRE(host.confirm(sample(),first,shown).candidate.empty());
+    auto second=host.submit_command(sample(),"normalize","  合成  新选择 ");REQUIRE(second);
+    p=poll(second);REQUIRE(p.status==PlannerPollStatus::Delivered&&p.preview);
+    const auto second_shown=p.preview->proposal.display_plan;
+    REQUIRE(host.confirm(sample(),second,second_shown).candidate=="合成 新选择");
+    REQUIRE(host.confirm(sample(),second,second_shown).candidate.empty());
+    REQUIRE(state.instructions==std::vector<std::string>({"normalize","normalize"}));
+    clock.now=10999;REQUIRE(host.settings_current());
+    clock.now=11000;REQUIRE(!host.settings_current()&&!host.submit_command(sample(),"normalize","synthetic"));
+    REQUIRE(host.reload(10000)==AgentSettingsStatus::Applied);
+    cfg.ai_features_enabled=false;REQUIRE(store.save(cfg).ok());
+    REQUIRE(host.reload(10000)==AgentSettingsStatus::Disabled&&!host.settings_current());
+    REQUIRE(!host.submit_command(sample(),"normalize","synthetic"));
+    cfg.ai_features_enabled=true;REQUIRE(store.save(cfg).ok()&&host.reload(10000)==AgentSettingsStatus::Applied);
+    {std::ofstream out(temp.root/"settings.cfg",std::ios::binary|std::ios::trunc);out<<"bad";}
+    REQUIRE(host.reload(10000)==AgentSettingsStatus::Rejected&&!host.settings_current());
+    REQUIRE(store.save(cfg).ok()&&host.reload(10000)==AgentSettingsStatus::Applied);
+    clock.now=10999;REQUIRE(!host.settings_current());
+    clock.now=12000;REQUIRE(host.reload(10000)==AgentSettingsStatus::ClockFault);
+    REQUIRE(!host.settings_current()&&store.load().ok()&&store.load().settings==cfg);
+}
+struct ReadBudgetAgentClock final:ac::IClock{
+    mutable unsigned reads=0;
+    std::uint64_t first=1000,later=2000;
+    std::uint64_t now_ms()const noexcept override{return reads++==0?first:later;}
+};
+static void settings_bound_agent_read_budget(){
+    AgentSettingsDirectory dir;
+    hagemi::app_settings::AppSettingsStore store(dir.root,dir.root/"settings.cfg");
+    auto cfg=hagemi::app_settings::AppSettings::safe_defaults();cfg.ai_features_enabled=true;
+    REQUIRE(store.save(cfg).ok());
+    auto exchange=[](const std::string&,const std::atomic_bool&){return calculation("add",20,22);};
+    ReadBudgetAgentClock partial;
+    SettingsBoundOfflineAgent host(partial,store,exchange,true);
+    REQUIRE(host.reload(10000)==AgentSettingsStatus::Applied);
+    partial.later=10999;REQUIRE(host.settings_current());
+    partial.later=11000;REQUIRE(!host.settings_current());
+    ReadBudgetAgentClock slow;slow.later=11000;
+    SettingsBoundOfflineAgent expired(slow,store,exchange,true);
+    REQUIRE(expired.reload(10000)==AgentSettingsStatus::Rejected&&!expired.settings_current());
+    ReadBudgetAgentClock rollback;rollback.later=999;
+    SettingsBoundOfflineAgent bad(rollback,store,exchange,true);
+    REQUIRE(bad.reload(10000)==AgentSettingsStatus::ClockFault);
+    rollback.later=2000;REQUIRE(bad.reload(10000)==AgentSettingsStatus::ClockFault);
+}
+static void settings_bound_agent_dispatch_expiry(bool explicit_sweep){
+    AgentSettingsDirectory dir;
+    hagemi::app_settings::AppSettingsStore store(dir.root,dir.root/"settings.cfg");
+    auto cfg=hagemi::app_settings::AppSettings::safe_defaults();cfg.ai_features_enabled=true;
+    REQUIRE(store.save(cfg).ok());Clock clock;
+    std::mutex mu;std::condition_variable cv;
+    bool entered=false,release=false,finished=false;
+    std::atomic<unsigned> calls{0};std::atomic_bool cancelled{false};
+    const std::atomic_bool* active=nullptr;
+    {
+        SettingsBoundOfflineAgent host(clock,store,[&](const std::string&,const std::atomic_bool& token){
+            const auto n=++calls;
+            if(n==1){
+                std::unique_lock<std::mutex> lock(mu);active=&token;entered=true;cv.notify_all();
+                REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release;}));
+                cancelled=token.load();active=nullptr;finished=true;cv.notify_all();
+            }
+            return calculation("add",20,22);
+        },true);
+        REQUIRE(host.reload(100)==AgentSettingsStatus::Applied);
+        std::uint64_t seq=0;
+        auto sample=[&]{return AgentHostObservation{++seq,clock.now.load(),context(),AgentFocusClass::OrdinaryUnlocked,true};};
+        auto first=host.submit_command(sample(),"blocked","synthetic");REQUIRE(first);
+        {std::unique_lock<std::mutex> lock(mu);REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return entered;}));}
+        PlannerTicket queued{};
+        if(!explicit_sweep){
+            // latest queued gesture has 1000ms focus freshness, but settings
+            // expire at 1100 independently before the worker can dispatch it.
+            queued=host.submit_command(sample(),"must-not-dispatch","synthetic");REQUIRE(queued);
+        }
+        clock.now=1100;
+        if(explicit_sweep){
+            REQUIRE(!host.tick());
+            std::lock_guard<std::mutex> lock(mu);REQUIRE(active&&active->load());
+        }
+        {std::lock_guard<std::mutex> lock(mu);release=true;}cv.notify_all();
+        {std::unique_lock<std::mutex> lock(mu);REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return finished;}));}
+        if(!explicit_sweep){
+            // Do not call a host method yet; the joined worker itself must
+            // reject the queued dispatch on its clamped absolute budget.
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            REQUIRE(calls.load()==1);
+            REQUIRE(!host.poll(queued,sample()).preview);
+        }
+        REQUIRE(!host.settings_current()&&cancelled.load());
+    }
+    REQUIRE(calls.load()==1);
+}
+int main(){settings_bound_agent_read_budget();settings_bound_agent_channel();settings_bound_agent_dispatch_expiry(false);settings_bound_agent_dispatch_expiry(true);planner_channel_codec();planner_channel_exchange();trusted_agent_shared_rollback();dispatched_agent_keeps_reply_budget();trusted_agent_dispatch_deadline();trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
