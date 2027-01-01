@@ -1,4 +1,4 @@
-#include "async_local_agent.hpp"
+#include "agent_host_adapter.hpp"
 #include <chrono>
 #include <atomic>
 #include <cstdlib>
@@ -521,4 +521,129 @@ static void async_shutdown(){
     }
     REQUIRE(returned);
 }
-int main(){tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+
+static void trusted_agent_host(){
+    Clock clock;
+    std::atomic<unsigned> calls{0};
+    AgentHostAdapter host(clock,[&](const std::string& instruction,const std::atomic_bool&){
+        REQUIRE(instruction=="command"); // no selection, context, or token crosses
+        ++calls;
+        return std::string(R"({"tool":"ascii_case","mode":"upper"})");
+    });
+    std::uint64_t seq=0;
+    auto next=[&]{
+        return AgentHostObservation{++seq,clock.now.load(),context(),AgentFocusClass::OrdinaryUnlocked,true};
+    };
+    auto await=[&](PlannerTicket ticket){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        PlannerPollResult out;
+        do{
+            out=host.poll(ticket,next());
+            if(out.status!=PlannerPollStatus::Waiting)return out;
+            std::this_thread::yield();
+        }while(std::chrono::steady_clock::now()<end);
+        REQUIRE(false);return out;
+    };
+    REQUIRE(!host.submit_command(next(),"command","fixture"));
+    host.set_enabled(true);
+    auto bad=next();bad.focus=AgentFocusClass::Unknown;
+    REQUIRE(!host.submit_command(bad,"command","fixture"));
+    bad=next();bad.focus=AgentFocusClass::Denied;
+    REQUIRE(!host.submit_command(bad,"command","fixture"));
+    bad=next();bad.explicit_agent_permission=false;
+    REQUIRE(!host.submit_command(bad,"command","fixture"));
+    bad=next();bad.sampled_at_ms=0;
+    REQUIRE(!host.submit_command(bad,"command","fixture"));
+    bad=next();++bad.sampled_at_ms;
+    REQUIRE(!host.submit_command(bad,"command","fixture"));
+    REQUIRE(!host.submit_command(bad,"command","fixture")); // sequence replay
+    REQUIRE(calls==0);
+
+    auto ticket=host.submit_command(next(),"command","synthetic");
+    REQUIRE(ticket);
+    REQUIRE(host.confirm(next(),ticket,{}).status==ac::ConsentStatus::TokenInvalid);
+    auto result=await(ticket);
+    REQUIRE(result.status==PlannerPollStatus::Delivered&&result.preview);
+    auto shown=result.preview->proposal.display_plan;
+    REQUIRE(shown.immutable_payload=="SYNTHETIC"&&calls==1);
+    PlannerTicket forged{ticket.instance,ticket.sequence+1};
+    REQUIRE(host.poll(forged,next()).status==PlannerPollStatus::UnknownTicket);
+    REQUIRE(host.confirm(next(),forged,shown).candidate.empty());
+    REQUIRE(host.poll(ticket,next()).status==PlannerPollStatus::AlreadyPolled);
+    auto accepted=host.confirm(next(),ticket,shown);
+    REQUIRE(accepted.status==ac::ConsentStatus::Ok&&accepted.candidate=="SYNTHETIC"&&accepted.context==context());
+    REQUIRE(host.confirm(next(),ticket,shown).candidate.empty());
+
+    ticket=host.submit_command(next(),"command","synthetic");REQUIRE(ticket);
+    result=await(ticket);REQUIRE(result.preview);
+    shown=result.preview->proposal.display_plan;
+    auto tampered=shown;tampered.immutable_payload+="x";
+    REQUIRE(host.confirm(next(),ticket,tampered).status==ac::ConsentStatus::PlanDigestMismatch);
+    REQUIRE(host.confirm(next(),ticket,shown).candidate.empty());
+
+    auto old=host.submit_command(next(),"command","old");REQUIRE(old);
+    result=await(old);REQUIRE(result.preview);auto old_shown=result.preview->proposal.display_plan;
+    ticket=host.submit_command(next(),"command","new");REQUIRE(ticket);
+    REQUIRE(!host.cancel(old));
+    REQUIRE(host.confirm(next(),old,old_shown).candidate.empty());
+    result=await(ticket);REQUIRE(result.preview);
+    REQUIRE(host.confirm(next(),ticket,result.preview->proposal.display_plan).candidate=="NEW");
+
+    ticket=host.submit_command(next(),"command","synthetic");REQUIRE(ticket);
+    result=await(ticket);REQUIRE(result.preview);shown=result.preview->proposal.display_plan;
+    bad=next();bad.context.permission_epoch++;
+    REQUIRE(host.confirm(bad,ticket,shown).candidate.empty());
+    REQUIRE(host.confirm(next(),ticket,shown).candidate.empty());
+
+    ticket=host.submit_command(next(),"command","synthetic");REQUIRE(ticket);
+    result=await(ticket);REQUIRE(result.preview);shown=result.preview->proposal.display_plan;
+    clock.now+=AgentHostAdapter::kObservationBudgetMs;
+    // A fresh late heartbeat must not revive the expired display.
+    REQUIRE(!host.observe(next()));
+    REQUIRE(host.confirm(next(),ticket,shown).candidate.empty());
+
+    ticket=host.submit_command(next(),"command","synthetic");REQUIRE(ticket);
+    result=await(ticket);REQUIRE(result.preview);shown=result.preview->proposal.display_plan;
+    const auto stale=next();
+    host.invalidate(++seq);
+    REQUIRE(host.confirm(stale,ticket,shown).candidate.empty());
+    REQUIRE(host.confirm(next(),ticket,shown).candidate.empty());
+
+    ticket=host.submit_command(next(),"command","synthetic");REQUIRE(ticket);
+    result=await(ticket);REQUIRE(result.preview);shown=result.preview->proposal.display_plan;
+    host.set_enabled(false);
+    host.set_enabled(true);
+    REQUIRE(host.confirm(next(),ticket,shown).candidate.empty());
+
+    ticket=host.submit_command(next(),"command","synthetic");REQUIRE(ticket);
+    result=await(ticket);REQUIRE(result.preview);shown=result.preview->proposal.display_plan;
+    --clock.now;
+    REQUIRE(host.confirm(next(),ticket,shown).status==ac::ConsentStatus::ClockRollback);
+    ++clock.now;
+    REQUIRE(!host.submit_command(next(),"command","synthetic"));
+}
+static void trusted_agent_host_expiry(){
+    Clock clock;
+    std::atomic_bool entered{false},cancelled{false};
+    AgentHostAdapter host(clock,[&](const std::string&,const std::atomic_bool& stop){
+        entered=true;
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!stop.load()&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+        cancelled=stop.load();
+        return calculation("add",20,22);
+    });
+    host.set_enabled(true);
+    auto ticket=host.submit_command({1,1000,context(),AgentFocusClass::OrdinaryUnlocked,true},"command","");
+    REQUIRE(ticket);
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(!entered&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+    REQUIRE(entered);
+    clock.now+=AgentHostAdapter::kObservationBudgetMs;
+    REQUIRE(!host.tick()); // independent from poll
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(!cancelled&&std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+    REQUIRE(cancelled);
+    REQUIRE(host.poll(ticket,{2,clock.now.load(),context(),AgentFocusClass::OrdinaryUnlocked,true}).status==PlannerPollStatus::Revoked);
+}
+
+int main(){trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}

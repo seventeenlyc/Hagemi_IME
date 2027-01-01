@@ -65,3 +65,31 @@ does not extend the original five-second deadline. An independent barrier
 test advances the clock while a cancelled exchange is still blocked and
 waits for the worker's dequeue sample without host polling/cancellation;
 the queued expired exchange must never start.
+
+## Explicit command host adapter (offline)
+
+`AgentHostAdapter` is the backend integration surface for a trusted host,
+not a UI or TSF implementation. Default OFF. A fresh monotonic observation
+must positively classify the desktop/window/field as ordinary and unlocked
+and carry explicit Agent permission and exact session/focus/revision/epoch.
+Unknown, denied, stale, replayed and future samples fail closed. A trusted
+explicit command gesture supplies the instruction and optional selected
+text; only the instruction enters the synthetic planner. A newer command
+retires the earlier one, with no automatic insertion. Fresh observations
+may renew the one-second host evidence only before expiry; they never
+submit a command or confirm a display. The host must deliver focus-loss/
+lock/revocation immediately via invalidate and schedule tick even with no
+poll. Clock rollback poisons the adapter until reconstruction.
+
+Poll requires the current ticket and fresh evidence; only Delivered
+exposes the full local immutable display. A separate genuine confirmation
+gesture supplies that exact display and ticket, along with re-observed
+authority. The adapter serializes approval and one-use consumption without
+exporting a reusable token and returns only a candidate authorization, not
+an insertion. Actual insertion remains the responsibility of a trusted
+host serializing its live authority and gesture; no production hook,
+device, live provider, clipboard, or actual selection collector is added.
+The injected clock must be thread-safe and outlive the joined owner.
+The synthetic tests cover denied/replayed/future evidence, independent
+expiry/cancellation, forged ticket, exact display tampering, permission
+change, focus invalidation, disable/re-enable, rollback and one-use output.
