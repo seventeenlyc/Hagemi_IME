@@ -561,8 +561,8 @@ static void integrated_settings_voice_host(){
     cfg.ai_features_enabled=true;cfg.cloud_calls_enabled=true;cfg.voice_input_enabled=true;cfg.live_companion_enabled=true;
     cfg.provider=hagemi::app_settings::ProviderChoice::GeminiApi;cfg.model_id="models/fixture-asr";
     REQUIRE(store.save(cfg).ok());
-    Clock clock;CaptureFixture device;device.frames.assign(4,{1,2,3,4});
-    HostTransportState transport1,transport2;HostPlaybackState sink1,sink2;
+    Clock clock;CaptureFixture device;device.frames.assign(8,{1,2,3,4});
+    HostTransportState transport1,transport2,transport3;HostPlaybackState sink1,sink2,sink3;
     auto blocked=std::make_shared<BlockingExchange>();
     auto fresh=std::make_shared<Exchange>();
     OfflineVoiceHost off(clock,store,device);
@@ -644,5 +644,39 @@ static void integrated_settings_voice_host(){
     REQUIRE(host.reload(5000)==vs::VoiceStatus::InvalidInput);
     REQUIRE(!host.is_enabled(vs::SessionKind::Asr)&&!host.is_enabled(vs::SessionKind::Live));
     REQUIRE(device.opens==5&&device.closes==5&&fresh->calls==1);
+    // Corruption during actual Live capture must release the shared device
+    // before the next admitted ASR, without requiring a Live poll/tick.
+    cfg.live_companion_enabled=true;REQUIRE(store.save(cfg).ok());
+    REQUIRE(host.reload(5000)==vs::VoiceStatus::Ok);
+    REQUIRE(host.start_live(confirm(vs::SessionKind::Live),"fixture-asr",std::make_unique<HostTransport>(transport3),
+                            std::make_unique<HostPlayback>(sink3),true)==lr::LiveStatus::Ok);
+    transport3.incoming.push_back({0,R"({"setupComplete":{}})"});
+    REQUIRE(host.receive_live_once()==lr::LiveStatus::Ok&&host.begin_live_capture()==vc::CaptureStatus::Ready);
+    REQUIRE(device.opens==6&&device.closes==5);
+    {std::ofstream corrupt(dir.root/"settings.cfg",std::ios::binary|std::ios::trunc);corrupt<<"invalid";}
+    REQUIRE(host.reload(5000)==vs::VoiceStatus::InvalidInput);
+    REQUIRE(device.closes==6&&transport3.closes==1&&host.capture_live_once()==vc::CaptureStatus::Denied);
+    REQUIRE(store.save(cfg).ok()&&host.reload(5000)==vs::VoiceStatus::Ok);
+
+    // Reclaimed arbiter and a separate physical ASR exchange. Expiry alone
+    // (no disk reload or provider callback) signals cooperative cancellation.
+    auto expires=std::make_shared<BlockingExchange>();
+    REQUIRE(host.start_asr(confirm(vs::SessionKind::Asr),"fixture-asr",expires,true)==vc::CaptureStatus::Ready);
+    REQUIRE(host.capture_asr_once()==vc::CaptureStatus::Frame&&host.finish_asr()==BatchStatus::Ok);
+    {
+        std::unique_lock<std::mutex> lock(expires->mu);
+        REQUIRE(expires->cv.wait_for(lock,std::chrono::seconds(3),[&]{return expires->entered;}));
+    }
+    REQUIRE(device.opens==7&&device.closes==7&&!expires->cancellation_requested());
+    clock.now=11001;host.sweep();
+    REQUIRE(expires->cancellation_requested()&&!host.poll_asr()&&!host.is_enabled(vs::SessionKind::Asr));
+    REQUIRE(host.reload(5000)==vs::VoiceStatus::Ok);
+    REQUIRE(host.start_asr(confirm(vs::SessionKind::Asr),"fixture-asr",fresh,true)==vc::CaptureStatus::Denied);
+    REQUIRE(fresh->calls==1);
+    expires->release();wait_bounded([&]{return host.retire_asr();});
+    REQUIRE(expires->cancelled&&!host.poll_asr());
+    REQUIRE(host.start_asr(confirm(vs::SessionKind::Asr),"fixture-asr",fresh,true)==vc::CaptureStatus::Ready);
+    REQUIRE(host.retire_asr()&&device.opens==8&&device.closes==8&&fresh->calls==1);
+
 }
 int main(){integrated_settings_voice_host();settings_revoke_blocked_exchange();shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
