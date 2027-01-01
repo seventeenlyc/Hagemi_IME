@@ -65,7 +65,9 @@ int child_main(const std::wstring& name,DWORD parent_pid){
     }
     // Remain live until authenticated parent closes the failed channel.
     std::string unexpected;
-    REQUIRE(!channel.read(unexpected,5000));
+    wc::ReadStatus status{};
+    REQUIRE(!channel.read(unexpected,5000,&status));
+    REQUIRE(status==wc::ReadStatus::IoFailed||status==wc::ReadStatus::PeerRejected);
     return 0;
 }
 void parent_main(){

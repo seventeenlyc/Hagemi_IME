@@ -779,7 +779,7 @@ struct PlannerTransportState {
     std::vector<std::string> instructions;
     pc::Binding first{},last{};
     unsigned closes=0;
-    bool wrong=false,fail=false,malformed=false,replay=false,cancel_during=false;
+    bool wrong=false,wrong_instance=false,fail=false,malformed=false,replay=false,cancel_during=false;
     std::atomic_bool* cancel_flag=nullptr;
 };
 class PlannerTransportFixture final:public pc::IOfflinePlannerTransport {
@@ -797,6 +797,7 @@ public:
         if(s_.malformed){response="HAGEMI-AGENT-PLAN/1 R 01 1 00";return true;}
         if(s_.replay)b=s_.first;
         if(s_.wrong)++b.sequence;
+        if(s_.wrong_instance)++b.instance;
         const std::string plan=instruction=="forbidden"?R"({"tool":"shell","command":"bad"})":
             R"({"tool":"normalize_ascii_spaces"})";
         return pc::encode(pc::Direction::Reply,b,plan,response);
@@ -830,11 +831,11 @@ static void planner_channel_exchange(){
         pc::OfflinePlannerExchange off(std::make_unique<PlannerTransportFixture>(state));
         REQUIRE(off.exchange("synthetic",cancel).empty()&&state.instructions.empty());
     }
-    for(unsigned mode=0;mode<5;++mode){
+    for(unsigned mode=0;mode<6;++mode){
         PlannerTransportState state;state.cancel_flag=&cancel;
         pc::OfflinePlannerExchange exchange(std::make_unique<PlannerTransportFixture>(state),true);
         REQUIRE(!exchange.exchange("first",cancel).empty());
-        state.wrong=mode==0;state.replay=mode==1;state.malformed=mode==2;state.fail=mode==3;state.cancel_during=mode==4;
+        state.wrong=mode==0;state.replay=mode==1;state.malformed=mode==2;state.fail=mode==3;state.cancel_during=mode==4;state.wrong_instance=mode==5;
         REQUIRE(exchange.exchange("second",cancel).empty()&&state.closes==1);
         cancel.store(false);
         REQUIRE(exchange.exchange("third",cancel).empty()&&state.instructions.size()==2);
