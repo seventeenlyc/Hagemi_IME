@@ -54,3 +54,29 @@ Release.
 `AsyncAsrOwner` wraps the real offline batch coordinator. Without an injected offline exchange it is disabled and starts no worker. An explicit finish request queues a single bounded utterance for the owner's joined thread; the trusted host can poll once without waiting for exchange. A returned candidate requires a fresh underlying consent check, and selection is one shot only after delivery. Cancellation is exact-handle, invalidates pending/results and requests cancellation even during a blocked exchange. A new utterance remains busy until the former exchange finishes returning; late results are discarded, including shutdown. Destruction/join must not run on a key/UI thread and a noncooperative exchange may delay it. No microphone, credential, network, real data, automatic commit or production connection. Hosted tests use blocked synthetic exchanges to prove cancellation and shutdown return while exchange remains blocked, exact stale cancellation refusal, duplicate finish/selection denial and expiry.
 
 The async owner stores an immutable shared session handle allocated before confirmation consumption; the worker's handoff is a nonallocating shared-pointer copy, avoiding an otherwise unobservable string-copy failure after finish admission. A delivered candidate that expires or loses permission releases the outer owner on display/selection retry or a new explicit start. A forged candidate while the stored one is still valid does not clear the real candidate and the host can retry with its exact bytes. A terminal error not yet polled still retains the exact handle until it is collected or explicitly cancelled.
+
+## Offline capture-to-transcript driver
+
+`OfflineAsrCaptureDriver` composes the production-shaped PCM capture lease,
+exact session model and joined offline ASR batch owner. It defaults OFF,
+requires a test-fixture enable and explicit device permission as well as
+the one-use ASR confirmation, and has one utterance per driver lifetime.
+A trusted dedicated backend thread serializes start, pump, finish, poll,
+select, cancel and destruction; no key/UI thread may block on physical
+open/read/close or join. Underlying model invalidation on focus/permission
+loss can occur independently; bounded capture reads and the batch owner
+recheck the exact session. No microphone implementation or remote transport
+is instantiated here; only synthetic injected device and exchange in tests.
+
+Each bounded frame is copied into a transient wiped buffer and passed with
+exact PCM16LE 16k mono metadata and increasing sequence to the batch
+owner. Timeouts do not advance sequence. The device and physical arbiter
+lease are released before the explicit one-shot utterance-end request;
+natural byte/frame exhaustion alone does not send. Empty, revoked or
+faulted capture has no exchange. Poll exposes only an authorized virtual
+candidate, exact selection is one-use, and no actual typing occurs.
+Tests decode the actual generated WAV and compare every PCM byte in order,
+including the full five-second bound. They verify no exchange before end,
+close-before-exchange, timeout, disabled/denied/open/read faults,
+focus-loss during read, empty/cancelled capture and blocked exchange
+cancellation. No live user input, hardware, or credentials.

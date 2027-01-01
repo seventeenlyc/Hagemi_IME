@@ -1,4 +1,5 @@
-#include "async_asr_owner.hpp"
+#include "offline_asr_capture_driver.hpp"
+#include <functional>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -304,4 +305,130 @@ static void async_focus_loss(){
     REQUIRE(completion->status==BatchStatus::Stale&&completion->candidate.text.empty());
     REQUIRE(!owner.poll(h));REQUIRE(!owner.cancel(h));
 }
-int main(){codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
+
+struct CaptureFixture final:vc::ICaptureDevice{
+    std::vector<std::vector<std::uint8_t>> frames;
+    std::function<void()> on_read;
+    unsigned opens=0,reads=0;
+    std::atomic<unsigned> closes{0};
+    bool open_ok=true,timeout_first=false,read_fault=false;
+    bool open()override{++opens;return open_ok;}
+    vc::ReadStatus read(vc::PcmFrame& frame,std::uint32_t wait_ms)override{
+        REQUIRE(wait_ms==vc::kReadWaitMs);
+        const unsigned i=reads++;
+        if(on_read)on_read();
+        if(read_fault)return vc::ReadStatus::Fault;
+        if(timeout_first&&i==0)return vc::ReadStatus::Timeout;
+        const auto index=i-(timeout_first?1u:0u);
+        if(index>=frames.size())return vc::ReadStatus::Timeout;
+        const auto& bytes=frames[index];
+        REQUIRE(bytes.size()<=vc::kFrameCapacity);
+        std::copy(bytes.begin(),bytes.end(),frame.writable_data());
+        REQUIRE(frame.set_size(bytes.size()));
+        return vc::ReadStatus::Frame;
+    }
+    void interrupt()noexcept override{}
+    void close()noexcept override{++closes;}
+};
+struct CaptureCheckingExchange final:IOfflineAudioExchange{
+    CaptureFixture& capture;
+    std::vector<std::uint8_t> expected;
+    std::atomic<unsigned> calls{0};
+    CaptureCheckingExchange(CaptureFixture& c,std::vector<std::uint8_t> bytes)
+        :capture(c),expected(std::move(bytes)){}
+    ph::HttpResponse exchange(const AsrWireRequest& req,const ph::CancelToken& token)override{
+        REQUIRE(!token.is_cancelled()&&capture.closes==1);
+        const auto wav=exact_wav(req);
+        REQUIRE(wav.size()==expected.size()+44&&le(wav,40,4)==expected.size());
+        REQUIRE(std::equal(expected.begin(),expected.end(),wav.begin()+44));
+        ++calls;return transcript_response();
+    }
+};
+static void capture_driver_success(bool exhaust){
+    Clock clock;vs::VoiceSessionModel model(clock);
+    CaptureFixture device;vc::CaptureArbiter arbiter;
+    if(exhaust)device.frames.assign(50,std::vector<std::uint8_t>(3200,0x72));
+    else device.frames={{1,2,3,4},{5,6,7,8,9,10}};
+    device.timeout_first=true;
+    std::vector<std::uint8_t> expected;
+    for(const auto& bytes:device.frames)expected.insert(expected.end(),bytes.begin(),bytes.end());
+    auto exchange=std::make_shared<CaptureCheckingExchange>(device,expected);
+    OfflineAsrCaptureDriver driver(model,device,arbiter,exchange,true);
+    auto confirmation=prepare(model);
+    REQUIRE(driver.start(confirmation,"fixture-asr",true)==vc::CaptureStatus::Ready);
+    REQUIRE(device.opens==1&&driver.pump()==vc::CaptureStatus::Timeout);
+    for(std::size_t i=0;i<device.frames.size();++i)REQUIRE(driver.pump()==vc::CaptureStatus::Frame);
+    REQUIRE(exchange->calls==0&&!driver.poll());
+    if(exhaust){
+        REQUIRE(driver.pump()==vc::CaptureStatus::Exhausted&&device.closes==1);
+        REQUIRE(driver.pump()==vc::CaptureStatus::Exhausted&&exchange->calls==0);
+    }
+    REQUIRE(driver.finish()==BatchStatus::Ok&&device.closes==1);
+    REQUIRE(driver.finish()==BatchStatus::Stale);
+    std::optional<AsrCompletion> completion;
+    wait_bounded([&]{completion=driver.poll();return completion.has_value();});
+    REQUIRE(completion->status==BatchStatus::Ok&&exchange->calls==1);
+    REQUIRE(completion->candidate.text=="合成语音测试"&&!completion->candidate.direct_commit_allowed);
+    REQUIRE(driver.can_display(completion->candidate)&&!driver.poll());
+    std::string text="old";
+    auto forged=completion->candidate;forged.text+="x";
+    REQUIRE(!driver.select(forged,text)&&text.empty());
+    REQUIRE(driver.select(completion->candidate,text)&&text=="合成语音测试");
+    REQUIRE(!driver.select(completion->candidate,text)&&text.empty());
+    driver.cancel();REQUIRE(device.closes==1);
+}
+static void capture_driver_failures(){
+    for(unsigned mode=0;mode<7;++mode){
+        Clock clock;vs::VoiceSessionModel model(clock);
+        CaptureFixture device;vc::CaptureArbiter arbiter;
+        device.frames={{1,2,3,4}};
+        auto exchange=std::make_shared<Exchange>();
+        auto confirmation=prepare(model);
+        device.open_ok=mode!=2;
+        device.read_fault=mode==3;
+        if(mode==4)device.on_read=[&]{model.on_focus_change("other_focus");};
+        OfflineAsrCaptureDriver driver(model,device,arbiter,exchange,mode!=0);
+        const auto started=driver.start(confirmation,"fixture-asr",mode!=1);
+        if(mode<2){
+            REQUIRE(started==vc::CaptureStatus::Denied&&device.opens==0&&device.closes==0);
+        }else if(mode==2){
+            REQUIRE(started==vc::CaptureStatus::Fault&&device.closes==1);
+        }else{
+            REQUIRE(started==vc::CaptureStatus::Ready);
+            if(mode==3)REQUIRE(driver.pump()==vc::CaptureStatus::Fault);
+            if(mode==4)REQUIRE(driver.pump()==vc::CaptureStatus::Cancelled);
+            if(mode==5)REQUIRE(driver.finish()==BatchStatus::Empty);
+            if(mode==6){
+                REQUIRE(driver.pump()==vc::CaptureStatus::Frame);
+                driver.cancel();
+            }
+            REQUIRE(device.closes==1);
+        }
+        REQUIRE(driver.finish()==BatchStatus::Stale&&!driver.poll()&&exchange->calls==0);
+        REQUIRE(driver.start(confirmation,"fixture-asr",true)==vc::CaptureStatus::Denied);
+        driver.cancel();
+        REQUIRE(device.closes==(mode<2?0u:1u));
+    }
+}
+static void capture_driver_cancel_exchange(){
+    Clock clock;vs::VoiceSessionModel model(clock);
+    CaptureFixture device;vc::CaptureArbiter arbiter;
+    device.frames={{1,2,3,4}};
+    auto exchange=std::make_shared<BlockingExchange>();
+    {
+        OfflineAsrCaptureDriver driver(model,device,arbiter,exchange,true);
+        REQUIRE(driver.start(prepare(model),"fixture-asr",true)==vc::CaptureStatus::Ready);
+        REQUIRE(driver.pump()==vc::CaptureStatus::Frame);
+        REQUIRE(driver.finish()==BatchStatus::Ok);
+        {
+            std::unique_lock<std::mutex> lock(exchange->mu);
+            REQUIRE(exchange->cv.wait_for(lock,std::chrono::seconds(3),[&]{return exchange->entered;}));
+        }
+        REQUIRE(device.closes==1&&!driver.poll());
+        driver.cancel();REQUIRE(!driver.poll());
+        exchange->release();
+    }
+    REQUIRE(exchange->cancelled&&device.closes==1);
+}
+
+int main(){capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
