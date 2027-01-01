@@ -1,4 +1,5 @@
 #include "offline_asr_capture_driver.hpp"
+#include "live_runtime/offline_live_capture_driver.hpp"
 #include <functional>
 #include <chrono>
 #include <condition_variable>
@@ -431,4 +432,50 @@ static void capture_driver_cancel_exchange(){
     REQUIRE(exchange->cancelled&&device.closes==1);
 }
 
-int main(){capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
+static void shared_asr_live_arbiter(){
+    namespace lr=hagemi::live_runtime;
+    Clock clock;vs::VoiceSessionModel asr(clock),live(clock);
+    CaptureFixture asr_device,live_device;vc::CaptureArbiter arbiter;
+    asr_device.frames={{1,2,3,4}};live_device.frames={{5,6,7,8}};
+    auto exchange=std::make_shared<BlockingExchange>();
+    OfflineAsrCaptureDriver driver(asr,asr_device,arbiter,exchange,true);
+    REQUIRE(driver.start(prepare(asr),"fixture-asr",true)==vc::CaptureStatus::Ready);
+    auto begin_live=[&](lr::OfflineLiveSession& s,vs::SessionHandle& h,std::string& wire){
+        vs::SessionConfig cfg;cfg.kind=vs::SessionKind::Live;cfg.locale="zh-CN";
+        cfg.max_duration_ms=20000;cfg.max_frames=128;
+        vs::HostContext ctx;ctx.session_id="fixture-live";ctx.focus_id="fixture_live_focus";
+        ctx.permission_epoch=1;ctx.revision=1;ctx.live_permission_granted=true;
+        REQUIRE(live.configure(cfg)==vs::VoiceStatus::Ok);
+        live.set_enabled(vs::SessionKind::Live,true);
+        REQUIRE(live.update_host_context(ctx)==vs::VoiceStatus::Ok);
+        vs::SessionConfirmation c;REQUIRE(live.request_confirmation(vs::SessionKind::Live,c)==vs::VoiceStatus::Ok);
+        REQUIRE(s.start(c,"fixture-live",h,wire)==lr::LiveStatus::Ok);
+        REQUIRE(s.server_message(h,0,R"({"setupComplete":{}})")==lr::LiveStatus::Ok);
+    };
+    lr::OfflineLiveSession s(live,true);vs::SessionHandle h;std::string wire;
+    begin_live(s,h,wire);
+    {
+        lr::OfflineLiveCaptureDriver blocked(s,live,h,live_device,arbiter,true);
+        REQUIRE(blocked.start(wire,true)==vc::CaptureStatus::Denied&&wire.empty());
+        REQUIRE(live_device.opens==0&&asr_device.closes==0);
+    }
+    REQUIRE(s.transport_closed(h)==lr::LiveStatus::Closed);
+    REQUIRE(driver.pump()==vc::CaptureStatus::Frame);
+    REQUIRE(driver.finish()==BatchStatus::Ok);
+    {
+        std::unique_lock<std::mutex> lock(exchange->mu);
+        REQUIRE(exchange->cv.wait_for(lock,std::chrono::seconds(3),[&]{return exchange->entered;}));
+    }
+    REQUIRE(asr_device.closes==1);
+    begin_live(s,h,wire); // independently confirmed again
+    {
+        lr::OfflineLiveCaptureDriver allowed(s,live,h,live_device,arbiter,true);
+        REQUIRE(allowed.start(wire,true)==vc::CaptureStatus::Ready&&live_device.opens==1);
+        REQUIRE(allowed.pump(wire)==vc::CaptureStatus::Frame);
+        REQUIRE(nlohmann::json::parse(wire)["realtimeInput"]["audio"]["data"]=="BQYHCA==");
+        REQUIRE(allowed.finish(wire)==lr::LiveStatus::Ok&&live_device.closes==1);
+    }
+    REQUIRE(!driver.poll()&&s.phase()==lr::LivePhase::Receiving);
+    driver.cancel();exchange->release();
+}
+int main(){shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}

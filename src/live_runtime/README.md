@@ -74,3 +74,25 @@ NUL, partial-message timeout and stale retagging.
 `OfflinePlaybackDriver` consumes only exact session-bound playback tickets from the existing queue. The trusted backend timer calls it even without new transport traffic. It admits no work without an explicit uniquely owned synthetic sink; the sink must be nonblocking, copy bounded PCM and release bytes on completion. The driver rechecks authority before and after every sink admission/progress operation; only actual sink completion is acknowledged. Interruption, focus/lock/expiry, transport closure and sink fault discard owned PCM and call abort; an old driver may close only its own exact session. Queue/drain rules remain in OfflineLiveSession. Tests drive real wire audio bytes to a fake sink, validate FIFO completion, interrupt before and during begin/poll, reject delayed old owner and close on fault. This does not open an audio device or prove physical interruption; actual device consent, adapter and measured stop latency remain separate gates.
 
 The serialized backend owner must prohibit sink callbacks from re-entering that same driver's `tick` or `close`. This is an explicit offline adapter contract, not a general reentrant API. Regressions now distinguish two different PCM chunks in FIFO order and inject an exception from progress polling after a real synthetic sink admission; the exact session closes and pending audio is discarded.
+
+## Offline capture-to-wire turn
+
+`OfflineLiveCaptureDriver` binds one already confirmed, freshly setup-complete
+Live session to a one-shot `PcmCaptureLease` on a serialized backend owner.
+Default OFF; requires explicit isolated fixture enable and device permission.
+It emits only the existing activity-start, exact bounded PCM16LE frame and
+explicit activity-end wire messages. Timeouts and natural exhaustion emit
+nothing. The five-second capture cap is separate from the Live receive budget;
+the session still enforces its own duration/frame consent. The device and
+shared ASR/Live arbiter are released before activity-end. A successful
+capture leaves the exact receiving session available for existing playback;
+failure/revocation closes only its own active capture session. The trusted
+offline caller owns wire delivery and must never replay frames after revoke;
+this is one fresh turn, not automatic conversational microphone reopen.
+Tests cover real synthetic frame encoding, full cap and timeout, cancellation,
+failure and capture-to-wire-to-validated playback. A shared-arbiter integration
+test in the ASR suite exercises independent confirmed ASR/Live sessions:
+Live cannot open during ASR capture but can while the ASR exchange remains
+physically blocked after explicit finish. No microphone, speaker, socket or
+cloud provider is activated. Hardware consent and adapter latency remain
+unverified.
