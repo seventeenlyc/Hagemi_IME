@@ -142,6 +142,12 @@ public:
         }catch(...){close();return LiveStatus::Rejected;}
     }
 
+    // Authorization-only sweep: no sink begin/poll on unrelated host calls.
+    bool expire_if_stale(){
+        try{if(current())return false;}catch(...){}
+        close();return true;
+    }
+
     PlaybackProgress tick(){
         try{
             if(!current()){close();return PlaybackProgress::Closed;}

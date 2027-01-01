@@ -80,3 +80,21 @@ including the full five-second bound. They verify no exchange before end,
 close-before-exchange, timeout, disabled/denied/open/read faults,
 focus-loss during read, empty/cancelled capture and blocked exchange
 cancellation. No live user input, hardware, or credentials.
+
+### Combined offline voice host
+`OfflineVoiceHost` owns the isolated read-only `OfflineVoiceSettingsSource`,
+one shared capture arbiter, the existing ASR capture/batch adapter and Live
+host. It is disabled unless explicitly constructed for an offline fixture;
+only explicit configuration reload, trusted host context and separate exact
+one-use confirmation/device consent can start either channel. No system
+settings path is discovered, no real cloud/device implementation is supplied.
+All operations are serialized on one backend owner and the clock, store and
+device outlive it. Use `sweep()` while idle for authorization expiry; normal
+Live playback is driven explicitly via `tick_live()`, not by unrelated
+confirmation calls. Reload/revoke invalidates old authorization first,
+signals cooperative ASR cancellation, releases capture and closes Live
+(including pending synthetic playback). An old ASR worker may remain alive
+until its test exchange returns; no second physical ASR exchange can begin
+while it drains. `retire_asr()` returns false until the cancelled worker can
+be joined; explicit user gestures are required for a new session. Destruction
+joins the worker and must never run on a key/UI thread.
