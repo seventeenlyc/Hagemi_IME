@@ -14,6 +14,15 @@ namespace hagemi::agent_runtime {
 // the host selection, authority or approval token. They must not reenter the
 // owner and must return on shutdown/cancellation in bounded time. No remote
 // implementation or credentials are supplied by this module.
+enum class PlannerPollStatus {
+    Waiting, Delivered, Rejected, Fault, Expired, ClockRollback,
+    Cancelled, Revoked, Superseded, AlreadyPolled, UnknownTicket
+};
+struct PlannerPollResult {
+    PlannerPollStatus status=PlannerPollStatus::UnknownTicket;
+    std::optional<AgentPreview> preview;
+};
+
 class AsyncLocalAgent final {
 public:
     using Exchange=std::function<std::string(const std::string&,const std::atomic_bool&)>;
@@ -55,7 +64,7 @@ public:
     // exchange, never waits for a callback on the host thread.
     PlannerTicket submit(const std::string& instruction){
         std::lock_guard<std::mutex> lock(mu_);
-        retire_locked();
+        retire_locked(PlannerPollStatus::Superseded);
         try{
             const auto ticket=runtime_.begin_plan_request();
             if(!ticket)return {};
@@ -72,23 +81,42 @@ public:
     bool cancel(PlannerTicket ticket){
         std::lock_guard<std::mutex> lock(mu_);
         if(!same(ticket,latest_))return false;
-        retire_locked();return true;
+        retire_locked(PlannerPollStatus::Cancelled);return true;
     }
     // A caller can retrieve only the exact latest reply, once. No preview
     // or approval is created on the worker. An expired request is cancelled
     // even if its physical callback is still blocked.
-    std::optional<AgentPreview> poll(PlannerTicket ticket){
+    PlannerPollResult poll_status(PlannerTicket ticket){
         std::lock_guard<std::mutex> lock(mu_);
-        if(!same(ticket,latest_))return {};
-        if(!runtime_.planner_request_live(ticket)){retire_locked();return {};}
-        if(!ready_)return {};
-        std::string plan=std::move(*ready_);
+        if(!same(ticket,latest_))
+            return {same(ticket,terminal_ticket_)?terminal_status_:PlannerPollStatus::UnknownTicket,{}};
+        const auto state=runtime_.planner_request_state(ticket);
+        if(state!=PlannerRequestState::Live){
+            const auto status=terminal_for(state);
+            retire_locked(status);return {status,{}};
+        }
+        if(!ready_)return {PlannerPollStatus::Waiting,{}};
+        auto reply=std::move(*ready_);
         ready_.reset();latest_={};
+        terminal_ticket_=ticket;
+        terminal_status_=PlannerPollStatus::Fault; // fail closed before preview
         try{
-            auto value=runtime_.preview_reply(ticket,plan);
-            wipe(plan);
-            return value;
-        }catch(...){wipe(plan);runtime_.invalidate();return {};}
+            auto value=runtime_.preview_reply(ticket,reply.plan);
+            wipe(reply.plan);
+            auto status=PlannerPollStatus::Rejected;
+            if(value.proposal.status==ac::ConsentStatus::ClockRollback)status=PlannerPollStatus::ClockRollback;
+            else if(value.proposal.status==ac::ConsentStatus::Expired)status=PlannerPollStatus::Expired;
+            else if(reply.fault)status=PlannerPollStatus::Fault;
+            else if(value.tool_status==ToolStatus::Ok&&value.proposal.status==ac::ConsentStatus::Ok)
+                status=PlannerPollStatus::Delivered;
+            terminal_status_=status==PlannerPollStatus::Delivered?PlannerPollStatus::AlreadyPolled:status;
+            return {status,std::move(value)};
+        }catch(...){wipe(reply.plan);runtime_.invalidate();return {PlannerPollStatus::Fault,{}};}
+    }
+    // Compatibility for the original offline callers. New hosts must use
+    // poll_status: all statuses other than Waiting are terminal.
+    std::optional<AgentPreview> poll(PlannerTicket ticket){
+        return poll_status(ticket).preview;
     }
     ac::ApprovalResult approve(const ac::DisplayPlan& shown){
         std::lock_guard<std::mutex> lock(mu_);
@@ -108,6 +136,12 @@ private:
         std::string instruction;
         std::shared_ptr<std::atomic_bool> cancelled;
     };
+    struct Reply{std::string plan;bool fault=false;};
+    static PlannerPollStatus terminal_for(PlannerRequestState state) noexcept {
+        if(state==PlannerRequestState::Expired)return PlannerPollStatus::Expired;
+        if(state==PlannerRequestState::ClockRollback)return PlannerPollStatus::ClockRollback;
+        return PlannerPollStatus::Revoked;
+    }
     static bool same(PlannerTicket a,PlannerTicket b) noexcept {
         return a&&b&&a.instance==b.instance&&a.sequence==b.sequence;
     }
@@ -116,11 +150,14 @@ private:
         for(std::size_t i=0;i<text.size();++i)p[i]=0;
         text.clear();
     }
-    void retire_locked(){
+    void retire_locked(PlannerPollStatus status=PlannerPollStatus::Revoked){
         if(active_)active_->store(true);
         if(pending_){pending_->cancelled->store(true);wipe(pending_->instruction);pending_.reset();}
-        if(ready_){wipe(*ready_);ready_.reset();}
-        if(latest_)runtime_.cancel_plan_request(latest_);
+        if(ready_){wipe(ready_->plan);ready_.reset();}
+        if(latest_){
+            runtime_.cancel_plan_request(latest_);
+            terminal_ticket_=latest_;terminal_status_=status;
+        }
         latest_={};
     }
     void run(){
@@ -129,25 +166,27 @@ private:
             cv_.wait(lock,[this]{return stopping_||pending_.has_value();});
             if(stopping_)return;
             Job job=std::move(*pending_);pending_.reset();
-            if(!same(job.ticket,latest_)||!runtime_.planner_request_live(job.ticket)){
-                wipe(job.instruction);
-                if(same(job.ticket,latest_))retire_locked();
-                continue;
+            if(!same(job.ticket,latest_)){wipe(job.instruction);continue;}
+            const auto before=runtime_.planner_request_state(job.ticket);
+            if(before!=PlannerRequestState::Live){
+                wipe(job.instruction);retire_locked(terminal_for(before));continue;
             }
             active_=job.cancelled;
             lock.unlock();
-            std::string plan;
-            try{plan=exchange_(job.instruction,*job.cancelled);}
-            catch(...){plan.clear();}
+            Reply reply;
+            try{reply.plan=exchange_(job.instruction,*job.cancelled);}
+            catch(...){reply.plan.clear();reply.fault=true;}
             wipe(job.instruction);
             lock.lock();
             active_.reset();
-            if(!stopping_&&!job.cancelled->load()&&same(job.ticket,latest_)&&
-               runtime_.planner_request_live(job.ticket)){
-                if(plan.size()>kMaxPlanBytes)wipe(plan);
-                ready_.emplace(std::move(plan));
+            if(!stopping_&&!job.cancelled->load()&&same(job.ticket,latest_)){
+                const auto after=runtime_.planner_request_state(job.ticket);
+                if(after==PlannerRequestState::Live){
+                    if(reply.plan.size()>kMaxPlanBytes)wipe(reply.plan);
+                    ready_.emplace(std::move(reply));
+                }else retire_locked(terminal_for(after));
             }else if(same(job.ticket,latest_))retire_locked();
-            wipe(plan);
+            wipe(reply.plan);
         }
     }
     std::mutex mu_;
@@ -155,10 +194,11 @@ private:
     LocalAgentRuntime runtime_;
     const Exchange exchange_;
     bool stopping_=false;
-    PlannerTicket latest_;
+    PlannerTicket latest_,terminal_ticket_;
+    PlannerPollStatus terminal_status_=PlannerPollStatus::UnknownTicket;
     std::optional<Job> pending_;
     std::shared_ptr<std::atomic_bool> active_;
-    std::optional<std::string> ready_;
+    std::optional<Reply> ready_;
     std::thread worker_;
 };
 } // namespace hagemi::agent_runtime

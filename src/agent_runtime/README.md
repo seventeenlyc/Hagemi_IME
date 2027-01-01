@@ -49,3 +49,19 @@ The host admits a planner request explicitly with `begin_plan_request()` and ret
 ## Joined offline planner owner
 
 `AsyncLocalAgent` encapsulates the runtime with one physical worker and one latest pending job. An injected cooperative synthetic callback receives only a bounded explicit instruction (512 UTF-8 bytes), never the host selection, ticket, authority, or consent. No network implementation is supplied. Submit replaces prior work and consent; cancel is exact-ticket, and context publication/invalidation or disable retires outstanding jobs and signals active cancellation. `planner_request_live` checks the original deadline before dispatch, on completion and at host poll without extending it. The host polls the exact ticket once and only then obtains an ordinary local preview; approval and exact one-use consumption remain separate user-gesture operations. A context publication conservatively revokes even an identical re-publication; do not use as heartbeat. The callback executes outside the owner lock, must not reenter the owner, and must return cooperatively in bounded time (destruction joins; it cannot forcibly stop an arbitrary callback). Result is bounded before publication, strings best-effort wiped, and no automatic commit, user data source, live model, or TSF/UI integration is included. Tests exercise a blocked physical callback, replacement of queued work, exact cancel, deadline/disable/context rejection, exception/oversize replies, recovery, one-use selection approval and cooperative shutdown.
+
+### Terminal polling contract
+
+New hosts use `poll_status(ticket)`: only `Waiting` permits further
+polling. `Delivered` returns one exact preview; repeated reads report
+`AlreadyPolled` without a preview. `Rejected`, `Fault`, `Expired`,
+`ClockRollback`, `Cancelled`, `Revoked`, `Superseded`, and
+`UnknownTicket` are terminal. Rejected/fault replies may contain a
+non-authorizing diagnostic preview; only Delivered can supply a display
+plan. Exactly one most recent terminal ticket/status is retained without
+candidate data; older/foreign tickets become UnknownTicket. The older
+optional poll is compatibility-only. Terminal history is not consent and
+does not extend the original five-second deadline. An independent barrier
+test advances the clock while a cancelled exchange is still blocked and
+waits for the worker's dequeue sample without host polling/cancellation;
+the queued expired exchange must never start.

@@ -289,7 +289,12 @@ static void async_owner(){
     auto latest=owner.submit("upper");
     REQUIRE(replaced&&latest);
     REQUIRE(!owner.cancel(first)&&!owner.cancel(replaced));
-    REQUIRE(!owner.poll(first)&&!owner.poll(replaced)&&!owner.poll(latest));
+    REQUIRE(owner.poll_status(first).status==PlannerPollStatus::UnknownTicket);
+    REQUIRE(owner.poll_status(replaced).status==PlannerPollStatus::Superseded);
+    REQUIRE(owner.poll_status(latest).status==PlannerPollStatus::Waiting);
+    auto forged=latest;forged.instance^=1;
+    REQUIRE(owner.poll_status(forged).status==PlannerPollStatus::UnknownTicket);
+    REQUIRE(!owner.cancel(forged));
     {
         std::lock_guard<std::mutex> lock(mu);release=true;
     }
@@ -308,7 +313,8 @@ static void async_owner(){
     }
     REQUIRE(first_cancelled&&preview.proposal.status==ac::ConsentStatus::Ok);
     REQUIRE(preview.proposal.display_plan.immutable_payload=="FIXTURE");
-    REQUIRE(!owner.poll(latest));
+    auto repeated=owner.poll_status(latest);
+    REQUIRE(repeated.status==PlannerPollStatus::AlreadyPolled&&!repeated.preview);
     auto approval=owner.approve(preview.proposal.display_plan);
     REQUIRE(approval.status==ac::ConsentStatus::Ok);
     REQUIRE(owner.consume(approval.token,"FIXTURE").candidate=="FIXTURE");
@@ -327,17 +333,19 @@ static void async_owner(){
     // Latest ready/active reply cannot cross context or disable.
     auto pending=owner.submit("offline");REQUIRE(pending);
     REQUIRE(owner.publish_host(context(),"changed")==ac::ConsentStatus::Ok);
-    REQUIRE(!owner.poll(pending));
+    REQUIRE(owner.poll_status(pending).status==PlannerPollStatus::Revoked);
     pending=owner.submit("offline");REQUIRE(pending);
     owner.set_enabled(false);
-    REQUIRE(!owner.poll(pending)&&!owner.submit("offline"));
+    REQUIRE(owner.poll_status(pending).status==PlannerPollStatus::Revoked&&!owner.submit("offline"));
     owner.set_enabled(true);
     REQUIRE(owner.publish_host(context(),"fixture")==ac::ConsentStatus::Ok);
     pending=owner.submit("offline");REQUIRE(pending);
-    REQUIRE(owner.cancel(pending)&&!owner.cancel(pending)&&!owner.poll(pending));
+    REQUIRE(owner.cancel(pending)&&!owner.cancel(pending));
+    REQUIRE(owner.poll_status(pending).status==PlannerPollStatus::Cancelled);
+    REQUIRE(owner.poll_status(pending).status==PlannerPollStatus::Cancelled);
     pending=owner.submit("offline");REQUIRE(pending);
     clock.now+=LocalAgentRuntime::kPlannerReplyBudgetMs;
-    REQUIRE(!owner.poll(pending)&&!owner.cancel(pending));
+    REQUIRE(owner.poll_status(pending).status==PlannerPollStatus::Expired&&!owner.cancel(pending));
     auto recovery=owner.submit("offline");REQUIRE(recovery);
     REQUIRE(await_reply(recovery).proposal.status==ac::ConsentStatus::Ok);
 }
@@ -391,6 +399,112 @@ static void async_inflight_revocation(){
     }
     REQUIRE(!owner.poll(queued)&&!owner.poll(active)&&!owner.poll(newest));
 }
+struct DispatchClock final:ac::IClock{
+    std::atomic<std::uint64_t> now{1000};
+    mutable std::atomic<unsigned> samples{0};
+    std::uint64_t now_ms()const noexcept override {
+        ++samples;return now.load();
+    }
+};
+static void async_dispatch_expiry_without_poll(){
+    DispatchClock clock;
+    std::mutex mu;std::condition_variable cv;
+    bool release=false;
+    std::atomic<unsigned> calls{0};
+    AsyncLocalAgent owner(clock,[&](const std::string& text,const std::atomic_bool&){
+        ++calls;
+        if(text=="first"){
+            std::unique_lock<std::mutex> lock(mu);cv.notify_all();
+            REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release;}));
+        }
+        return calculation("add",20,22);
+    });
+    owner.set_enabled(true);REQUIRE(owner.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto first=owner.submit("first");REQUIRE(first);
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return calls.load()==1;}));
+    }
+    auto queued=owner.submit("expired-before-dispatch");REQUIRE(queued);
+    const auto before=clock.samples.load();
+    clock.now+=LocalAgentRuntime::kPlannerReplyBudgetMs;
+    {
+        std::lock_guard<std::mutex> lock(mu);release=true;
+    }
+    cv.notify_all();
+    // No host poll, cancel, publication, or new submit after clock advance.
+    // The cancelled first exchange returns and the worker alone samples the
+    // queued ticket at dequeue. The owner lock serializes subsequent readback.
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(clock.samples.load()==before&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+    REQUIRE(clock.samples.load()>before);
+    auto out=owner.poll_status(queued);
+    REQUIRE(out.status==PlannerPollStatus::Expired&&!out.preview);
+    REQUIRE(calls==1);
+    REQUIRE(owner.poll_status(queued).status==PlannerPollStatus::Expired);
+}
+static void async_poll_terminals(){
+    Clock clock;
+    AsyncLocalAgent owner(clock,[](const std::string& text,const std::atomic_bool&){
+        if(text=="throw")throw std::runtime_error("fixture");
+        if(text=="reject")return std::string("{}");
+        return calculation("add",20,22);
+    });
+    owner.set_enabled(true);REQUIRE(owner.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto await=[&](PlannerTicket ticket){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        PlannerPollResult result;
+        do{
+            result=owner.poll_status(ticket);
+            if(result.status!=PlannerPollStatus::Waiting)return result;
+            std::this_thread::yield();
+        }while(std::chrono::steady_clock::now()<end);
+        REQUIRE(false);return result;
+    };
+    auto rejected=owner.submit("reject");REQUIRE(rejected);
+    auto result=await(rejected);
+    REQUIRE(result.status==PlannerPollStatus::Rejected&&result.preview&&result.preview->proposal.display_plan.proposal_id.empty());
+    REQUIRE(owner.poll_status(rejected).status==PlannerPollStatus::Rejected&&!owner.poll_status(rejected).preview);
+    auto faulty=owner.submit("throw");REQUIRE(faulty);
+    result=await(faulty);
+    REQUIRE(result.status==PlannerPollStatus::Fault&&result.preview&&result.preview->proposal.display_plan.proposal_id.empty());
+    REQUIRE(owner.poll_status(faulty).status==PlannerPollStatus::Fault&&!owner.poll_status(faulty).preview);
+    auto good=owner.submit("good");REQUIRE(good);
+    result=await(good);
+    REQUIRE(result.status==PlannerPollStatus::Delivered&&result.preview);
+    auto shown=result.preview->proposal.display_plan;
+    REQUIRE(shown.immutable_payload=="42");
+    REQUIRE(owner.poll_status(good).status==PlannerPollStatus::AlreadyPolled&&!owner.poll_status(good).preview);
+    auto token=owner.approve(shown);
+    REQUIRE(token.status==ac::ConsentStatus::Ok&&owner.consume(token.token,"42").candidate=="42");
+    REQUIRE(owner.consume(token.token,"42").candidate.empty());
+    REQUIRE(owner.poll_status(rejected).status==PlannerPollStatus::UnknownTicket);
+}
+static void async_clock_rollback_terminal(){
+    Clock clock;
+    std::mutex mu;std::condition_variable cv;
+    bool entered=false,release=false;
+    AsyncLocalAgent owner(clock,[&](const std::string&,const std::atomic_bool&){
+        std::unique_lock<std::mutex> lock(mu);entered=true;cv.notify_all();
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release;}));
+        return calculation("add",20,22);
+    });
+    owner.set_enabled(true);REQUIRE(owner.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto ticket=owner.submit("blocked-rollback");REQUIRE(ticket);
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return entered;}));
+    }
+    --clock.now;
+    auto out=owner.poll_status(ticket);
+    REQUIRE(out.status==PlannerPollStatus::ClockRollback&&!out.preview);
+    REQUIRE(owner.poll_status(ticket).status==PlannerPollStatus::ClockRollback);
+    REQUIRE(!owner.submit("must-republish"));
+    {
+        std::lock_guard<std::mutex> lock(mu);release=true;
+    }
+    cv.notify_all();
+}
 static void async_shutdown(){
     Clock clock;std::atomic_bool entered{false},returned{false};
     {
@@ -407,4 +521,4 @@ static void async_shutdown(){
     }
     REQUIRE(returned);
 }
-int main(){tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+int main(){tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
