@@ -112,8 +112,16 @@ generation is not itself a feature grant. Explicit host focus, gesture,
 consent, device permission and provider/model checks remain mandatory.
 The common clock has one sticky monotonic high-water mark.
 
-The host backend must serialize all calls and schedule `sweep()` even without
-input/audio; it does not play audio. Agent's independent timer additionally
+The default deterministic fixture mode requires the host backend to schedule
+`sweep()` even without input/audio; it does not play audio. Optional
+`AggregateExpiryMode::IndependentIdleTimer` starts a joined nominal 25 ms
+idle cleanup thread only for an explicitly enabled isolated owner. The owner
+serializes public operations, reload, revoke and timer cleanup with one mutex.
+Only thread-compatible synthetic adapters may be used in this mode: their
+operations/close may run on different threads, never concurrently, and they
+must not re-enter the owner or wait on its public methods. This is idle
+expiry, not hard real-time interruption of synchronous device/Live calls.
+Agent's independent timer additionally
 cancels an expired in-flight planner without a host poll. Cooperative
 cancellation/drain is unchanged. Neither adapter can be independently reloaded
 through this owner. This does not bind a separate-process association Worker,
@@ -138,3 +146,8 @@ candidate and one-use selection path is tested with synthetic pinyin;
 a file replacement after the read proves the third consumer does not
 reread disk. This remains an in-process offline fixture, not an
 authenticated cross-process generation protocol or production TSF entry.
+
+In independent aggregate idle mode the actual blocked ASR exchange receives
+cooperative cancellation and a simultaneous Live capture closes without any
+caller sweep or poll; the retired physical exchange is retained until drain.
+The same timer rejects a clock rollback and releases active synthetic capture.

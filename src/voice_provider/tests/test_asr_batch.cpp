@@ -881,4 +881,66 @@ static void shared_association_generation(){
     host.revoke();REQUIRE(!host.association_enabled());
 }
 
-int main(){shared_association_generation();shared_agent_voice_generation();integrated_settings_voice_host();settings_revoke_blocked_exchange();shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
+// The independent aggregate idle path cancels a blocked ASR callback and
+// closes a separately active Live capture without any host input or sweep.
+static void shared_aggregate_idle_expiry(){
+    namespace ar=hagemi::agent_runtime;
+    namespace ab=hagemi::ai_backend;
+    HostSettingsDirectory dir;
+    hagemi::app_settings::AppSettingsStore store(dir.root,dir.root/"settings.cfg");
+    auto cfg=hagemi::app_settings::AppSettings::safe_defaults();
+    cfg.ai_features_enabled=true;cfg.cloud_calls_enabled=true;
+    cfg.voice_input_enabled=true;cfg.live_companion_enabled=true;
+    cfg.provider=hagemi::app_settings::ProviderChoice::GeminiApi;cfg.model_id="fixture-asr";
+    REQUIRE(store.save(cfg).ok());
+    struct Clock final:ar::ac::IClock{
+        std::atomic<std::uint64_t> now{1000};
+        std::uint64_t now_ms()const noexcept override{return now.load();}
+    } clock;
+    CaptureFixture device;device.frames.assign(4,{1,2,3,4});
+    HostTransportState transport;HostPlaybackState sink;
+    auto blocked=std::make_shared<BlockingExchange>();
+    ab::OfflineAgentVoiceOwner host(clock,store,device,{},true,{},
+                                    ab::AggregateExpiryMode::IndependentIdleTimer);
+    REQUIRE(host.reload(100).generation==1);
+    vs::SessionConfig asr;asr.kind=vs::SessionKind::Asr;asr.locale="zh-CN";
+    asr.max_frames=128;asr.max_duration_ms=10000;
+    auto live=asr;live.kind=vs::SessionKind::Live;
+    vs::HostContext ctx;ctx.session_id="fixture";ctx.focus_id="fixture_focus";
+    ctx.permission_epoch=1;ctx.revision=1;ctx.asr_permission_granted=true;ctx.live_permission_granted=true;
+    REQUIRE(host.configure_voice(asr)==vs::VoiceStatus::Ok&&host.configure_voice(live)==vs::VoiceStatus::Ok);
+    REQUIRE(host.update_voice_context(ctx)==vs::VoiceStatus::Ok);
+    vs::SessionConfirmation a,l;
+    REQUIRE(host.confirm_voice(vs::SessionKind::Asr,a)==vs::VoiceStatus::Ok);
+    REQUIRE(host.start_asr(a,"fixture-asr",blocked,true)==vc::CaptureStatus::Ready);
+    REQUIRE(host.capture_asr_once()==vc::CaptureStatus::Frame&&host.finish_asr()==BatchStatus::Ok);
+    {std::unique_lock<std::mutex> lock(blocked->mu);
+        REQUIRE(blocked->cv.wait_for(lock,std::chrono::seconds(3),[&]{return blocked->entered;}));}
+    REQUIRE(host.confirm_voice(vs::SessionKind::Live,l)==vs::VoiceStatus::Ok);
+    REQUIRE(host.start_live(l,"fixture-asr",std::make_unique<HostTransport>(transport),
+                            std::make_unique<HostPlayback>(sink),true)==lr::LiveStatus::Ok);
+    transport.incoming.push_back({0,R"({"setupComplete":{}})"});
+    REQUIRE(host.receive_live_once()==lr::LiveStatus::Ok&&host.begin_live_capture()==vc::CaptureStatus::Ready);
+    REQUIRE(device.opens==2&&device.closes==1&&!blocked->cancellation_requested());
+    clock.now=1100;
+    // Only the real cancellable token and the synthetic capture's atomic
+    // close count are observed here; no host method can cause the expiry.
+    wait_bounded([&]{return blocked->cancellation_requested()&&device.closes==2;});
+    REQUIRE(host.generation()==0&&transport.closes==1&&!host.poll_asr());
+    REQUIRE(host.capture_live_once()==vc::CaptureStatus::Denied);
+    clock.now=1101;REQUIRE(host.reload(100).generation==2);
+    // The old physical exchange remains owned, even after fresh settings.
+    vs::SessionConfirmation next;
+    REQUIRE(host.confirm_voice(vs::SessionKind::Asr,next)==vs::VoiceStatus::Ok);
+    auto fresh=std::make_shared<Exchange>();
+    REQUIRE(host.start_asr(next,"fixture-asr",fresh,true)==vc::CaptureStatus::Denied);
+    blocked->release();wait_bounded([&]{return host.retire_asr();});
+    REQUIRE(blocked->cancelled&&!host.poll_asr()&&device.closes==2);
+    REQUIRE(host.start_asr(next,"fixture-asr",fresh,true)==vc::CaptureStatus::Ready);
+    // Clock rollback also retires an active capture without a caller tick.
+    clock.now=1100;wait_bounded([&]{return device.closes==3;});
+    REQUIRE(host.generation()==0);clock.now=1200;
+    REQUIRE(host.reload(100).generation==0&&!host.voice_enabled(vs::SessionKind::Asr));
+}
+
+int main(){shared_aggregate_idle_expiry();shared_association_generation();shared_agent_voice_generation();integrated_settings_voice_host();settings_revoke_blocked_exchange();shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
