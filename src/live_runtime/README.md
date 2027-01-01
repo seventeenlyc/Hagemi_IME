@@ -96,3 +96,32 @@ Live cannot open during ASR capture but can while the ASR exchange remains
 physically blocked after explicit finish. No microphone, speaker, socket or
 cloud provider is activated. Hardware consent and adapter latency remain
 unverified.
+
+## Offline single-turn host
+
+`OfflineLiveHost` composes the one-shot capture driver, exact session,
+bounded receive framer and playback driver into one serialized backend owner
+with one uniquely owned synthetic transport and sink. Default disabled;
+explicit fixture/device permission and a consumed Live confirmation are
+required before setup. The caller sees typed statuses, never raw outbound
+wire, arbitrary frame sequences or playback tickets. Setup and the explicit
+begin/end gestures produce exactly one ordered message each; capture timeout,
+exhaustion and repeated end never send. The trusted transport fixture attaches
+its observation at receipt, not a provider field or the latest generation
+when polled. Receive uses a fixed-size 16 KiB transient buffer and the existing
+framer's fragment/time limits; stale completed messages are discarded.
+Each send/poll and sink operation has exact local authority checks before and
+after; idle ticks revoke and close capture, partial receive, outstanding
+playback and transport without requiring traffic. This is a one-turn
+synthetic adapter only: transport callbacks must be bounded and nonreentrant,
+no automatic reconnect, hardware, sockets, credential access or provider
+calls. The buffer wiping is logical owned-memory cleanup, not proof of actual
+physical transport/device stop latency.
+
+Tests exercise the real generated setup, fragmented setup ack, explicit
+capture start, two distinct PCM frames, no-send timeout, activity end after
+release, stale-generation response, fragmented valid audio and next frame,
+FIFO synthetic sink completion, duplicate end, close, expiry, partial timeout,
+oversized receive, send failure and reentrant-model revocation (not reentrant
+host calls). Delayed old capture driver destruction is checked against a new
+independent confirmed session. Real device/network integration remains off.

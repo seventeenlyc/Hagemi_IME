@@ -2,6 +2,7 @@
 #include "live_receive_framer.hpp"
 #include "offline_playback_driver.hpp"
 #include "offline_live_capture_driver.hpp"
+#include "offline_live_host.hpp"
 #include <functional>
 #include <cstdlib>
 #include <iostream>
@@ -527,4 +528,161 @@ static void capture_denials(){
         REQUIRE(c.start(wire,true)==vc::CaptureStatus::Denied&&wire.empty());
     }
 }
-int main(){capture_to_playback(false);capture_to_playback(true);capture_denials();codec();lifecycle();bounds();abrupt_close();receive_fragments();receive_terminal_regressions();playback_driver();playback_races(true);playback_races(false);playback_fault_and_old_owner();playback_begin_failure(false);playback_begin_failure(true);playback_poll_exception();std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}
+struct TransportFixture final:IOfflineLiveTransport{
+    struct Event{ReceiveKind kind;std::uint64_t gen;std::string wire;};
+    std::deque<Event> events;
+    std::vector<std::pair<std::uint64_t,std::string>> sent;
+    std::function<void()> on_send,on_poll;
+    unsigned closes=0,polls=0;
+    bool send_ok=true,oversize=false;
+    bool send_text(std::string_view wire,std::uint64_t gen)override{
+        sent.emplace_back(gen,std::string(wire));
+        if(on_send)on_send();
+        return send_ok;
+    }
+    OfflineReceiveProgress poll(OfflineReceiveFrame& out)override{
+        ++polls;if(on_poll)on_poll();
+        if(oversize){out.size=out.bytes.size()+1;return OfflineReceiveProgress::Frame;}
+        if(events.empty())return OfflineReceiveProgress::Idle;
+        const auto e=events.front();events.pop_front();
+        REQUIRE(e.wire.size()<=out.bytes.size());
+        out.kind=e.kind;out.observed_generation=e.gen;out.size=e.wire.size();
+        std::copy(e.wire.begin(),e.wire.end(),out.bytes.begin());
+        return OfflineReceiveProgress::Frame;
+    }
+    void close()noexcept override{++closes;events.clear();}
+};
+struct HostSink final:IOfflinePlaybackSink{
+    explicit HostSink(FakePlayback& state):s(state){}
+    bool begin_pcm24k(const std::vector<std::uint8_t>& pcm)override{return s.begin_pcm24k(pcm);}
+    SinkProgress poll()override{return s.poll();}
+    void abort()noexcept override{s.abort();}
+    FakePlayback& s;
+};
+static void host_roundtrip(){
+    Clock clock;vs::VoiceSessionModel model(clock);vc::CaptureArbiter arbiter;LiveCaptureFixture device;
+    FakePlayback sink;
+    auto tx=std::make_unique<TransportFixture>();auto* t=tx.get();
+    OfflineLiveHost host(model,clock,device,arbiter,std::move(tx),std::make_unique<HostSink>(sink),true);
+    REQUIRE(host.start(prepare(model),"fixture-live",true)==LiveStatus::Ok);
+    REQUIRE(t->sent.size()==1&&t->sent[0].first==0);
+    REQUIRE(nlohmann::json::parse(t->sent[0].second)["setup"]["model"]=="models/fixture-live");
+    REQUIRE(host.begin_capture()==vc::CaptureStatus::Denied&&device.opens==0);
+    t->events.push_back({ReceiveKind::TextFragment,0,"{\"setup"});
+    t->events.push_back({ReceiveKind::TextFinal,0,"Complete\":{}}"});
+    REQUIRE(host.receive_once()==LiveStatus::Ok&&host.begin_capture()==vc::CaptureStatus::Denied);
+    REQUIRE(host.receive_once()==LiveStatus::Ok);
+    REQUIRE(host.tick()==PlaybackProgress::Idle&&device.opens==0);
+    REQUIRE(host.begin_capture()==vc::CaptureStatus::Ready&&device.opens==1);
+    REQUIRE(t->sent.size()==2&&t->sent[1].first==1&&t->sent[1].second==kActivityStart);
+    REQUIRE(host.capture_once()==vc::CaptureStatus::Timeout&&t->sent.size()==2);
+    REQUIRE(host.capture_once()==vc::CaptureStatus::Frame&&t->sent.size()==3);
+    REQUIRE(nlohmann::json::parse(t->sent.back().second)["realtimeInput"]["audio"]["data"]=="AQIDBA==");
+    device.bytes={5,6,7,8};
+    REQUIRE(host.capture_once()==vc::CaptureStatus::Frame);
+    REQUIRE(nlohmann::json::parse(t->sent.back().second)["realtimeInput"]["audio"]["data"]=="BQYHCA==");
+    t->on_send=[&]{REQUIRE(device.closes==1);};
+    REQUIRE(host.finish_capture()==LiveStatus::Ok&&t->sent.size()==5&&t->sent.back().second==kActivityEnd);
+    REQUIRE(host.finish_capture()==LiveStatus::Stale&&t->sent.size()==5);
+    REQUIRE(host.capture_once()==vc::CaptureStatus::Denied&&t->sent.size()==5);
+    REQUIRE(host.begin_capture()==vc::CaptureStatus::Denied);
+    t->events.push_back({ReceiveKind::TextFinal,0,audio}); // stale receipt, never retag
+    REQUIRE(host.receive_once()==LiveStatus::Stale&&host.tick()==PlaybackProgress::Idle);
+    const std::string a=audio;
+    t->events.push_back({ReceiveKind::BinaryFragment,1,a.substr(0,30)});
+    t->events.push_back({ReceiveKind::BinaryFinal,1,a.substr(30)});
+    REQUIRE(host.receive_once()==LiveStatus::Ok&&host.tick()==PlaybackProgress::Idle);
+    REQUIRE(host.receive_once()==LiveStatus::Ok&&host.tick()==PlaybackProgress::InFlight);
+    REQUIRE(sink.pending==std::vector<std::uint8_t>({1,2,3,4}));
+    t->events.push_back({ReceiveKind::TextFinal,1,audio_second});
+    t->events.push_back({ReceiveKind::TextFinal,1,done});
+    REQUIRE(host.receive_once()==LiveStatus::Ok&&host.receive_once()==LiveStatus::Ok);
+    sink.progress=SinkProgress::Complete;
+    REQUIRE(host.tick()==PlaybackProgress::Played&&sink.completed==1);
+    REQUIRE(host.tick()==PlaybackProgress::InFlight&&sink.pending==std::vector<std::uint8_t>({5,6,7,8}));
+    REQUIRE(host.tick()==PlaybackProgress::Played&&sink.completed==2);
+    REQUIRE(host.tick()==PlaybackProgress::Idle&&t->sent.size()==5);
+    host.close();host.close();REQUIRE(t->closes==1&&device.closes==1);
+}
+static void host_exhaustion(){
+    Clock clock;vs::VoiceSessionModel model(clock);vc::CaptureArbiter arbiter;LiveCaptureFixture device;
+    FakePlayback sink;auto tx=std::make_unique<TransportFixture>();auto* t=tx.get();
+    OfflineLiveHost host(model,clock,device,arbiter,std::move(tx),std::make_unique<HostSink>(sink),true);
+    REQUIRE(host.start(prepare(model),"fixture-live",true)==LiveStatus::Ok);
+    t->events.push_back({ReceiveKind::TextFinal,0,ack});
+    REQUIRE(host.receive_once()==LiveStatus::Ok&&host.begin_capture()==vc::CaptureStatus::Ready);
+    device.timeout_first=false;device.bytes.assign(3200,0x41);
+    for(unsigned i=0;i<50;++i)REQUIRE(host.capture_once()==vc::CaptureStatus::Frame);
+    REQUIRE(t->sent.size()==52);
+    REQUIRE(host.capture_once()==vc::CaptureStatus::Exhausted&&device.closes==1);
+    REQUIRE(host.capture_once()==vc::CaptureStatus::Exhausted&&t->sent.size()==52);
+    REQUIRE(host.finish_capture()==LiveStatus::Ok&&t->sent.size()==53&&t->sent.back().second==kActivityEnd);
+    host.close();REQUIRE(t->closes==1&&device.closes==1);
+}
+static void host_terminal_cases(){
+    for(unsigned mode=0;mode<12;++mode){
+        Clock clock;vs::VoiceSessionModel model(clock);vc::CaptureArbiter arbiter;LiveCaptureFixture device;
+        FakePlayback sink;auto tx=std::make_unique<TransportFixture>();auto* t=tx.get();
+        OfflineLiveHost host(model,clock,device,arbiter,std::move(tx),std::make_unique<HostSink>(sink),mode!=0);
+        if(mode==2)t->send_ok=false;
+        if(mode==3)t->on_send=[&]{model.on_lock_screen();};
+        const auto started=host.start(prepare(model),"fixture-live",mode!=1);
+        if(mode<2){
+            REQUIRE(started==LiveStatus::Disabled&&t->sent.empty()&&device.opens==0);
+            host.close();REQUIRE(t->closes==0);continue;
+        }
+        if(mode==2||mode==3){
+            REQUIRE(started==LiveStatus::Closed&&t->closes==1&&device.opens==0);continue;
+        }
+        REQUIRE(started==LiveStatus::Ok);
+        t->events.push_back({ReceiveKind::TextFinal,0,ack});
+        REQUIRE(host.receive_once()==LiveStatus::Ok);
+        REQUIRE(host.begin_capture()==vc::CaptureStatus::Ready);
+        device.timeout_first=false;
+        if(mode==4){clock.now+=20000;REQUIRE(host.tick()==PlaybackProgress::Closed);}
+        if(mode==5){device.on_read=[&]{clock.now+=20000;};REQUIRE(host.capture_once()==vc::CaptureStatus::Cancelled);}
+        if(mode==6){t->on_send=[&]{model.on_lock_screen();};REQUIRE(host.capture_once()==vc::CaptureStatus::Cancelled);}
+        if(mode==7){t->oversize=true;REQUIRE(host.receive_once()==LiveStatus::Rejected);}
+        if(mode==8){t->events.push_back({ReceiveKind::Close,1,{}});REQUIRE(host.receive_once()==LiveStatus::Closed);}
+        if(mode==9){t->events.push_back({ReceiveKind::TextFragment,1,"{"});REQUIRE(host.receive_once()==LiveStatus::Ok);clock.now+=2000;REQUIRE(host.tick()==PlaybackProgress::Closed);}
+        if(mode>=10){
+            REQUIRE(host.capture_once()==vc::CaptureStatus::Frame);
+            REQUIRE(host.finish_capture()==LiveStatus::Ok);
+            t->events.push_back({ReceiveKind::TextFinal,1,audio});
+            REQUIRE(host.receive_once()==LiveStatus::Ok&&host.tick()==PlaybackProgress::InFlight);
+            if(mode==10){
+                t->events.push_back({ReceiveKind::TextFinal,1,R"({"serverContent":{"interrupted":true,"turnComplete":true}})"});
+                REQUIRE(host.receive_once()==LiveStatus::Interrupted&&sink.aborts==1&&sink.pending.empty());
+                host.close();
+            }else{
+                t->on_poll=[&]{model.on_lock_screen();};
+                t->events.push_back({ReceiveKind::TextFinal,1,audio_second});
+                REQUIRE(host.receive_once()==LiveStatus::Closed&&sink.aborts==1&&sink.pending.empty());
+            }
+        }
+        REQUIRE(device.closes==1&&t->closes==1);
+        const auto count=t->sent.size();const auto polls=t->polls;
+        REQUIRE(host.receive_once()==LiveStatus::Closed&&host.tick()==PlaybackProgress::Closed);
+        REQUIRE(host.capture_once()==vc::CaptureStatus::Denied&&host.finish_capture()==LiveStatus::Stale);
+        host.close();REQUIRE(t->sent.size()==count&&t->polls==polls&&t->closes==1);
+    }
+}
+static void capture_old_owner(){
+    Clock clock;vs::VoiceSessionModel model(clock);OfflineLiveSession s(model,true);
+    vc::CaptureArbiter arbiter;LiveCaptureFixture device;
+    vs::SessionHandle old_h,h;std::string wire;
+    REQUIRE(s.start(prepare(model),"fixture-live",old_h,wire)==LiveStatus::Ok);
+    REQUIRE(s.server_message(old_h,0,ack)==LiveStatus::Ok);
+    auto old=std::make_unique<OfflineLiveCaptureDriver>(s,model,old_h,device,arbiter,true);
+    REQUIRE(old->start(wire,true)==vc::CaptureStatus::Ready);
+    REQUIRE(s.transport_closed(old_h)==LiveStatus::Closed);
+    REQUIRE(s.start(prepare(model),"fixture-live",h,wire)==LiveStatus::Ok);
+    REQUIRE(s.server_message(h,0,ack)==LiveStatus::Ok);
+    old.reset();
+    REQUIRE(s.transport_current(h)&&device.closes==1);
+    OfflineLiveCaptureDriver next(s,model,h,device,arbiter,true);
+    REQUIRE(next.start(wire,true)==vc::CaptureStatus::Ready);
+    REQUIRE(device.opens==2);
+    next.cancel();
+}
+int main(){host_roundtrip();host_exhaustion();host_terminal_cases();capture_old_owner();capture_to_playback(false);capture_to_playback(true);capture_denials();codec();lifecycle();bounds();abrupt_close();receive_fragments();receive_terminal_regressions();playback_driver();playback_races(true);playback_races(false);playback_fault_and_old_owner();playback_begin_failure(false);playback_begin_failure(true);playback_poll_exception();std::cout<<"offline Live wire, authorization, bounded playback and interruption PASS\n";}
