@@ -164,4 +164,6 @@ exact TTL expiry and malformed settings before transport, and demonstrates
 that reloading identical bytes retires an old preview. A new generation
 can authorize a fresh local one-use candidate, but cannot reopen a failed
 transport. The child checks the precise three-request wire sequence; the
-selection and approval remain local. The original native host test remains.
+selection and approval remain local. The parent independently checks the
+exact callback sequence after the joined worker exits, including the refused
+closed exchange. The original native host test remains.

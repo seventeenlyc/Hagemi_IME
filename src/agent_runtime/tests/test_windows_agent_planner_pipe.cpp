@@ -162,10 +162,12 @@ void settings_parent_main(){
     auto exchange=std::make_shared<pc::OfflinePlannerExchange>(std::move(transport),true);
     Clock clock;
     std::atomic<unsigned> calls{0};
+    std::vector<std::string> instructions; // written only on the joined planner thread
     {
         ar::SettingsBoundOfflineAgent host(clock,store,
-            [exchange,&calls](const std::string& text,const std::atomic_bool& cancelled){
+            [exchange,&calls,&instructions](const std::string& text,const std::atomic_bool& cancelled){
                 ++calls;
+                instructions.push_back(text);
                 return exchange->exchange(text,cancelled);
             },true);
         ac::ExecutionContext context;
@@ -222,6 +224,7 @@ void settings_parent_main(){
         REQUIRE(closed_reply.status!=ar::PlannerPollStatus::Delivered&&!closed_reply.preview);
     }
     REQUIRE(calls.load()==4); // exactly 3 actual wire requests and 1 refused closed exchange
+    REQUIRE(instructions==std::vector<std::string>({"normalize","normalize","mismatch","closed"}));
     REQUIRE(store.load().ok()&&store.load().settings==cfg); // owner only reads
     exchange->close();
     REQUIRE(WaitForSingleObject(child.process.get(),5000)==WAIT_OBJECT_0);
