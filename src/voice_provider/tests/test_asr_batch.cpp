@@ -782,4 +782,103 @@ static void shared_agent_voice_generation(){
     clock.now=7000;REQUIRE(host.reload(100).generation==0&&!host.agent_enabled()&&!host.voice_enabled(vs::SessionKind::Asr));
 }
 
-int main(){shared_agent_voice_generation();integrated_settings_voice_host();settings_revoke_blocked_exchange();shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}
+// The aggregate's third consumer is the real offline association Worker
+// boundary, not a second read or a test stub standing in for its host.
+static void shared_association_generation(){
+    namespace ar=hagemi::agent_runtime;
+    namespace pa=hagemi::ipc::product_association;
+    namespace fixture=hagemi::ai::fixture;
+    namespace ai=hagemi::ai;
+    using Owner=hagemi::ai_backend::OfflineAgentVoiceOwner;
+    HostSettingsDirectory dir;
+    hagemi::app_settings::AppSettingsStore store(dir.root,dir.root/"settings.cfg");
+    auto cfg=hagemi::app_settings::AppSettings::safe_defaults();
+    cfg.ai_features_enabled=true;cfg.cloud_calls_enabled=true;cfg.voice_input_enabled=true;cfg.live_companion_enabled=true;
+    cfg.provider=hagemi::app_settings::ProviderChoice::GeminiApi;cfg.model_id="fixture-gemini";
+    REQUIRE(store.save(cfg).ok());
+    struct Clock final:ar::ac::IClock{
+        std::atomic<std::uint64_t> now{1000};
+        const std::thread::id owner=std::this_thread::get_id();
+        mutable unsigned reads=0;
+        mutable bool armed=false;
+        std::function<void()> after_read;
+        std::uint64_t now_ms()const noexcept override{
+            // Only owner thread arms or reads these fields. Independent
+            // timer samples cannot perturb the precise post-read hook.
+            if(std::this_thread::get_id()==owner&&armed&&++reads==3){
+                armed=false;after_read();
+            }
+            return now.load();
+        }
+    } clock;
+    struct Transport final:ph::IHttpTransport{
+        std::mutex mu;std::condition_variable cv;
+        bool block=false,release=false,entered=false;
+        const ph::CancelToken* token=nullptr;
+        std::atomic<unsigned> calls{0};
+        ph::HttpResponse execute(const ph::ValidatedHttpRequest& req,const ph::CancelToken& cancel)override{
+            ++calls;
+            auto response=fixture::FixtureTransport{}.execute(req,cancel);
+            std::unique_lock<std::mutex> lock(mu);
+            if(block){
+                token=&cancel;entered=true;cv.notify_all();
+                REQUIRE(cv.wait_for(lock,std::chrono::seconds(4),[&]{return release;}));
+                REQUIRE(cancel.is_cancelled());token=nullptr;block=false;cv.notify_all();
+            }
+            return response;
+        }
+    };
+    CaptureFixture device;
+    auto transport=std::make_shared<Transport>();
+    auto planner=[](const std::string&,const std::atomic_bool&){return std::string(R"({"tool":"calculate","op":"add","a":20,"b":22})");};
+    Owner host(clock,store,device,planner,true,transport);
+    REQUIRE(!host.association_enabled()&&!host.submit_association("ai",500)&&transport->calls==0);
+    // First owner sample revokes association; second is read-start;
+    // third is post-read. Change the actual file before any publication.
+    clock.after_read=[&]{REQUIRE(store.save(hagemi::app_settings::AppSettings::safe_defaults()).ok());};
+    clock.armed=true;clock.reads=0;
+    auto first=host.reload(5000);
+    REQUIRE(!clock.armed&&first.generation==1&&first.association==ai::WorkerReloadStatus::Applied);
+    REQUIRE(!store.load().settings.ai_features_enabled);
+    REQUIRE(host.agent_enabled()&&host.voice_enabled(vs::SessionKind::Asr)&&host.association_enabled());
+    pa::FocusObservation obs{1,1000,1,4,5,pa::DesktopState::NormalUnlocked,
+                             pa::FieldState::OrdinaryText,pa::PrivacyState::NormalWindow,true};
+    REQUIRE(host.observe_association(obs)==pa::FocusDecision::Authorized&&host.submit_association("ai",500));
+    std::vector<std::string> candidates;
+    std::optional<pa::HostSelectionLease::DisplayTicket> display;
+    wait_bounded([&]{display=host.poll_association(candidates);return display.has_value();});
+    REQUIRE(candidates==std::vector<std::string>({"AI 助手","AI 输入法"})&&transport->calls==1);
+    const auto selected=host.select_association(*display,0,true);REQUIRE(selected);
+    auto off=host.reload(5000);
+    REQUIRE(off.generation==2&&off.association==ai::WorkerReloadStatus::Disabled);
+    std::string text="stale";REQUIRE(!host.consume_association(*selected,text)&&text.empty());
+    REQUIRE(!host.association_enabled()&&!host.agent_enabled()&&!host.voice_enabled(vs::SessionKind::Asr));
+    REQUIRE(store.save(cfg).ok()&&host.reload(100).generation==3);
+    obs.sequence++;obs.focus_instance++;
+    REQUIRE(host.observe_association(obs)==pa::FocusDecision::Authorized);
+    {std::lock_guard<std::mutex> lock(transport->mu);transport->block=true;}
+    REQUIRE(host.submit_association("ai",500));
+    {std::unique_lock<std::mutex> lock(transport->mu);
+        REQUIRE(transport->cv.wait_for(lock,std::chrono::seconds(3),[&]{return transport->entered;}));}
+    // Expire the common setting generation while focus and host reply TTL
+    // are independently still future; no host sweep/poll before token.
+    clock.now=1100;
+    wait_bounded([&]{std::lock_guard<std::mutex> lock(transport->mu);
+        return transport->token&&transport->token->is_cancelled();});
+    {std::lock_guard<std::mutex> lock(transport->mu);transport->release=true;}transport->cv.notify_all();
+    wait_bounded([&]{std::lock_guard<std::mutex> lock(transport->mu);return !transport->block;});
+    REQUIRE(host.generation()==0&&!host.association_enabled()&&!host.agent_enabled()&&
+            !host.voice_enabled(vs::SessionKind::Asr));
+    candidates={"stale"};REQUIRE(!host.poll_association(candidates)&&candidates.empty());
+    clock.now=1101;REQUIRE(host.reload(500).generation==4);
+    obs.sequence++;obs.focus_instance++;obs.sampled_at_ms=1101;
+    REQUIRE(host.observe_association(obs)==pa::FocusDecision::Authorized&&host.submit_association("ai",500));
+    wait_bounded([&]{display=host.poll_association(candidates);return display.has_value();});
+    REQUIRE(transport->calls==3);
+    auto fresh=host.select_association(*display,0,true);REQUIRE(fresh);
+    REQUIRE(host.consume_association(*fresh,text)&&text=="AI 助手");
+    REQUIRE(!host.consume_association(*fresh,text)&&text.empty());
+    host.revoke();REQUIRE(!host.association_enabled());
+}
+
+int main(){shared_association_generation();shared_agent_voice_generation();integrated_settings_voice_host();settings_revoke_blocked_exchange();shared_asr_live_arbiter();capture_driver_success(false);capture_driver_success(true);capture_driver_failures();capture_driver_cancel_exchange();codec();batch();cancellation(true);cancellation(false);async_owner();async_cancel(false);async_cancel(true);async_focus_loss();std::cout<<"offline ASR wire + bounded consent/cancellation batch PASS\n";}

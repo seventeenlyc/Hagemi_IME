@@ -116,7 +116,7 @@ The host backend must serialize all calls and schedule `sweep()` even without
 input/audio; it does not play audio. Agent's independent timer additionally
 cancels an expired in-flight planner without a host poll. Cooperative
 cancellation/drain is unchanged. Neither adapter can be independently reloaded
-through this owner. This does not bind the separate association Worker,
+through this owner. This does not bind a separate-process association Worker,
 implement a real settings broker, or activate ordinary IME startup, actual
 cloud calls, microphone/playback or real user input. Default OFF is preserved.
 
@@ -124,3 +124,17 @@ The existing offline ASR test suite exercises a real isolated settings file
 changed after the single read but before publication, shared generation
 and simultaneous Agent/ASR cancellation with both synthetic exchanges
 blocked, stale results, expiry, corrupt settings and sticky rollback.
+
+The optional synthetic association transport extends the same owner to the
+in-process association Worker. It owns the Worker, pinned fixture wire codec
+and in-memory fixture keys (no platform credential access) plus the timed
+host/selection owner. The private publication route uses the identical
+snapshot and absolute deadline without calling the Worker's disk reload;
+the Worker still mints its own distinct runtime stamp. One revoke retires
+the association queue, context and provider generation as well as Agent
+and voice. Independent settings/focus expiry still cancels association
+transport even when the host is idle. The actual association request,
+candidate and one-use selection path is tested with synthetic pinyin;
+a file replacement after the read proves the third consumer does not
+reread disk. This remains an in-process offline fixture, not an
+authenticated cross-process generation protocol or production TSF entry.

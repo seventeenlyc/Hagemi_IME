@@ -1,10 +1,13 @@
 #pragma once
 #include "trusted_focus_gate.hpp"
+#include "settings_control/settings_control.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <thread>
 
 namespace hagemi::ipc::product_association {
+
+template<class> class TimedAssociationHostOwner;
 
 enum class AssociationSettingsMode { ExternalFixture, ExplicitBoundLease };
 
@@ -111,14 +114,45 @@ public:
         return result;
     }
 private:
+    template<class> friend class TimedAssociationHostOwner;
+    // Aggregate-only in-process publication. The borrowed Worker never
+    // rereads disk through this path, and still creates its own stamp.
+    ai::WorkerReloadStatus publish_shared(const settings_control::Snapshot& snapshot,
+                                           std::uint64_t deadline){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(stopping_||!fixture_enabled_||mode_!=AssociationSettingsMode::ExplicitBoundLease)
+            return ai::WorkerReloadStatus::Disabled;
+        const auto start=clock_.now_ms();
+        gate_.invalidate(0,start);
+        if(!deny_settings_locked()||!sample_settings_clock(start)||start>=deadline||deadline-start>10000)
+            return ai::WorkerReloadStatus::RuntimeRejected;
+        if(!snapshot.generation||snapshot.generation<=shared_generation_)
+            return ai::WorkerReloadStatus::RuntimeRejected;
+        shared_generation_=snapshot.generation;
+        if(!snapshot.ok||snapshot.fallback||snapshot.error!=app_settings::SettingsStatus::Ok)
+            return ai::WorkerReloadStatus::SettingsUnavailable;
+        const auto result=worker_.publish_shared(snapshot.settings);
+        const auto after=clock_.now_ms();
+        if(!sample_settings_clock(after)||after>=deadline){
+            (void)deny_settings_locked();return ai::WorkerReloadStatus::RuntimeRejected;
+        }
+        if(result==ai::WorkerReloadStatus::Applied)settings_deadline_=deadline;
+        return result;
+    }
+    bool revoke_shared(){
+        std::lock_guard<std::mutex> lock(mutex_);
+        gate_.invalidate(0,clock_.now_ms());
+        return deny_settings_locked();
+    }
+
     bool sample_settings_clock(std::uint64_t now) noexcept {
         if(!now||now<settings_highwater_)settings_clock_fault_=true;
         if(now>settings_highwater_)settings_highwater_=now;
         return !settings_clock_fault_;
     }
-    void deny_settings_locked() noexcept {
+    bool deny_settings_locked() noexcept {
         settings_deadline_=0;
-        try{(void)worker_.revoke();}catch(...){}
+        try{return worker_.revoke();}catch(...){return false;}
     }
     bool settings_current_locked(std::uint64_t now) {
         if(mode_!=AssociationSettingsMode::ExplicitBoundLease)return true;
@@ -142,7 +176,7 @@ private:
     const IFocusClock& clock_;
     const bool fixture_enabled_;
     const AssociationSettingsMode mode_;
-    std::uint64_t settings_deadline_=0,settings_highwater_=0;
+    std::uint64_t settings_deadline_=0,settings_highwater_=0,shared_generation_=0;
     bool settings_clock_fault_=false;
     std::mutex mutex_;
     std::condition_variable wake_;
