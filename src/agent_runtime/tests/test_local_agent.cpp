@@ -1011,4 +1011,58 @@ static void settings_bound_agent_dispatch_expiry(bool explicit_sweep){
     }
     REQUIRE(calls.load()==1);
 }
-int main(){settings_bound_agent_read_budget();settings_bound_agent_channel();settings_bound_agent_dispatch_expiry(false);settings_bound_agent_dispatch_expiry(true);planner_channel_codec();planner_channel_exchange();trusted_agent_shared_rollback();dispatched_agent_keeps_reply_budget();trusted_agent_dispatch_deadline();trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+// No host/authority query after advancing the clock until the blocked
+// callback's own cancellation token is observed. Exercise independent
+// settings expiry, shorter focus expiry, and permanent rollback refusal.
+static void independent_agent_timer(bool focus_expires,bool rollback){
+    AgentSettingsDirectory dir;
+    hagemi::app_settings::AppSettingsStore store(dir.root,dir.root/"settings.cfg");
+    auto cfg=hagemi::app_settings::AppSettings::safe_defaults();cfg.ai_features_enabled=true;
+    REQUIRE(store.save(cfg).ok());Clock clock;
+    std::mutex mu;std::condition_variable cv;
+    bool release=false;const std::atomic_bool* active=nullptr;
+    std::atomic<unsigned> calls{0};
+    SettingsBoundOfflineAgent host(clock,store,[&](const std::string&,const std::atomic_bool& token){
+        if(++calls==1){
+            std::unique_lock<std::mutex> lock(mu);active=&token;cv.notify_all();
+            REQUIRE(cv.wait_for(lock,std::chrono::seconds(4),[&]{return release;}));
+            REQUIRE(token.load());active=nullptr;
+        }
+        return calculation("add",20,22);
+    },true,AgentExpiryMode::IndependentBackendTimer);
+    // No settings publication yet: no timer can create permission.
+    std::uint64_t seq=0;
+    auto sample=[&]{return AgentHostObservation{++seq,clock.now.load(),context(),AgentFocusClass::OrdinaryUnlocked,true};};
+    REQUIRE(!host.submit_command(sample(),"denied","synthetic")&&calls==0);
+    REQUIRE(host.reload(focus_expires?5000:100)==AgentSettingsStatus::Applied);
+    const auto ticket=host.submit_command(sample(),"blocked","synthetic");REQUIRE(ticket);
+    {std::unique_lock<std::mutex> lock(mu);REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return active!=nullptr;}));}
+    clock.now=rollback?999:(focus_expires?2000:1100);
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    bool seen=false;
+    while(std::chrono::steady_clock::now()<end){
+        {std::lock_guard<std::mutex> lock(mu);seen=active&&active->load();}
+        if(seen)break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(seen); // timer must cancel before exchange returns, with no tick/poll
+    {std::lock_guard<std::mutex> lock(mu);release=true;}cv.notify_all();
+    const auto drain_end=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while(!host.planner_idle()&&std::chrono::steady_clock::now()<drain_end)std::this_thread::yield();
+    REQUIRE(host.planner_idle()&&calls==1);
+    REQUIRE(!host.poll(ticket,sample()).preview);
+    if(rollback){
+        clock.now=3000;REQUIRE(host.reload(1000)==AgentSettingsStatus::ClockFault);
+        REQUIRE(!host.submit_command(sample(),"denied","synthetic")&&calls==1);
+    }else{
+        REQUIRE(host.settings_current()==focus_expires);
+        REQUIRE(host.reload(1000)==AgentSettingsStatus::Applied);
+        const auto next=host.submit_command(sample(),"recover","synthetic");REQUIRE(next);
+        const auto next_end=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        PlannerPollResult result;
+        do {result=host.poll(next,sample());if(result.preview)break;std::this_thread::yield();}
+        while(std::chrono::steady_clock::now()<next_end);
+        REQUIRE(result.preview&&calls==2);
+    }
+}
+int main(){independent_agent_timer(false,false);independent_agent_timer(true,false);independent_agent_timer(false,true);settings_bound_agent_read_budget();settings_bound_agent_channel();settings_bound_agent_dispatch_expiry(false);settings_bound_agent_dispatch_expiry(true);planner_channel_codec();planner_channel_exchange();trusted_agent_shared_rollback();dispatched_agent_keeps_reply_budget();trusted_agent_dispatch_deadline();trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
