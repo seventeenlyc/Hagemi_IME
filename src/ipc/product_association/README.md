@@ -228,3 +228,14 @@ display/selection on expiry and reload. This is not hard real-time guarantee,
 a live file watcher, production settings IPC, or authorization for cloud
 calls. Native product startup remains OFF; only isolated synthetic transport
 and credentials are used here.
+
+The Windows native-pipe fixture additionally starts a separate authenticated
+child in explicit settings-lease mode, using its own temporary settings file
+and the synthetic provider only. It proves pre-reload denial; same-content
+reload revokes a previously selected candidate before host consumption; the
+independent child timer revokes the Worker at settings expiry before the
+focus and candidate deadlines; missing settings and restoring the file
+without a reload remain denied. Fresh reload and independent focus evidence
+recover the channel, with exact host selection and one-use consumption.
+This is a cross-process test of the existing backend contract, not a
+production wire control protocol or real keyboard/TSF acceptance.
