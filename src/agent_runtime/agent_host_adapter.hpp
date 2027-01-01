@@ -1,5 +1,6 @@
 #pragma once
 #include "async_local_agent.hpp"
+#include <algorithm>
 
 namespace hagemi::agent_runtime {
 
@@ -19,6 +20,7 @@ struct AgentHostObservation {
 // offline planner; the selection never leaves the local tool runtime.
 // The trusted host serializes observations, gestures and eventual insertion;
 // this adapter is not a TSF commit or an OS focus/selection collector.
+class SettingsBoundOfflineAgent;
 class AgentHostAdapter final {
 public:
     static constexpr std::uint64_t kObservationBudgetMs=1000;
@@ -30,6 +32,7 @@ public:
     void set_enabled(bool enabled){
         std::lock_guard<std::mutex> lock(mu_);
         if(!enabled)retire();
+        authority_deadline_=0; // legacy trusted offline fixture only
         enabled_=enabled;
         agent_.set_enabled(enabled&&!clock_fault_);
     }
@@ -53,7 +56,9 @@ public:
             if(sampled_at_>(std::numeric_limits<std::uint64_t>::max)()-kObservationBudgetMs){
                 retire();return {};
             }
-            ticket_=agent_.submit(instruction,sampled_at_+kObservationBudgetMs);
+            auto dispatch_deadline=sampled_at_+kObservationBudgetMs;
+            if(authority_deadline_)dispatch_deadline=(std::min)(dispatch_deadline,authority_deadline_);
+            ticket_=agent_.submit(instruction,dispatch_deadline);
             if(!ticket_||!fresh()) {retire();return {};}
             return ticket_;
         } catch (...) {retire();return {};}
@@ -117,6 +122,8 @@ public:
         if(last_now_>last_sample_time_)last_sample_time_=last_now_;
         retire();
     }
+    // Status-only observation, no clock sample or authority changes.
+    bool planner_idle(){return agent_.worker_idle();}
     // Host timer/event loop calls this even with no pending poll. It never
     // runs a planner or accesses live host data.
     bool tick(){
@@ -130,6 +137,20 @@ public:
     }
 
 private:
+    friend class SettingsBoundOfflineAgent;
+    // Only the owning read-only settings adapter uses this absolute gate.
+    // Dispatch is clamped independently from the normal five-second reply
+    // deadline; host poll/confirmation also check it before and after use.
+    bool enable_until(std::uint64_t deadline){
+        std::lock_guard<std::mutex> lock(mu_);
+        retire();enabled_=false;authority_deadline_=0;
+        agent_.set_enabled(false);
+        if(!deadline||!read_now()||last_now_>=deadline)return false;
+        authority_deadline_=deadline;enabled_=true;agent_.set_enabled(true);return true;
+    }
+    bool authorized_now() const noexcept{
+        return enabled_&&(!authority_deadline_||last_now_<authority_deadline_);
+    }
     static bool same(PlannerTicket a,PlannerTicket b) noexcept {
         return a&&b&&a.instance==b.instance&&a.sequence==b.sequence;
     }
@@ -146,7 +167,7 @@ private:
     }
     bool fresh(){
         if(!read_now())return false;
-        if(!enabled_||last_now_<sampled_at_||last_now_-sampled_at_>=kObservationBudgetMs){
+        if(!authorized_now()||last_now_<sampled_at_||last_now_-sampled_at_>=kObservationBudgetMs){
             retire();return false;
         }
         return true;
@@ -158,7 +179,7 @@ private:
         if(s.sampled_at_ms<last_sample_time_||s.sampled_at_ms>last_now_||
            last_now_-s.sampled_at_ms>=kObservationBudgetMs){retire();return false;}
         last_sample_time_=s.sampled_at_ms;
-        if(!enabled_||s.focus!=AgentFocusClass::OrdinaryUnlocked||!s.explicit_agent_permission||
+        if(!authorized_now()||s.focus!=AgentFocusClass::OrdinaryUnlocked||!s.explicit_agent_permission||
            !ac::is_valid_context(s.context)||s.context.scope!=kInsertionScope||
            !s.context.revision||!s.context.permission_epoch){retire();return false;}
         sampled_at_=s.sampled_at_ms;return true;
@@ -197,7 +218,7 @@ private:
     AsyncLocalAgent agent_;
     ac::ExecutionContext context_;
     PlannerTicket ticket_;
-    std::uint64_t last_sequence_=0,last_sample_time_=0,last_now_=0,sampled_at_=0;
+    std::uint64_t last_sequence_=0,last_sample_time_=0,last_now_=0,sampled_at_=0,authority_deadline_=0;
     bool enabled_=false,clock_seen_=false,clock_fault_=false,delivered_=false;
 };
 } // namespace hagemi::agent_runtime
