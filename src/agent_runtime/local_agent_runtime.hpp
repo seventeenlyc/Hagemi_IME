@@ -110,6 +110,18 @@ public:
         return true;
     }
 
+    // Exact pending check for a joined planner owner before dispatch or poll.
+    // Never extends the request deadline or authorizes a display.
+    bool planner_request_live(PlannerTicket ticket) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if(!enabled_||!valid_||!ticket||ticket.instance!=pending_.instance||
+           ticket.sequence!=pending_.sequence)return false;
+        const auto now=clock_.now_ms();
+        if(clock_.rolled_back()){clear_context_locked();return false;}
+        if(now>=deadline_){pending_={};return false;}
+        return true;
+    }
+
     AgentPreview preview_reply(PlannerTicket ticket,const std::string& plan) {
         std::lock_guard<std::mutex> lock(mu_);
         AgentPreview out;

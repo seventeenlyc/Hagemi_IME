@@ -1,4 +1,5 @@
-#include "local_agent_runtime.hpp"
+#include "async_local_agent.hpp"
+#include <chrono>
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
@@ -244,4 +245,166 @@ static void planner_approval_rollback(){
     REQUIRE(approval.token.token_id.empty());
     REQUIRE(runtime.consume(approval.token,"42").candidate.empty());
 }
-int main(){tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+static void async_owner(){
+    Clock clock;
+    std::mutex mu;std::condition_variable cv;
+    std::vector<std::string> calls;
+    bool release=false,release_latest=false;
+    std::atomic_bool first_cancelled{false};
+    auto wait_calls=[&](std::size_t n){
+        std::unique_lock<std::mutex> lock(mu);
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return calls.size()>=n;}));
+    };
+    AsyncLocalAgent owner(clock,[&](const std::string& instruction,const std::atomic_bool& cancelled){
+        std::unique_lock<std::mutex> lock(mu);
+        calls.push_back(instruction);cv.notify_all();
+        if(instruction=="blocked"){
+            REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release;}));
+            first_cancelled=cancelled.load();
+        }
+        if(instruction=="throws")throw std::runtime_error("synthetic failure");
+        if(instruction=="oversize")return std::string(kMaxPlanBytes+1,'x');
+        if(instruction=="upper"){
+            REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release_latest;}));
+            return std::string(R"({"tool":"ascii_case","mode":"upper"})");
+        }
+        return calculation("add",20,22);
+    });
+    auto await_reply=[&](PlannerTicket ticket){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(std::chrono::steady_clock::now()<end){
+            auto out=owner.poll(ticket);
+            if(out)return *out;
+            std::this_thread::yield();
+        }
+        REQUIRE(false);return AgentPreview{};
+    };
+    REQUIRE(!owner.submit("offline"));
+    REQUIRE(owner.publish_host(context(),"fixture")==ac::ConsentStatus::ExecutionDisabled);
+    owner.set_enabled(true);
+    REQUIRE(!owner.submit("offline"));
+    REQUIRE(owner.publish_host(context(),"fixture")==ac::ConsentStatus::Ok);
+    auto first=owner.submit("blocked");REQUIRE(first);wait_calls(1);
+    auto replaced=owner.submit("never-dispatched");
+    auto latest=owner.submit("upper");
+    REQUIRE(replaced&&latest);
+    REQUIRE(!owner.cancel(first)&&!owner.cancel(replaced));
+    REQUIRE(!owner.poll(first)&&!owner.poll(replaced)&&!owner.poll(latest));
+    {
+        std::lock_guard<std::mutex> lock(mu);release=true;
+    }
+    cv.notify_all();wait_calls(2);
+    // The stale physical reply returned, and the new exchange is blocked.
+    // It must not be exposed under the latest correlation ticket.
+    REQUIRE(!owner.poll(latest));
+    {
+        std::lock_guard<std::mutex> lock(mu);release_latest=true;
+    }
+    cv.notify_all();
+    auto preview=await_reply(latest);
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        REQUIRE(calls.size()==2&&calls[0]=="blocked"&&calls[1]=="upper");
+    }
+    REQUIRE(first_cancelled&&preview.proposal.status==ac::ConsentStatus::Ok);
+    REQUIRE(preview.proposal.display_plan.immutable_payload=="FIXTURE");
+    REQUIRE(!owner.poll(latest));
+    auto approval=owner.approve(preview.proposal.display_plan);
+    REQUIRE(approval.status==ac::ConsentStatus::Ok);
+    REQUIRE(owner.consume(approval.token,"FIXTURE").candidate=="FIXTURE");
+    REQUIRE(owner.consume(approval.token,"FIXTURE").candidate.empty());
+    auto old=owner.submit("offline");REQUIRE(old);
+    preview=await_reply(old);
+    approval=owner.approve(preview.proposal.display_plan);
+    REQUIRE(approval.status==ac::ConsentStatus::Ok);
+    REQUIRE(!owner.submit(std::string(513,'x')));
+    REQUIRE(owner.consume(approval.token,"42").candidate.empty());
+    for(const auto* label:{"throws","oversize"}){
+        auto ticket=owner.submit(label);REQUIRE(ticket);
+        auto rejected=await_reply(ticket);
+        REQUIRE(rejected.tool_status!=ToolStatus::Ok&&rejected.proposal.display_plan.proposal_id.empty());
+    }
+    // Latest ready/active reply cannot cross context or disable.
+    auto pending=owner.submit("offline");REQUIRE(pending);
+    REQUIRE(owner.publish_host(context(),"changed")==ac::ConsentStatus::Ok);
+    REQUIRE(!owner.poll(pending));
+    pending=owner.submit("offline");REQUIRE(pending);
+    owner.set_enabled(false);
+    REQUIRE(!owner.poll(pending)&&!owner.submit("offline"));
+    owner.set_enabled(true);
+    REQUIRE(owner.publish_host(context(),"fixture")==ac::ConsentStatus::Ok);
+    pending=owner.submit("offline");REQUIRE(pending);
+    REQUIRE(owner.cancel(pending)&&!owner.cancel(pending)&&!owner.poll(pending));
+    pending=owner.submit("offline");REQUIRE(pending);
+    clock.now+=LocalAgentRuntime::kPlannerReplyBudgetMs;
+    REQUIRE(!owner.poll(pending)&&!owner.cancel(pending));
+    auto recovery=owner.submit("offline");REQUIRE(recovery);
+    REQUIRE(await_reply(recovery).proposal.status==ac::ConsentStatus::Ok);
+}
+static void async_inflight_revocation(){
+    Clock clock;
+    std::mutex mu;std::condition_variable cv;
+    unsigned entered=0,finished=0;
+    bool release=false,saw_cancel=false;
+    AsyncLocalAgent owner(clock,[&](const std::string&,const std::atomic_bool& cancelled){
+        std::unique_lock<std::mutex> lock(mu);
+        ++entered;cv.notify_all();
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release;}));
+        saw_cancel=cancelled.load();++finished;cv.notify_all();
+        return calculation("add",20,22);
+    });
+    owner.set_enabled(true);
+    REQUIRE(owner.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto active=owner.submit("block");REQUIRE(active);
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return entered==1;}));
+    }
+    auto queued=owner.submit("expires-while-waiting");REQUIRE(queued);
+    clock.now+=LocalAgentRuntime::kPlannerReplyBudgetMs;
+    REQUIRE(!owner.poll(queued)&&!owner.poll(active));
+    // No new callback can start for the expired latest request.
+    auto newest=owner.submit("revoked-while-waiting");REQUIRE(newest);
+    owner.set_enabled(false);
+    REQUIRE(!owner.poll(newest));
+    {
+        std::lock_guard<std::mutex> lock(mu);release=true;
+    }
+    cv.notify_all();
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return finished==1;}));
+        REQUIRE(saw_cancel&&entered==1);
+    }
+    owner.set_enabled(true);
+    REQUIRE(owner.publish_host(context(),"")==ac::ConsentStatus::Ok);
+    auto recovery=owner.submit("recovery");REQUIRE(recovery);
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    std::optional<AgentPreview> preview;
+    while(!preview&&std::chrono::steady_clock::now()<end){
+        preview=owner.poll(recovery);std::this_thread::yield();
+    }
+    REQUIRE(preview&&preview->proposal.status==ac::ConsentStatus::Ok);
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        REQUIRE(entered==2&&finished==2&&!saw_cancel);
+    }
+    REQUIRE(!owner.poll(queued)&&!owner.poll(active)&&!owner.poll(newest));
+}
+static void async_shutdown(){
+    Clock clock;std::atomic_bool entered{false},returned{false};
+    {
+        AsyncLocalAgent owner(clock,[&](const std::string&,const std::atomic_bool& stop){
+            entered=true;
+            while(!stop.load())std::this_thread::yield();
+            returned=true;return calculation("add",20,22);
+        });
+        owner.set_enabled(true);REQUIRE(owner.publish_host(context(),"")==ac::ConsentStatus::Ok);
+        REQUIRE(owner.submit("shutdown"));
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!entered&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+        REQUIRE(entered);
+    }
+    REQUIRE(returned);
+}
+int main(){tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
