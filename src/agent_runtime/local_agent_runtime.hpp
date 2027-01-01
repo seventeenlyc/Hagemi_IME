@@ -15,6 +15,7 @@ struct PlannerTicket {
     std::uint64_t instance=0,sequence=0;
     explicit operator bool() const noexcept {return instance!=0&&sequence!=0;}
 };
+enum class PlannerRequestState { Live, Unavailable, Expired, ClockRollback };
 struct AgentPreview {
     ToolStatus tool_status=ToolStatus::InvalidPlan;
     ac::ProposalResult proposal;
@@ -112,14 +113,17 @@ public:
 
     // Exact pending check for a joined planner owner before dispatch or poll.
     // Never extends the request deadline or authorizes a display.
-    bool planner_request_live(PlannerTicket ticket) {
+    PlannerRequestState planner_request_state(PlannerTicket ticket) {
         std::lock_guard<std::mutex> lock(mu_);
         if(!enabled_||!valid_||!ticket||ticket.instance!=pending_.instance||
-           ticket.sequence!=pending_.sequence)return false;
+           ticket.sequence!=pending_.sequence)return PlannerRequestState::Unavailable;
         const auto now=clock_.now_ms();
-        if(clock_.rolled_back()){clear_context_locked();return false;}
-        if(now>=deadline_){pending_={};return false;}
-        return true;
+        if(clock_.rolled_back()){clear_context_locked();return PlannerRequestState::ClockRollback;}
+        if(now>=deadline_){pending_={};return PlannerRequestState::Expired;}
+        return PlannerRequestState::Live;
+    }
+    bool planner_request_live(PlannerTicket ticket) {
+        return planner_request_state(ticket)==PlannerRequestState::Live;
     }
 
     AgentPreview preview_reply(PlannerTicket ticket,const std::string& plan) {
