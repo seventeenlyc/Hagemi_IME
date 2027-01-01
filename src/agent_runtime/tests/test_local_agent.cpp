@@ -646,4 +646,131 @@ static void trusted_agent_host_expiry(){
     REQUIRE(host.poll(ticket,{2,clock.now.load(),context(),AgentFocusClass::OrdinaryUnlocked,true}).status==PlannerPollStatus::Revoked);
 }
 
-int main(){trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+
+// Fresh evidence can keep the command observable, but cannot extend the
+// initial dispatch grant. This test waits for an independently sampled
+// worker dequeue, with no host poll/cancel/tick after the deadline advance.
+static void trusted_agent_dispatch_deadline(){
+    DispatchClock clock;
+    std::mutex mu;std::condition_variable cv;
+    bool release=false;
+    std::atomic<unsigned> calls{0};
+    AgentHostAdapter host(clock,[&](const std::string& text,const std::atomic_bool&){
+        ++calls;
+        if(text=="blocked"){
+            std::unique_lock<std::mutex> lock(mu);cv.notify_all();
+            REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release;}));
+        }
+        return calculation("add",20,22);
+    });
+    host.set_enabled(true);
+    auto sample=[&](std::uint64_t seq){
+        return AgentHostObservation{seq,clock.now.load(),context(),AgentFocusClass::OrdinaryUnlocked,true};
+    };
+    auto first=host.submit_command(sample(1),"blocked","");REQUIRE(first);
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return calls.load()==1;}));
+    }
+    auto queued=host.submit_command(sample(2),"must-not-dispatch","");REQUIRE(queued);
+    clock.now=1500;
+    REQUIRE(host.observe(sample(3))); // renew observation, not dispatch grant
+    const auto before=clock.samples.load();
+    clock.now=2000; // exact initial grant expiry, still below 5s reply deadline
+    {
+        std::lock_guard<std::mutex> lock(mu);release=true;
+    }
+    cv.notify_all();
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(clock.samples.load()==before&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+    REQUIRE(clock.samples.load()>before);
+    const auto out=host.poll(queued,sample(4));
+    REQUIRE(out.status==PlannerPollStatus::Expired&&!out.preview);
+    REQUIRE(calls==1);
+}
+
+
+static void dispatched_agent_keeps_reply_budget(){
+    DispatchClock clock;
+    std::mutex mu;std::condition_variable cv;
+    bool entered=false,release=false;
+    AgentHostAdapter host(clock,[&](const std::string&,const std::atomic_bool&){
+        std::unique_lock<std::mutex> lock(mu);entered=true;cv.notify_all();
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release;}));
+        return calculation("add",20,22);
+    });
+    host.set_enabled(true);
+    std::uint64_t seq=0;
+    auto next=[&]{return AgentHostObservation{++seq,clock.now.load(),context(),
+        AgentFocusClass::OrdinaryUnlocked,true};};
+    auto ticket=host.submit_command(next(),"explicit-calculation","");REQUIRE(ticket);
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return entered;}));
+    }
+    clock.now=1500;REQUIRE(host.observe(next()));
+    clock.now=2000; // physical exchange started earlier; reply remains live
+    {
+        std::lock_guard<std::mutex> lock(mu);release=true;
+    }
+    cv.notify_all();
+    PlannerPollResult out;
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    do{
+        out=host.poll(ticket,next());
+        if(out.status!=PlannerPollStatus::Waiting)break;
+        std::this_thread::yield();
+    }while(std::chrono::steady_clock::now()<end);
+    REQUIRE(out.status==PlannerPollStatus::Delivered&&out.preview);
+    REQUIRE(host.confirm(next(),ticket,out.preview->proposal.display_plan).candidate=="42");
+}
+
+
+// A host-only clock high-water sample can exceed the inner runtime's
+// high-water. The shared sticky clock fault must stop the actual worker
+// even when a raw rollback value is still below the initial grant deadline.
+static void trusted_agent_shared_rollback(){
+    DispatchClock clock;
+    std::mutex mu;std::condition_variable cv;
+    bool release=false;
+    std::atomic<unsigned> calls{0};
+    {
+        AgentHostAdapter host(clock,[&](const std::string& text,const std::atomic_bool&){
+            ++calls;
+            if(text=="blocked"){
+                std::unique_lock<std::mutex> lock(mu);cv.notify_all();
+                REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return release;}));
+            }
+            return calculation("add",20,22);
+        });
+        host.set_enabled(true);
+        std::uint64_t seq=0;
+        auto sample=[&]{return AgentHostObservation{++seq,clock.now.load(),context(),
+            AgentFocusClass::OrdinaryUnlocked,true};};
+        REQUIRE(host.submit_command(sample(),"blocked",""));
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return calls.load()==1;}));
+        }
+        auto queued=host.submit_command(sample(),"must-not-dispatch","");REQUIRE(queued);
+        clock.now=1500;REQUIRE(host.observe(sample()));
+        clock.now=2000;REQUIRE(host.tick()); // only host sees the high-water
+        const auto before=clock.samples.load();
+        clock.now=1900;
+        {
+            std::lock_guard<std::mutex> lock(mu);release=true;
+        }
+        cv.notify_all();
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(clock.samples.load()==before&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+        REQUIRE(clock.samples.load()>before);
+        const auto out=host.poll(queued,sample());
+        REQUIRE(out.status==PlannerPollStatus::ClockRollback&&!out.preview);
+        clock.now=2100;
+        host.set_enabled(false);host.set_enabled(true);
+        REQUIRE(!host.submit_command(sample(),"still-poisoned",""));
+    } // worker join makes actual callback count deterministic
+    REQUIRE(calls==1);
+}
+
+int main(){trusted_agent_shared_rollback();dispatched_agent_keeps_reply_budget();trusted_agent_dispatch_deadline();trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}

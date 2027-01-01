@@ -1,7 +1,9 @@
 #pragma once
 #include "local_agent_tools.hpp"
 #include "agent_consent/agent_consent_model.hpp"
+#include <atomic>
 #include <mutex>
+#include <optional>
 
 namespace hagemi::agent_runtime {
 // A trusted in-process IME host publishes scope, current focus/revision, and
@@ -32,7 +34,10 @@ struct CandidateAuthorization {
 // serialize final insertion with its authoritative context and user action.
 class LocalAgentRuntime {
 public:
-    explicit LocalAgentRuntime(const ac::IClock& clock):clock_(clock),consent_(clock_){}
+    // Optional sticky source fault is borrowed from the trusted clock owner,
+    // must outlive this runtime, and is never cleared by observations.
+    explicit LocalAgentRuntime(const ac::IClock& clock,
+        const std::atomic_bool* source_fault=nullptr):clock_(clock,source_fault),consent_(clock_){}
     ~LocalAgentRuntime(){try{invalidate();}catch(...){}}
     LocalAgentRuntime(const LocalAgentRuntime&)=delete;
     LocalAgentRuntime& operator=(const LocalAgentRuntime&)=delete;
@@ -113,13 +118,16 @@ public:
 
     // Exact pending check for a joined planner owner before dispatch or poll.
     // Never extends the request deadline or authorizes a display.
-    PlannerRequestState planner_request_state(PlannerTicket ticket) {
+    PlannerRequestState planner_request_state(PlannerTicket ticket,
+        std::optional<std::uint64_t> dispatch_not_after=std::nullopt) {
         std::lock_guard<std::mutex> lock(mu_);
         if(!enabled_||!valid_||!ticket||ticket.instance!=pending_.instance||
            ticket.sequence!=pending_.sequence)return PlannerRequestState::Unavailable;
         const auto now=clock_.now_ms();
         if(clock_.rolled_back()){clear_context_locked();return PlannerRequestState::ClockRollback;}
-        if(now>=deadline_){pending_={};return PlannerRequestState::Expired;}
+        if(now>=deadline_||(dispatch_not_after&&now>=*dispatch_not_after)){
+            pending_={};return PlannerRequestState::Expired;
+        }
         return PlannerRequestState::Live;
     }
     bool planner_request_live(PlannerTicket ticket) {
@@ -210,7 +218,8 @@ private:
     // cannot hide a deadline crossing or rollback between outer samples.
     class CheckedClock final:public ac::IClock {
     public:
-        explicit CheckedClock(const ac::IClock& source):source_(source){}
+        explicit CheckedClock(const ac::IClock& source,const std::atomic_bool* source_fault)
+            :source_(source),source_fault_(source_fault){}
         std::uint64_t now_ms() const noexcept override {
             const auto now=source_.now_ms();
             if(seen_&&now<high_water_)rollback_=true;
@@ -218,10 +227,11 @@ private:
             return now;
         }
         void begin_observation() noexcept {rollback_=false;}
-        bool rolled_back() const noexcept {return rollback_;}
+        bool rolled_back() const noexcept {return rollback_||(source_fault_&&source_fault_->load());}
         std::uint64_t high_water() const noexcept {return high_water_;}
     private:
         const ac::IClock& source_;
+        const std::atomic_bool* source_fault_;
         mutable std::uint64_t high_water_=0;
         mutable bool seen_=false,rollback_=false;
     };
