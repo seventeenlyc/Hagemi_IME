@@ -1,6 +1,6 @@
 #pragma once
 
-#include "voice_session_model.hpp"
+#include "../voice_session/voice_session_model.hpp"
 #include "../settings_control/settings_control.hpp"
 
 #include <limits>
@@ -50,6 +50,7 @@ public:
     OfflineVoiceSettingsSource& operator=(const OfflineVoiceSettingsSource&)=delete;
 
     voice_session::VoiceSessionModel& model() noexcept { return model_; }
+    const voice_session::VoiceSessionModel& model() const noexcept { return model_; }
     const voice_session::IClock& clock() const noexcept { return clock_; }
 
     // Revocation precedes disk I/O, including failure and explicit reload of

@@ -92,6 +92,16 @@ public:
         if(state_!=State::Delivered||!owner_.select(handle_,candidate,text))return false;
         state_=State::Terminal;return true;
     }
+    // Explicit backend idle sweep; settings/focus invalidation cannot wait
+    // for the next audio frame or a late provider completion.
+    bool expire_if_stale(){
+        if(!handle_.instance_id||state_==State::Terminal)return state_==State::Terminal;
+        if(model_.session_is_current(handle_))return false;
+        cancel();return true;
+    }
+    // A cancelled synthetic exchange can still be physically draining.
+    bool draining(){return owner_.draining();}
+
     // All calls are serialized by the owner thread. Independent model focus/
     // permission invalidation can occur during a read and is rechecked by
     // PcmCaptureLease and AsrBatchSession; capture reads are bounded.
