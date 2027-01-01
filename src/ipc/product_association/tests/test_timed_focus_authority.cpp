@@ -119,5 +119,46 @@ int main(){
         // Leave authorization active; destruction must revoke and join.
     }
     REQUIRE(!worker.current_view().stamp.complete()&&calls==2);
+    // A short settings lease revokes and cancels the actual in-flight
+    // transport without any host API while focus is still fresh.
+    {
+        clock.now=3000;
+        TimedFocusAuthority owner(worker,clock,true,AssociationSettingsMode::ExplicitBoundLease);
+        REQUIRE(owner.reload_settings(100)==ai::WorkerReloadStatus::Applied);
+        FocusObservation obs{1,3000,1,4,5,DesktopState::NormalUnlocked,
+                             FieldState::OrdinaryText,PrivacyState::NormalWindow,true};
+        REQUIRE(owner.observe(obs)==FocusDecision::Authorized);
+        const auto stamp=owner.current_stamp(4,5);
+        REQUIRE(stamp.complete());
+        Request request{stamp,4,5,1,"synthetic-settings-expiry","ai"};
+        std::string message,reply;
+        ph::CancelToken token;
+        REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,request,message));
+        transport->hook=[&]{
+            clock.now=3100;
+            auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(worker.current_view().enabled&&std::chrono::steady_clock::now()<deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            REQUIRE(!worker.current_view().enabled);
+        };
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
+        REQUIRE(reply.empty()&&calls==3&&transport->cancelled_after_hook);
+        transport->hook={};
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::Applied);
+        obs.sequence++;obs.focus_instance++;obs.sampled_at_ms=3100;
+        REQUIRE(owner.observe(obs)==FocusDecision::Authorized);
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
+        request={owner.current_stamp(4,5),4,5,2,"synthetic-settings-recovery","ai"};
+        REQUIRE(encode_request(SuggestionRole::AuthorizedSuggestion,request,message));
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Reply);
+        REQUIRE(calls==4&&!reply.empty());
+        // A missing real settings file revokes before load and cannot leave
+        // the previous successful provider generation active.
+        REQUIRE(std::filesystem::remove(temp.root/"settings.cfg"));
+        REQUIRE(owner.reload_settings(500)==ai::WorkerReloadStatus::SettingsUnavailable);
+        REQUIRE(!worker.current_view().enabled);
+        REQUIRE(owner.dispatch(SuggestionRole::AuthorizedSuggestion,message,token,reply)==DispatchStatus::Stale);
+        REQUIRE(reply.empty()&&calls==4);
+    }
     std::cout<<"Independent backend focus timer cancellation and joined teardown PASS\n";
 }

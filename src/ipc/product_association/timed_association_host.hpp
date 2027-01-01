@@ -24,11 +24,17 @@ class TimedAssociationHostOwner final {
     };
 public:
     TimedAssociationHostOwner(ai::ProviderWorkerSession& worker,const IFocusClock& clock,
-                         bool isolated_fixture_enabled=false)
-        :authority_(worker,clock,isolated_fixture_enabled),gate_{authority_},
+                         bool isolated_fixture_enabled=false,
+                         AssociationSettingsMode mode=AssociationSettingsMode::ExternalFixture)
+        :authority_(worker,clock,isolated_fixture_enabled,mode),gate_{authority_},
          host_(gate_,authority_,clock,isolated_fixture_enabled){}
     TimedAssociationHostOwner(const TimedAssociationHostOwner&)=delete;
     TimedAssociationHostOwner& operator=(const TimedAssociationHostOwner&)=delete;
+    // Use on the serialized backend owner, never an input or UI callback.
+    ai::WorkerReloadStatus reload_settings(std::uint64_t ttl_ms) {
+        try {reset_focus();return authority_.reload_settings(ttl_ms);}
+        catch (...) {fail_closed();return ai::WorkerReloadStatus::InternalError;}
+    }
     FocusDecision observe(const FocusObservation& sample) {
         try {
             const auto decision=authority_.observe(sample);
