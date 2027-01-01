@@ -83,6 +83,13 @@ public:
             return ticket;
         }catch(...){retire_locked();runtime_.invalidate();return {};}
     }
+    // Status-only physical drain observation. This never samples authority,
+    // consumes a reply or waits for a callback. A queued item is removed and
+    // marked active (or rejected) under this same mutex, with no idle gap.
+    bool worker_idle(){
+        std::lock_guard<std::mutex> lock(mu_);
+        return !active_&&!pending_;
+    }
     // Cancellation of an older ticket must not disturb the current request.
     bool cancel(PlannerTicket ticket){
         std::lock_guard<std::mutex> lock(mu_);

@@ -114,6 +114,9 @@ public:
     void invalidate(std::uint64_t sequence){
         std::lock_guard<std::mutex> lock(mutex_);host_.invalidate(sequence);
     }
+    // Drain status is not a settings/focus grant. In particular the test
+    // may observe worker dequeue completion without revoking via host poll.
+    bool planner_idle(){std::lock_guard<std::mutex> lock(mutex_);return host_.planner_idle();}
     bool tick(){
         std::lock_guard<std::mutex> lock(mutex_);
         if(!current_locked())return false;

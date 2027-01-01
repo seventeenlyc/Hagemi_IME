@@ -999,10 +999,12 @@ static void settings_bound_agent_dispatch_expiry(bool explicit_sweep){
         {std::lock_guard<std::mutex> lock(mu);release=true;}cv.notify_all();
         {std::unique_lock<std::mutex> lock(mu);REQUIRE(cv.wait_for(lock,std::chrono::seconds(3),[&]{return finished;}));}
         if(!explicit_sweep){
-            // Do not call a host method yet; the joined worker itself must
-            // reject the queued dispatch on its clamped absolute budget.
-            std::this_thread::sleep_for(std::chrono::milliseconds(30));
-            REQUIRE(calls.load()==1);
+            // A physical drain observation is not a host authorization
+            // check. Wait for the old callback AND queued dispatch decision,
+            // with no fixed scheduler delay or host poll to mask the test.
+            const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(!host.planner_idle()&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+            REQUIRE(host.planner_idle()&&calls.load()==1);
             REQUIRE(!host.poll(queued,sample()).preview);
         }
         REQUIRE(!host.settings_current()&&cancelled.load());

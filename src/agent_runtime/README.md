@@ -152,5 +152,7 @@ The existing joined worker's dispatch deadline is clamped to the earlier
 settings expiry without extending the normal reply budget; polls/approval
 and the explicit host idle tick recheck expiry and cancel blocked work.
 The worker callback remains cooperative, not a hard cancellation guarantee.
+`planner_idle()` is a status-only joined-worker drain observation: it does not
+renew or revoke authority, read settings, or consume a candidate.
 No credentials or system paths are discovered; no settings are written,
 no real network/input/device/production Worker/UI integration.

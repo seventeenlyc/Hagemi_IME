@@ -122,6 +122,8 @@ public:
         if(last_now_>last_sample_time_)last_sample_time_=last_now_;
         retire();
     }
+    // Status-only observation, no clock sample or authority changes.
+    bool planner_idle(){return agent_.worker_idle();}
     // Host timer/event loop calls this even with no pending poll. It never
     // runs a planner or accesses live host data.
     bool tick(){
