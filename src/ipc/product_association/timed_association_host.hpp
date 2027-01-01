@@ -2,6 +2,8 @@
 #include "association_host_session.hpp"
 #include "timed_focus_authority.hpp"
 
+namespace hagemi::ai_backend { class OfflineAgentVoiceOwner; }
+
 namespace hagemi::ipc::product_association {
 
 // One serialized trusted host owner for the complete offline association
@@ -104,6 +106,19 @@ public:
         id_.clear();host_.close();
     }
 private:
+    friend class hagemi::ai_backend::OfflineAgentVoiceOwner;
+    ai::WorkerReloadStatus publish_shared(const settings_control::Snapshot& snapshot,std::uint64_t deadline){
+        try{reset_focus();return authority_.publish_shared(snapshot,deadline);}
+        catch(...){fail_closed();return ai::WorkerReloadStatus::InternalError;}
+    }
+    bool revoke_shared(){
+        // Retire both the provider grant and local queue even if either
+        // cleanup reports failure. Never skip worker revocation on a queue fault.
+        bool clean=false;
+        try{clean=authority_.revoke_shared();}catch(...){}
+        try{reset_focus();}catch(...){fail_closed();return false;}
+        return clean;
+    }
     void reset_focus() {
         stamp_={};focus_=session_=revision_=0;close_request();
     }

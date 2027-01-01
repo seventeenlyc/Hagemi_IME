@@ -9,6 +9,8 @@
 #include <string>
 #include <utility>
 
+namespace hagemi::ipc::product_association { class TimedFocusAuthority; }
+
 namespace hagemi::ai {
 
 enum class WorkerReloadStatus {
@@ -69,13 +71,7 @@ public:
             if (!runtime_.update_config(disabled_)) return WorkerReloadStatus::RuntimeRejected;
             const auto loaded = settings_.load();
             if (!loaded.ok()) return WorkerReloadStatus::SettingsUnavailable;
-            if (!loaded.settings.effective_cloud_calls()) return WorkerReloadStatus::Disabled;
-            auto config = make_bound_worker_config(loaded.settings, limits_);
-            if (!config.enabled) return WorkerReloadStatus::InvalidConfig;
-            if (!runtime_.update_config(config)) return WorkerReloadStatus::RuntimeRejected;
-            profile_ = std::move(config);
-            active_ = true;
-            return WorkerReloadStatus::Applied;
+            return apply_settings_locked(loaded.settings);
         } catch (...) {
             // Revocation above already cancelled old calls. Even if config
             // construction/publish throws, block the wrapper and revoke the
@@ -163,6 +159,32 @@ public:
     }
 
 private:
+    friend class hagemi::ipc::product_association::TimedFocusAuthority;
+    // Only the trusted in-process timed owner can publish an already-read
+    // nonsecret snapshot. No wire command or public setter accepts it.
+    WorkerReloadStatus publish_shared(const app_settings::AppSettings& settings) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        active_=false;
+        try {
+            if(!runtime_.update_config(disabled_))return WorkerReloadStatus::RuntimeRejected;
+            return apply_settings_locked(settings);
+        }catch(...){
+            try{(void)runtime_.update_config(disabled_);}catch(...){}
+            return WorkerReloadStatus::InternalError;
+        }
+    }
+    WorkerReloadStatus apply_settings_locked(const app_settings::AppSettings& settings){
+        if(app_settings::validate_settings(settings)!=app_settings::SettingsStatus::Ok)
+            return WorkerReloadStatus::InvalidConfig;
+        if(!settings.effective_cloud_calls())return WorkerReloadStatus::Disabled;
+        auto config=make_bound_worker_config(settings,limits_);
+        if(!config.enabled)return WorkerReloadStatus::InvalidConfig;
+        if(!runtime_.update_config(config))return WorkerReloadStatus::RuntimeRejected;
+        profile_=std::move(config);
+        active_=true;
+        return WorkerReloadStatus::Applied;
+    }
+
     static provider_runtime::RuntimeConfig make_disabled() {
         provider_runtime::RuntimeConfig disabled;
         disabled.require_authority_binding = true;
