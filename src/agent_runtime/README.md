@@ -110,3 +110,11 @@ the original grant deadline, releases the earlier exchange, then waits
 for worker sampling without host polling or tick; the queued callback
 must never start. The original low-level offline submit API retains its
 default behavior without a caller-supplied bound.
+
+The shared host clock exports a read-only sticky rollback flag to the joined
+runtime (whose lifetime is shorter than the clock owner's). The inner
+checked-clock gate checks it as well as its own high-water mark. Thus a
+host-only high-water sample followed by a rollback that looks monotonic to
+the inner runtime still refuses dispatch. A blocked-worker regression
+checks actual callback count after join and continued refusal after clock
+recovery and enable cycling.

@@ -27,8 +27,9 @@ class AsyncLocalAgent final {
 public:
     using Exchange=std::function<std::string(const std::string&,const std::atomic_bool&)>;
     static constexpr std::size_t kMaxInstructionBytes=512;
-    AsyncLocalAgent(const ac::IClock& clock,Exchange exchange)
-        :runtime_(clock),exchange_(std::move(exchange)),worker_([this]{run();}){}
+    AsyncLocalAgent(const ac::IClock& clock,Exchange exchange,
+                    const std::atomic_bool* source_fault=nullptr)
+        :runtime_(clock,source_fault),exchange_(std::move(exchange)),worker_([this]{run();}){}
     ~AsyncLocalAgent(){
         {
             std::lock_guard<std::mutex> lock(mu_);

@@ -1,6 +1,7 @@
 #pragma once
 #include "local_agent_tools.hpp"
 #include "agent_consent/agent_consent_model.hpp"
+#include <atomic>
 #include <mutex>
 #include <optional>
 
@@ -33,7 +34,10 @@ struct CandidateAuthorization {
 // serialize final insertion with its authoritative context and user action.
 class LocalAgentRuntime {
 public:
-    explicit LocalAgentRuntime(const ac::IClock& clock):clock_(clock),consent_(clock_){}
+    // Optional sticky source fault is borrowed from the trusted clock owner,
+    // must outlive this runtime, and is never cleared by observations.
+    explicit LocalAgentRuntime(const ac::IClock& clock,
+        const std::atomic_bool* source_fault=nullptr):clock_(clock,source_fault),consent_(clock_){}
     ~LocalAgentRuntime(){try{invalidate();}catch(...){}}
     LocalAgentRuntime(const LocalAgentRuntime&)=delete;
     LocalAgentRuntime& operator=(const LocalAgentRuntime&)=delete;
@@ -214,7 +218,8 @@ private:
     // cannot hide a deadline crossing or rollback between outer samples.
     class CheckedClock final:public ac::IClock {
     public:
-        explicit CheckedClock(const ac::IClock& source):source_(source){}
+        explicit CheckedClock(const ac::IClock& source,const std::atomic_bool* source_fault)
+            :source_(source),source_fault_(source_fault){}
         std::uint64_t now_ms() const noexcept override {
             const auto now=source_.now_ms();
             if(seen_&&now<high_water_)rollback_=true;
@@ -222,10 +227,11 @@ private:
             return now;
         }
         void begin_observation() noexcept {rollback_=false;}
-        bool rolled_back() const noexcept {return rollback_;}
+        bool rolled_back() const noexcept {return rollback_||(source_fault_&&source_fault_->load());}
         std::uint64_t high_water() const noexcept {return high_water_;}
     private:
         const ac::IClock& source_;
+        const std::atomic_bool* source_fault_;
         mutable std::uint64_t high_water_=0;
         mutable bool seen_=false,rollback_=false;
     };

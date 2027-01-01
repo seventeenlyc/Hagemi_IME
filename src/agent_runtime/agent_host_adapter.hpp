@@ -23,7 +23,7 @@ class AgentHostAdapter final {
 public:
     static constexpr std::uint64_t kObservationBudgetMs=1000;
     AgentHostAdapter(const ac::IClock& clock,AsyncLocalAgent::Exchange exchange)
-        :clock_(clock),agent_(clock_,std::move(exchange)){}
+        :clock_(clock),agent_(clock_,std::move(exchange),&clock_.fault_flag()){}
     AgentHostAdapter(const AgentHostAdapter&)=delete;
     AgentHostAdapter& operator=(const AgentHostAdapter&)=delete;
 
@@ -182,15 +182,15 @@ private:
             else{seen_=true;high_=now;}
             return now;
         }
-        bool fault() const {
-            std::lock_guard<std::mutex> lock(mu_);
-            return fault_;
-        }
+        bool fault() const noexcept {return fault_.load();}
+        // Borrowed by the joined runtime; SharedClock outlives that owner.
+        const std::atomic_bool& fault_flag() const noexcept {return fault_;}
     private:
         const ac::IClock& source_;
         mutable std::mutex mu_;
         mutable std::uint64_t high_=0;
-        mutable bool seen_=false,fault_=false;
+        mutable bool seen_=false;
+        mutable std::atomic_bool fault_{false};
     };
     std::mutex mu_;
     SharedClock clock_;
