@@ -1,4 +1,5 @@
 #include "agent_host_adapter.hpp"
+#include "offline_planner_channel.hpp"
 #include <chrono>
 #include <atomic>
 #include <cstdlib>
@@ -773,4 +774,99 @@ static void trusted_agent_shared_rollback(){
     REQUIRE(calls==1);
 }
 
-int main(){trusted_agent_shared_rollback();dispatched_agent_keeps_reply_budget();trusted_agent_dispatch_deadline();trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}
+namespace pc=hagemi::agent_runtime::planner_channel;
+struct PlannerTransportState {
+    std::vector<std::string> instructions;
+    pc::Binding first{},last{};
+    unsigned closes=0;
+    bool wrong=false,fail=false,malformed=false,replay=false,cancel_during=false;
+    std::atomic_bool* cancel_flag=nullptr;
+};
+class PlannerTransportFixture final:public pc::IOfflinePlannerTransport {
+public:
+    explicit PlannerTransportFixture(PlannerTransportState& state):s_(state){}
+    bool transact(std::string_view raw,std::string& response,const std::atomic_bool& cancel)override{
+        REQUIRE(!cancel.load());
+        pc::Binding b;std::string instruction;
+        REQUIRE(pc::decode(pc::Direction::Request,raw,b,instruction));
+        REQUIRE(!s_.last.complete()||(b.instance==s_.last.instance&&b.sequence>s_.last.sequence));
+        if(!s_.first.complete())s_.first=b;
+        s_.last=b;s_.instructions.push_back(instruction);
+        if(s_.cancel_during){REQUIRE(s_.cancel_flag);s_.cancel_flag->store(true);}
+        if(s_.fail)return false;
+        if(s_.malformed){response="HAGEMI-AGENT-PLAN/1 R 01 1 00";return true;}
+        if(s_.replay)b=s_.first;
+        if(s_.wrong)++b.sequence;
+        const std::string plan=instruction=="forbidden"?R"({"tool":"shell","command":"bad"})":
+            R"({"tool":"normalize_ascii_spaces"})";
+        return pc::encode(pc::Direction::Reply,b,plan,response);
+    }
+    void close()noexcept override{++s_.closes;}
+private:
+    PlannerTransportState& s_;
+};
+static void planner_channel_codec(){
+    pc::Binding b{1,2},decoded{8,9};std::string frame,out="old";
+    REQUIRE(pc::encode(pc::Direction::Request,b,"  合成  指令  ",frame));
+    REQUIRE(pc::decode(pc::Direction::Request,frame,decoded,out)&&pc::same(b,decoded)&&out=="  合成  指令  ");
+    REQUIRE(!pc::decode(pc::Direction::Reply,frame,decoded,out)&&!decoded.complete()&&out.empty());
+    REQUIRE(pc::encode(pc::Direction::Request,b,std::string(512,'x'),frame));
+    REQUIRE(!pc::encode(pc::Direction::Request,b,std::string(513,'x'),frame)&&frame.empty());
+    REQUIRE(pc::encode(pc::Direction::Reply,b,std::string(1024,'x'),frame));
+    REQUIRE(!pc::encode(pc::Direction::Reply,b,std::string(1025,'x'),frame)&&frame.empty());
+    for(const auto* bad:{"HAGEMI-AGENT-PLAN/1 Q 0 2 61","HAGEMI-AGENT-PLAN/1 Q 01 2 61",
+        "HAGEMI-AGENT-PLAN/1 Q 1 18446744073709551616 61","HAGEMI-AGENT-PLAN/1 Q 1 2 A1",
+        "HAGEMI-AGENT-PLAN/1 Q 1 2 c080","HAGEMI-AGENT-PLAN/1 Q 1 2 00",
+        "HAGEMI-AGENT-PLAN/1 Q 1 2 61 62","HAGEMI-AGENT-PLAN/1 Q 1  2 61",
+        "HAGEMI-AGENT-PLAN/1 Q 1 2 061","HAGEMI-AGENT-PLAN/1 Q 1 2 20"})
+        REQUIRE(!pc::decode(pc::Direction::Request,bad,decoded,out)&&!decoded.complete()&&out.empty());
+    std::string nul="HAGEMI-AGENT-PLAN/1 Q 1 2 61";nul.push_back('\0');
+    REQUIRE(!pc::decode(pc::Direction::Request,nul,decoded,out));
+}
+static void planner_channel_exchange(){
+    std::atomic_bool cancel{false};
+    {
+        PlannerTransportState state;
+        pc::OfflinePlannerExchange off(std::make_unique<PlannerTransportFixture>(state));
+        REQUIRE(off.exchange("synthetic",cancel).empty()&&state.instructions.empty());
+    }
+    for(unsigned mode=0;mode<5;++mode){
+        PlannerTransportState state;state.cancel_flag=&cancel;
+        pc::OfflinePlannerExchange exchange(std::make_unique<PlannerTransportFixture>(state),true);
+        REQUIRE(!exchange.exchange("first",cancel).empty());
+        state.wrong=mode==0;state.replay=mode==1;state.malformed=mode==2;state.fail=mode==3;state.cancel_during=mode==4;
+        REQUIRE(exchange.exchange("second",cancel).empty()&&state.closes==1);
+        cancel.store(false);
+        REQUIRE(exchange.exchange("third",cancel).empty()&&state.instructions.size()==2);
+        exchange.close();REQUIRE(state.closes==1);
+    }
+    PlannerTransportState state;Clock clock;
+    auto channel=std::make_shared<pc::OfflinePlannerExchange>(std::make_unique<PlannerTransportFixture>(state),true);
+    AgentHostAdapter host(clock,[channel](const std::string& instruction,const std::atomic_bool& cancel){
+        return channel->exchange(instruction,cancel);
+    });
+    host.set_enabled(true);
+    std::uint64_t seq=0;
+    auto sample=[&]{return AgentHostObservation{++seq,clock.now.load(),context(),AgentFocusClass::OrdinaryUnlocked,true};};
+    const auto ticket=host.submit_command(sample(),"normalize","  合成  私有选择  ");
+    REQUIRE(ticket);
+    auto poll=[&](PlannerTicket t){
+        PlannerPollResult result;
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        do{result=host.poll(t,sample());if(result.status!=PlannerPollStatus::Waiting)return result;
+            std::this_thread::yield();}while(std::chrono::steady_clock::now()<end);
+        std::abort();
+    };
+    auto result=poll(ticket);
+    REQUIRE(result.status==PlannerPollStatus::Delivered&&result.preview);
+    auto displayed=result.preview->proposal.display_plan;
+    REQUIRE(displayed.immutable_payload=="合成 私有选择");
+    REQUIRE(host.confirm(sample(),ticket,displayed).candidate=="合成 私有选择");
+    REQUIRE(host.confirm(sample(),ticket,displayed).candidate.empty());
+    auto bad=host.submit_command(sample(),"forbidden","synthetic");
+    REQUIRE(bad);auto rejected=poll(bad);
+    REQUIRE(rejected.status!=PlannerPollStatus::Delivered&&!rejected.preview);
+    REQUIRE(state.instructions==std::vector<std::string>({"normalize","forbidden"}));
+    REQUIRE(state.last.sequence==state.first.sequence+1);
+}
+int main(){planner_channel_codec();planner_channel_exchange();trusted_agent_shared_rollback();dispatched_agent_keeps_reply_budget();trusted_agent_dispatch_deadline();trusted_agent_host();trusted_agent_host_expiry();tools();consent();planner_binding();planner_crossing();planner_hidden_crossing();planner_approval_rollback();async_owner();async_inflight_revocation();async_dispatch_expiry_without_poll();async_poll_terminals();async_clock_rollback_terminal();async_shutdown();std::cout<<"closed local Agent tools and exact one-use candidate approval PASS\n";}

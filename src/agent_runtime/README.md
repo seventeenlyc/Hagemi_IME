@@ -118,3 +118,21 @@ host-only high-water sample followed by a rollback that looks monotonic to
 the inner runtime still refuses dispatch. A blocked-worker regression
 checks actual callback count after join and continued refusal after clock
 recovery and enable cycling.
+
+## Authenticated offline planner channel
+The opt-in `OfflinePlannerExchange` implements a closed message format for
+the existing joined planner callback. An authenticated fixture channel
+carries only a bounded explicit instruction and an untrusted local-plan JSON
+reply, UTF-8 encoded as canonical lowercase hex with an independent
+non-reused transport instance/sequence. It never conveys a selection, focus,
+permission, approval token, candidate, credentials, or OS command. This
+transport correlation cannot replace the original AgentHostAdapter's
+one-use planner/approval checks. Invalid/mismatched/replayed responses,
+cancellation during I/O or transport failure retire the channel permanently.
+No autonomous retry or reconnect occurs. The Windows adapter accepts an
+already authenticated channel created by a trusted exact-process launcher;
+its two operations share a 1500ms steady-clock budget (Windows cancellation
+drain is not a hard real-time guarantee). No production Worker call site.
+The Windows-only test launches the exact child fixture, sends two synthetic
+instructions (never selected text), verifies local preview and separate
+one-use consent, then mismatches a reply sequence and proves channel refusal.
