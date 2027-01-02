@@ -149,14 +149,29 @@ try{
     $stage=181
     $before=(Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
     $stage=182
-    $quit=Start-Process -FilePath $serverPath -ArgumentList '/q' -WorkingDirectory $layout -PassThru
+    # Hold the CreateProcess-backed Process handle from launch, even if /q
+    # exits before the test can wait. A missing exit code is not success.
+    $quitInfo=[Diagnostics.ProcessStartInfo]::new()
+    $quitInfo.FileName=$serverPath
+    $quitInfo.WorkingDirectory=$layout
+    $quitInfo.Arguments='/q'
+    $quitInfo.UseShellExecute=$false
+    $quit=[Diagnostics.Process]::Start($quitInfo)
+    if($null -eq $quit){throw 'Quit process was not created'}
     try{
         $stage=183
+        [void]$quit.Handle
         if(-not $quit.WaitForExit(10000)){throw 'Normal quit command timed out'}
         $stage=184
-        if($quit.ExitCode -ne 0){
-            if($quit.ExitCode -eq 170){$stage=184170} # ERROR_BUSY
-            throw "Normal quit command exit $($quit.ExitCode)"
+        $exitCode=$quit.ExitCode
+        if($null -eq $exitCode){$stage=184998;throw 'Quit exit code unavailable'}
+        if($exitCode -ne 0){
+            # Preserve small Win32 exit codes (e.g. 184170=ERROR_BUSY)
+            # and negative native status codes verbatim in RunContained.
+            if($exitCode -lt 0){$stage=$exitCode}
+            elseif($exitCode -lt 998){$stage=184000+$exitCode}
+            else{$stage=184999}
+            throw "Normal quit command exit $exitCode"
         }
     }finally{$quit.Dispose()}
     $stage=185
