@@ -239,3 +239,29 @@ without a reload remain denied. Fresh reload and independent focus evidence
 recover the channel, with exact host selection and one-use consumption.
 This is a cross-process test of the existing backend contract, not a
 production wire control protocol or real keyboard/TSF acceptance.
+
+## Actual native TSF hosted fixture route
+
+The modern fixture is compiled only when the existing locked provider JSON
+include is supplied by the hosted fixture build. An explicit
+`HAGEMI_NATIVE_ASSOCIATION_HOST=1` request without that build or the exact
+hosted fixture environment and synthetic host command fails closed; it does
+not fall back to the legacy subprocess. Ordinary TSF applications remain
+unchanged. The native preview uses the actual TSF read/write edit-lock
+callbacks and dedicated focused Edit, positive chat InputScope and Default
+input desktop checks. This is deliberately *not* a general production
+private-window, password or lock-screen classifier.
+
+Only the fixed synthetic `n` / `ni` input is admitted, against an isolated
+new settings directory, in-memory fixture key, real wire codec and fixed
+fake transport. The real TimedAssociationHost runs its own asynchronous
+queue, focus timer, generation/TTL/reply and one-use selection lease.
+Native display is bounded by the decoded host deadline; the selection lease
+is consumed within the existing actual TSF write-lock callback before
+insertion. No user settings, real credential, cloud call, surrounding
+document text, UI implementation or installer changes. The legacy
+subprocess E2E tests run first; a second set requires actual modern lease
+publication, password focus revocation and exact once-only click/Alt+1
+consumption and subsequent native typing. The new fixture remains
+in-process; this is not a production Worker suggestion endpoint or
+normal-server integration. Actual Windows hosted evidence is required.

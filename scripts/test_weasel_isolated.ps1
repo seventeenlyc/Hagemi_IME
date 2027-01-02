@@ -117,7 +117,8 @@ $attempt32 = $false
 # This phase only tests registration and the scope predicate, does not enable
 # the preview Worker or launch WeaselServer/WinSparkle/network providers.
 $env:TEXTSERVICE_PROFILE = 'hans'
-$env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+$env:HAGEMI_NATIVE_ASSOCIATION_HOST = '0'
+        $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
 try {
     $attempt64 = $true
     Require-Code (Run-Bounded $reg64 @('/s', $dll64)) 'x64 regsvr32 registration'
@@ -235,6 +236,7 @@ patch:
     # Prevent updater initialization entirely in this hosted-only server mode.
     $env:HAGEMI_SYNTHETIC_E2E = '1'
     $env:HAGEMI_LOCAL_MOCK_PREVIEW = '1'
+    $env:HAGEMI_NATIVE_ASSOCIATION_HOST = '0'
     $server = $null
     try {
         $server = Start-Process -FilePath $serverPath -WorkingDirectory $output -PassThru
@@ -267,12 +269,24 @@ patch:
 
         $e2eResult = Run-Bounded $testHost @('--e2e-smoke') 45
         Require-Code $e2eResult 'Synthetic actual TSF/Rime/Worker/D2D data path'
+        Require-Code (Run-Bounded $testHost @('--selection-smoke') 45) 'Legacy subprocess explicit AI row'
+        Require-Code (Run-Bounded $testHost @('--hotkey-smoke') 45) 'Legacy subprocess Alt+1 and no replay'
+        # Preserve the legacy subprocess baseline above. Then run the actual
+        # native TSF callbacks against the new timed host, fixed synthetic
+        # settings and real-wire fake provider in the hosted fixture DLL.
+        $env:HAGEMI_NATIVE_ASSOCIATION_HOST = '1'
+        $modernResult = Run-Bounded $testHost @('--e2e-smoke') 45
+        Require-Code $modernResult 'Synthetic timed association host, real TSF focus and password revocation'
         # Fresh process/text store: do not conflate password cancellation
         # with the separate explicit AI selection transaction.
         $selectionResult = Run-Bounded $testHost @('--selection-smoke') 45
         Require-Code $selectionResult 'Synthetic explicit AI candidate and subsequent native selection'
         $hotkeyResult = Run-Bounded $testHost @('--hotkey-smoke') 45
         Require-Code $hotkeyResult 'Synthetic TSF preserved Alt+1 command and no replay'
+        if (@(Get-ChildItem -LiteralPath $output -Directory -Filter 'hagemi-native-association-*').Count) {
+            throw 'Modern native association left an isolated settings directory'
+        }
+        Write-Host 'Actual native timed association display, focus revocation and one-use edit-lock selection PASS'
     } finally {
         foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {
             $file = Join-Path $output $name
@@ -291,6 +305,7 @@ patch:
                 $server.Dispose()
             }
         }
+        $env:HAGEMI_NATIVE_ASSOCIATION_HOST = '0'
         $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
         $env:HAGEMI_SYNTHETIC_E2E = '0'
     }
@@ -352,7 +367,8 @@ Copy-Item -LiteralPath (Join-Path $output 'HagemiRegistrationTool.exe') -Destina
 Copy-Item -LiteralPath $dll64 -Destination $renamed64
 Copy-Item -LiteralPath $dll32 -Destination $renamed32
 # Production mutation is not yet enabled and the test-only helper is gated.
-$env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+$env:HAGEMI_NATIVE_ASSOCIATION_HOST = '0'
+        $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
 if ((Run-RegistrationFixture $fixtureExe @('register')) -ne 65) { throw 'Fixture guard failed' }
 if ((Run-RegistrationFixture $fixtureExe @('observe-active')) -ne 65) { throw 'Active observer fixture guard failed' }
 if ((Run-RegistrationFixture $fixtureExe @('observe-first-run')) -ne 65) { throw 'First-run observer fixture guard failed' }
@@ -623,6 +639,7 @@ try {
     # raw unregistration commands against ambiguous/partially restored state.
     # Leave the evidence intact; runner disposal owns emergency cleanup.
     $env:HAGEMI_REG_FIXTURE_FAIL_X86 = '0'
-    $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
+    $env:HAGEMI_NATIVE_ASSOCIATION_HOST = '0'
+        $env:HAGEMI_LOCAL_MOCK_PREVIEW = '0'
     Assert-CleanRegistration
 }

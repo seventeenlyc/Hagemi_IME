@@ -20,7 +20,7 @@ public:
     void update(ITfContext* context, ITfThreadMgr* manager, TfEditCookie cookie,
                 weasel::Context& response, bool composing, bool committed) noexcept;
     bool pending() const noexcept;
-    bool active() const noexcept { return static_cast<bool>(worker_); }
+    bool active() const noexcept { return static_cast<bool>(worker_) || static_cast<bool>(modern_); }
     bool poll(ITfContext* context, ITfThreadMgr* manager, TfEditCookie cookie,
               weasel::Context& response) noexcept;
     bool take_selection(ITfContext* context,ITfThreadMgr* manager,TfEditCookie cookie,
@@ -28,6 +28,8 @@ public:
                         const std::string& expected,std::uint64_t expiry,
                         std::wstring& text) noexcept;
 private:
+    struct ModernFixture;
+    std::shared_ptr<ModernFixture> modern_; // only created by the hosted fixture build
     std::unique_ptr<hagemi::ipc::WindowsWorkerClient> worker_;
     std::string preedit_;
     std::vector<std::string> preview_;

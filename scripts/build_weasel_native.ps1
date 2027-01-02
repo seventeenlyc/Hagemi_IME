@@ -137,7 +137,15 @@ try {
         # Install the same default data package set from pinned Git objects, no mutable
         # recipe download or execution. Required files prevent build.bat fallback.
         Run-Native 'python' @($DependencyHelper,'--vendor-dir',$Weasel,'--stage','data')
-        Run-Native 'cmd.exe' @('/c','build.bat','weasel')
+        # Only the already-authorized hosted fixture build sees the real-wire
+        # offline TSF test adapter. Clear a caller-supplied property in all other builds.
+        $oldAssociationInclude = $env:HAGEMI_NATIVE_ASSOCIATION_FIXTURE_INCLUDE
+        try {
+            $env:HAGEMI_NATIVE_ASSOCIATION_FIXTURE_INCLUDE = if ($fixtureMode) { $json } else { $null }
+            Run-Native 'cmd.exe' @('/c','build.bat','weasel')
+        } finally {
+            $env:HAGEMI_NATIVE_ASSOCIATION_FIXTURE_INCLUDE = $oldAssociationInclude
+        }
         if (Test-Path -LiteralPath 'output\WeaselLanguageProfile.ps1') {
             throw 'Retired language-profile script unexpectedly copied during native build'
         }

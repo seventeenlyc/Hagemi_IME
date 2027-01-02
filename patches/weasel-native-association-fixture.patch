@@ -1,0 +1,14 @@
+diff --git a/WeaselTSF/WeaselTSF.vcxproj b/WeaselTSF/WeaselTSF.vcxproj
+--- a/WeaselTSF/WeaselTSF.vcxproj
++++ b/WeaselTSF/WeaselTSF.vcxproj
+@@ -479,6 +479,10 @@
+     <ClCompile Include="WeaselTSF.cpp" />
+     <ClCompile Include="HagemiNativePreview.cpp">
+       <PrecompiledHeader>NotUsing</PrecompiledHeader>
++      <PreprocessorDefinitions Condition="'$(HAGEMI_NATIVE_ASSOCIATION_FIXTURE_INCLUDE)' != ''">HAGEMI_NATIVE_ASSOCIATION_FIXTURE=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
++      <AdditionalIncludeDirectories Condition="'$(HAGEMI_NATIVE_ASSOCIATION_FIXTURE_INCLUDE)' != ''">$(HAGEMI_NATIVE_ASSOCIATION_FIXTURE_INCLUDE);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <LanguageStandard Condition="'$(HAGEMI_NATIVE_ASSOCIATION_FIXTURE_INCLUDE)' != ''">stdcpp20</LanguageStandard>
++      <AdditionalOptions Condition="'$(HAGEMI_NATIVE_ASSOCIATION_FIXTURE_INCLUDE)' != ''">/utf-8 %(AdditionalOptions)</AdditionalOptions>
+     </ClCompile>
+     <ClCompile Include="..\hagemi\src\ipc\windows_worker_client.cpp">
+       <PrecompiledHeader>NotUsing</PrecompiledHeader>

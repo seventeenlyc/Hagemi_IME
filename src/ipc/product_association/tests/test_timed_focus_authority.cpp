@@ -1,5 +1,6 @@
 #include "offline_association_dispatcher.hpp"
 #include "timed_focus_authority.hpp"
+#include "native_synthetic_session.hpp"
 #include "ai_worker/provider_runtime_fixture.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -68,6 +69,34 @@ private:
     fixture::FixtureTransport inner_;
 };
 int main(){
+    {
+        TempSettings root;
+        FakeClock clock;
+        NativeSyntheticSession native(root.root,clock);
+        REQUIRE(native.observe(true,1,1));
+        REQUIRE(!native.submit("realinput")); // never accepted into the fixture
+        REQUIRE(native.observe(true,2,2));
+        REQUIRE(native.submit("ni"));
+        std::vector<std::string> candidates;
+        std::uint64_t deadline=0;
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!native.poll(candidates,deadline)&&std::chrono::steady_clock::now()<end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(candidates==std::vector<std::string>({"你好呀","你好，请问"}));
+        REQUIRE(deadline>clock.now_ms()&&deadline<=clock.now_ms()+500);
+        REQUIRE(!native.observe(false,2,2)); // positive scope was revoked
+        std::string selected;
+        REQUIRE(!native.consume(0,candidates[0],selected)&&selected.empty());
+        REQUIRE(native.observe(true,3,3)&&native.submit("ni"));
+        const auto end2=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!native.poll(candidates,deadline)&&std::chrono::steady_clock::now()<end2)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(candidates.size()==2);
+        REQUIRE(native.observe(true,3,3));
+        REQUIRE(native.consume(0,candidates[0],selected)&&selected=="你好呀");
+        REQUIRE(!native.consume(0,candidates[0],selected)&&selected.empty());
+    }
+
     TempSettings temp;
     as::AppSettingsStore settings(temp.root,temp.root/"settings.cfg");
     auto store=std::make_shared<cs::InMemoryConfigStore>();

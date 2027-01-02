@@ -17,6 +17,9 @@ if subprocess.check_output(["git", "-C", str(vendor), "status", "--porcelain"], 
 patch = root / "patches" / "weasel-native-preview.patch"
 subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(patch)], check=True)
 subprocess.run(["git", "-C", str(vendor), "apply", str(patch)], check=True)
+association_patch = root / "patches" / "weasel-native-association-fixture.patch"
+subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(association_patch)], check=True)
+subprocess.run(["git", "-C", str(vendor), "apply", str(association_patch)], check=True)
 identity_patch = root / "patches" / "weasel-runtime-identity.patch"
 subprocess.run(["git", "-C", str(vendor), "apply", "--check", str(identity_patch)], check=True)
 subprocess.run(["git", "-C", str(vendor), "apply", str(identity_patch)], check=True)
