@@ -283,7 +283,7 @@ patch:
         Require-Code $selectionResult 'Synthetic explicit AI candidate and subsequent native selection'
         $hotkeyResult = Run-Bounded $testHost @('--hotkey-smoke') 45
         Require-Code $hotkeyResult 'Synthetic TSF preserved Alt+1 command and no replay'
-        if (@(Get-ChildItem -LiteralPath $output -Directory -Filter 'hagemi-native-association-*').Count) {
+        if (@(Get-ChildItem -LiteralPath $output -Directory -Filter 'hagemi-native-association-*' -Force -ErrorAction Stop).Count) {
             throw 'Modern native association left an isolated settings directory'
         }
         Write-Host 'Actual native timed association display, focus revocation and one-use edit-lock selection PASS'

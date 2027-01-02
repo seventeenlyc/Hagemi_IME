@@ -4,6 +4,7 @@
 #include "HagemiNativePreview.hpp"
 #include "HagemiTsfScopeGuard.hpp"
 #include "ai_shelf/session.hpp"
+#include "ipc/product_association/native_preview_expiry.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <cwchar>
@@ -257,7 +258,9 @@ void HagemiNativePreview::update(ITfContext* context, ITfThreadMgr* manager,
             if (sent_) { expires_ = (modern_ ? GetTickCount64() : now) + 500; HagemiE2eTrace("worker request submitted"); }
             else HagemiE2eTrace("worker submit busy or rejected");
         }
-        if (sent_ && now >= expires_) { cancel(); return; }
+        if (hagemi::ipc::product_association::expire_native_preview(
+                sent_,static_cast<bool>(modern_),now,expires_,preview_,
+                [this]{worker_->cancel();},[this]{cancel();})) return;
 #ifdef HAGEMI_NATIVE_ASSOCIATION_FIXTURE
         if(modern_&&!preview_.empty()) {
             std::vector<std::string> refreshed;

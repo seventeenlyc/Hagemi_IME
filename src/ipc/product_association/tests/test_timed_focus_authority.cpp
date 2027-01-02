@@ -1,6 +1,7 @@
 #include "offline_association_dispatcher.hpp"
 #include "timed_focus_authority.hpp"
 #include "native_synthetic_session.hpp"
+#include "native_preview_expiry.hpp"
 #include "ai_worker/provider_runtime_fixture.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -69,6 +70,32 @@ private:
     fixture::FixtureTransport inner_;
 };
 int main(){
+    {
+        // Same composing text at the exact expiry and on the next update:
+        // the legacy latch remains set, and there is no second submission.
+        bool sent=true;
+        std::string preedit="ni";
+        std::uint64_t epoch=7,expires=1500;
+        std::vector<std::string> preview{"synthetic"};
+        unsigned submitted=1,legacy_cancels=0,modern_cancels=0;
+        auto update=[&](bool modern,std::uint64_t now){
+            if(!sent){++submitted;sent=true;expires=now+500;}
+            return expire_native_preview(sent,modern,now,expires,preview,
+                [&]{++legacy_cancels;},[&]{
+                    ++modern_cancels;sent=false;preedit.clear();
+                    preview.clear();expires=0;++epoch;
+                });
+        };
+        REQUIRE(!update(false,1499)&&preview.size()==1);
+        REQUIRE(update(false,1500)&&preview.empty());
+        REQUIRE(update(false,1501)&&preview.empty());
+        REQUIRE(sent&&preedit=="ni"&&epoch==7&&expires==1500);
+        REQUIRE(submitted==1&&legacy_cancels==2&&modern_cancels==0);
+        preview={"synthetic"};
+        REQUIRE(update(true,1502)&&preview.empty());
+        REQUIRE(!sent&&preedit.empty()&&epoch==8&&expires==0);
+        REQUIRE(submitted==1&&modern_cancels==1);
+    }
     {
         TempSettings root;
         FakeClock clock;
