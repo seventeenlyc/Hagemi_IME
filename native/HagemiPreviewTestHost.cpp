@@ -362,7 +362,13 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         if(specific==std::string::npos ||
             observed.find("TSF async shelf published without keyboard event",specific)==std::string::npos ||
             observed.find("TSF candidate shelf actually presented",specific)==std::string::npos) result=17;
-        else trace("native Rime ni -> real mock worker -> TSF candidate D2D PASS");
+        else {
+            wchar_t modern[4]{};
+            if(GetEnvironmentVariableW(L"HAGEMI_NATIVE_ASSOCIATION_HOST",modern,4)==1&&modern[0]==L'1') {
+                if(observed.find("modern native association display lease",run_start)==std::string::npos)result=17;
+                else trace("native Rime ni -> timed association host -> TSF candidate D2D PASS");
+            } else trace("native Rime ni -> real mock worker -> TSF candidate D2D PASS");
+        }
     }
     if (!result && !selection_mode && !hotkey_mode) {
         const auto prior=bridge_trace().size();
@@ -372,6 +378,11 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
         if(after.find("bridge cancelled visible result",prior)==std::string::npos ||
            after.find("TSF candidate shelf cleared",prior)==std::string::npos ||
            after.find("TSF candidate shelf no longer visible",prior)==std::string::npos) result=18;
+        if(!result) {
+            wchar_t mode[4]{};
+            if(GetEnvironmentVariableW(L"HAGEMI_NATIVE_ASSOCIATION_HOST",mode,4)==1&&mode[0]==L'1'&&
+               after.find("modern native association authority revoked",prior)==std::string::npos)result=18;
+        }
         if (!result) trace("synthetic password focus invalidated visible result PASS");
     }
     if (!result && selection_mode) {
@@ -483,6 +494,16 @@ int run_e2e(HWND window, ITfThreadMgr* manager, TfClientId client) {
     }
     keys->Release();
     cleanup();
+    if(!result && (selection_mode||hotkey_mode)) {
+        wchar_t mode[4]{};
+        if(GetEnvironmentVariableW(L"HAGEMI_NATIVE_ASSOCIATION_HOST",mode,4)==1&&mode[0]==L'1') {
+            const auto evidence=bridge_trace();
+            const std::string event="modern native association selection consumed under edit lock";
+            const auto first=evidence.find(event,run_start);
+            if(first==std::string::npos||evidence.find(event,first+event.size())!=std::string::npos)result=21;
+            else trace("modern host lease was consumed exactly once PASS");
+        }
+    }
     return result;
 }
 
