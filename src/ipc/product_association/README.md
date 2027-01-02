@@ -265,3 +265,32 @@ publication, password focus revocation and exact once-only click/Alt+1
 consumption and subsequent native typing. The new fixture remains
 in-process; this is not a production Worker suggestion endpoint or
 normal-server integration. Actual Windows hosted evidence is required.
+
+
+### Hosted native fake Worker subprocess bridge
+
+The explicit modern native TSF smoke uses an actual, per-dispatch,
+authenticated provider-fixture Worker child, launched by the existing
+asynchronous association backend, not the TSF callback. The only wire
+commands are fixed synthetic N/NI and DONE. The child owns an independent
+offline real-wire Worker execution and returns its result in the synthetic
+OpenAI response envelope; the host's existing timed focus/selection gate
+and outer Worker authority remain the sole local display/commit authority.
+No request prompt, key, model ID, settings path, arbitrary text or production
+permission is sent. A child failure/cancellation/elapsed original deadline
+is fail-closed; there is no in-process fallback for the modern native path.
+
+The fixture-only entry checks hosted mode, inherited least-rights live parent
+handle, exact peer SID/session and PID via the authenticated local pipe,
+and the fixed sibling host/Worker image paths. A creation-time kill-on-close
+job contains the child. This is an isolated fixture, not protected production
+image attestation or a hostile-same-user security boundary. The parent waits
+for the exact child's successful exit on the existing backend thread before
+returning a response, and preserves all local focus revocation and explicit
+edit-lock selection gates. All three actual TSF hosted scenarios require new
+authenticated-child completion evidence; legacy mode remains unchanged.
+
+This does not add the normal WeaselServer lifecycle, a suggestion opcode to
+the protected production Worker, a production settings/credential broker,
+real input, a real provider or network/device access. The hosted-only macro
+and existing fixture build remain the gate. No new build hook is needed.
