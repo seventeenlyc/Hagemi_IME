@@ -49,3 +49,27 @@ index 7ea72a8..935322a 100644
      <ClInclude Include="WeaselService.h" />
      <ClInclude Include="WeaselTrayIcon.h" />
    </ItemGroup>
+diff --git a/WeaselServer/WeaselServerApp.cpp b/WeaselServer/WeaselServerApp.cpp
+--- a/WeaselServer/WeaselServerApp.cpp
++++ b/WeaselServer/WeaselServerApp.cpp
+@@ -1,5 +1,6 @@
+ #include "stdafx.h"
+ #include "WeaselServerApp.h"
++#include "HagemiProductWorkerProbe.hpp"
+ #include <filesystem>
+ 
+ WeaselServerApp::WeaselServerApp()
+@@ -43,7 +44,12 @@
+   tray_icon.RequestRefresh();
+ 
+   LOG(INFO) << "entering IPC message loop";
+-  int ret = m_server.Run();
++  int ret;
++  {
++    // Only the successful singleton service reaches this scope.
++    HagemiProductWorkerLifecycle ai_worker(m_handler->RuntimeReady());
++    ret = m_server.Run();
++  } // revoke/stop after the normal message loop, not in a key callback
+   LOG(INFO) << "IPC message loop returned: " << ret;
+ 
+   tray_icon.DisableRefresh();

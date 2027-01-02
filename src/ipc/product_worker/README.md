@@ -44,7 +44,7 @@ callback, tray, or existing service). It connects to the fixed protected
 production Worker, verifies OFF, revokes, and verifies clean stop. It returns
 0 on that exact OFF-only roundtrip; 5 on launch refusal; 31 on protocol or
 cleanup failure; 87 on malformed/mixed arguments; 50 for unsupported
-non-x64 builds. The normal server startup and TSF/UI path are unchanged.
+non-x64 builds. This command remains independent of ordinary server startup and TSF/UI.
 There is no settings lookup, prompt, microphone, network, credential access,
 normal IPC endpoint, Rime initialization, or persistent user state in this
 command. It cannot enable the provider or change an existing service.
@@ -60,7 +60,7 @@ This is a backend diagnostic integration, not yet a suggestion request
 route from the real long-running server; no end-to-end typing or model
 provider readiness is established.
 
-## Backend OFF-only owner (not connected to normal startup)
+## Backend OFF-only owner
 
 ProductWorkerBackend owns the actual protected connection on a single joined
 backend thread. No caller performs pipe/process I/O. It publishes only last
@@ -69,8 +69,7 @@ a nominal 500 ms status heartbeat to maintain the five-second idle channel,
 and revokes/stops on shutdown. A launch/exchange/cleanup failure is terminal;
 there is no auto-restart or new command/permission. The protected standard
 account harness proves the Worker remains connected beyond its idle timeout,
-acknowledges a queued revoke and shuts down cleanly. There is no actual normal
-server startup, TSF, UI, settings, credentials, input or provider call site.
+acknowledges a queued revoke and shuts down cleanly. At that stage no normal server startup, TSF, UI, credentials, input or provider call site was connected.
 The owner must not wait for destruction/join on the UI or key callback path.
 
 ## Actual upstream one-shot probe uses the backend owner
@@ -98,8 +97,7 @@ writes, path arguments, automatic polling, generation authority or real UI
 integration. This path is distinct from Rime data and the settings center's
 other configuration. The protected standard-account harness uses only a
 disposable isolated profile and explicitly creates, checks byte-identical
-readback, and removes its synthetic settings fixture. Normal server startup
-and the existing zero-input native status probe never query it.
+readback, and removes its synthetic settings fixture. The existing zero-input native status probe never queries it. The later normal lifecycle independently reads the same nonsecret intent.
 The same synthetic fixture checks a second hardlink is rejected and removes
 only that owned link before checking the original file remains unchanged.
 
@@ -117,8 +115,7 @@ ProductWorkerBackend exposes a nonblocking, controller-owned refresh ticket.
 The single joined thread performs the protected query and OFF heartbeat.
 Only the latest ticket can expose the enum, for at most 2000 ms measured from
 before I/O, never renewed by a heartbeat. Replacement, revoke, stop and
-fault invalidate observations; no automatic query, provider authority,
-settings write or normal startup is added. A cached value records intent at
+fault invalidate observations; no automatic query through the Worker, provider authority or settings write is added by this ticket interface. A cached value records intent at
 the read, not a current permission, and can lag a concurrent settings edit.
 The disposable standard-account test runs actual backend queries for missing,
 disabled and requested config, checks old tickets and expiry despite continued
@@ -136,3 +133,34 @@ obsolete response cannot be observed, and exercises missing reply and failed
 subsequent OFF proof. A test-only clock advances during the held query to
 verify freshness is not measured from receipt. This does not substitute for
 the actual protected Windows transport tests or establish provider authority.
+
+## Ordinary server OFF-only lifecycle
+
+After the existing singleton IPC window, candidate UI and Rime initialization
+have succeeded, the ordinary x64 WeaselServer message-loop scope owns a small
+background lifecycle. A failed runtime-ready check, non-x64 build, missing or
+unsafe fixed product image or ordinary-user check leaves it inactive. The
+diagnostic and command-only utility early exits never enter that scope.
+
+The lifecycle verifies the protected server first, then reads only the same
+fixed, validated nonsecret settings intent on its background thread. Missing,
+invalid or disabled settings start no child. An observed valid master ON starts
+one ProductWorkerBackend, whose existing authenticated child remains strictly
+OFF (status/revoke/stop only). A nominal 500 ms settings poll stops the
+backend on disabled/unavailable input, and a valid disabled observation
+re-arms a later ON. A failure is terminal until such an OFF/ON transition or
+the next ordinary service start; no launch storm. The worker owner still
+revokes and stops, with exact kill-on-close fallback. After the message loop
+returns or unwinds, the scope wakes and joins its background owner; no
+process, settings or pipe I/O on key/focus callbacks. Polls and OS operations
+are not hard real-time. No generation authority, suggestion request, real
+input, credential read, network, or device is enabled.
+
+The protected hosted normal-service fixture uses a disposable standard
+account and exact production binaries under the verified x64 layout, with
+only generated offline Rime data. It tests missing and disabled settings,
+ON and exact same child beyond its idle limit, disabling and malformed
+settings, explicit OFF/ON recovery, second server and normal quit, plus
+a writable-worker refusal while the normal server remains running. It
+checks no settings alteration at shutdown and no original Rime profile.
+This is lifecycle evidence, not actual desktop typing or real provider readiness.

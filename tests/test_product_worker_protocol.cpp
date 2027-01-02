@@ -1,4 +1,5 @@
 #include "ipc/product_worker/worker_protocol.hpp"
+#include "ipc/product_worker/normal_lifecycle_policy.hpp"
 #include "ipc/product_worker/product_worker_backend_owner.hpp"
 #include <iostream>
 #include <atomic>
@@ -173,6 +174,17 @@ int main() {
         decode_command(PeerRole::Controller, "SUGGEST nihao") == Command::Invalid &&
         decode_command(PeerRole::Controller, "HAGEMI-WORKER/2 STATUS") == Command::Invalid &&
         decode_command(PeerRole::Controller, std::string_view("HAGEMI-WORKER/1 STATUS\0", 23)) == Command::Invalid;
+    NormalLifecyclePolicy policy;
+    if (policy.observe(SettingsIntent::Unavailable) != LifecycleAction::Stop ||
+        policy.observe(SettingsIntent::Disabled) != LifecycleAction::Stop ||
+        policy.observe(SettingsIntent::Requested) != LifecycleAction::Start ||
+        policy.observe(SettingsIntent::Requested) != LifecycleAction::Keep ||
+        policy.observe(SettingsIntent::Unavailable) != LifecycleAction::Stop ||
+        policy.observe(SettingsIntent::Requested) != LifecycleAction::Keep ||
+        policy.observe(SettingsIntent::Disabled) != LifecycleAction::Stop ||
+        policy.observe(SettingsIntent::Requested) != LifecycleAction::Start ||
+        policy.observe(SettingsIntent::Requested) != LifecycleAction::Keep) return 2;
     if (!ok || !owner_regression()) return 1;
+    std::cout << "Normal service OFF-only start/stop/rearm policy PASS\n";
     std::cout << "closed Worker protocol role and joined owner checks PASS\n";
 }
