@@ -41,7 +41,7 @@ $hostHash=(Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash
 $workerHash=(Get-FileHash -LiteralPath $workerExe -Algorithm SHA256).Hash
 $admin=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-$user=$null;$pw=$null;$childStarted=$false
+$user=$null;$pw=$null;$childStarted=$false;$lifecycleStarted=$false
 $ownedDirs=[Collections.Generic.List[string]]::new()
 $ownedFiles=[Collections.Generic.List[object]]::new()
 function New-OwnedDirectory([string]$path,[bool]$protect){
@@ -148,6 +148,81 @@ try{
             Write-Host "Actual protected backend explicit intent refresh, supersession, expiry with heartbeat, revoke and shutdown PASS: $layout"
         }
     }
+    if($ActualNativeServer){
+        $data=Join-Path $msiX64 'data'
+        New-OwnedDirectory $data $false
+        $weaselConfig=Join-Path $nativeOutput 'data/weasel.yaml'
+        Copy-OwnedFile $weaselConfig (Join-Path $data 'weasel.yaml') (Get-FileHash -LiteralPath $weaselConfig -Algorithm SHA256).Hash
+        # Only synthetic offline Rime resources, no production dictionary.
+        $fixtureData=@{
+            'default.yaml'=@'
+config_version: '1'
+schema_list:
+  - schema: hagemi_smoke
+menu:
+  page_size: 5
+'@
+            'hagemi_smoke.schema.yaml'=@'
+schema:
+  schema_id: hagemi_smoke
+  name: Hagemi synthetic acceptance
+  version: "1"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ Chinese, ASCII ]
+engine:
+  processors: [ ascii_composer, recognizer, key_binder, speller, selector, navigator, express_editor ]
+  segmentors: [ ascii_segmentor, abc_segmentor, fallback_segmentor ]
+  translators: [ table_translator ]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+translator:
+  dictionary: hagemi_smoke
+  enable_user_dict: false
+  enable_sentence: false
+'@
+            'hagemi_smoke.dict.yaml'=@'
+---
+name: hagemi_smoke
+version: "1"
+sort: original
+...
+synthetic	ni	100
+'@
+        }
+        foreach($key in $fixtureData.Keys){
+            $path=Join-Path $data $key
+            if(Test-Path -LiteralPath $path){throw 'Lifecycle fixture data collision'}
+            [IO.File]::WriteAllText($path,$fixtureData[$key]+"`n",[Text.UTF8Encoding]::new($false))
+            $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            $ownedFiles.Add(@{Path=$path;Hash=$hash})
+            $acl=Get-Acl -LiteralPath $path;$acl.SetOwner($admin);Set-Acl -LiteralPath $path -AclObject $acl
+        }
+        $childSource=Join-Path $PSScriptRoot 'test_product_worker_lifecycle_child.ps1'
+        $childScript=Join-Path $outside 'test_product_worker_lifecycle_child.ps1'
+        Copy-OwnedFile $childSource $childScript (Get-FileHash -LiteralPath $childSource -Algorithm SHA256).Hash
+        $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+        $command='"'+$ps+'" -NoLogo -NoProfile -NonInteractive -File "'+$childScript+'" -FixtureSid '+$user.SID.Value
+        $lifecycleStarted=$true
+        $childStarted=$true
+        $rc=[HagemiStandardLaunch]::RunContained($name,$env:COMPUTERNAME,$pw,$ps,$command,$outside,$user.SID.Value)
+        if($rc -ne 0 -or -not [HagemiStandardLaunch]::ChildStopped){throw "Actual normal server lifecycle failed stage $rc"}
+        Write-Host 'Actual protected normal server lifecycle: missing/OFF, ON same Worker beyond idle, toggle and invalid revoke/stop, rearm, duplicate and normal quit PASS'
+        # Ordinary service must remain alive even if its exact Worker image is
+        # no longer eligible. Change only this disposable fixture ACL.
+        $workerPath=Join-Path $msiX64 'hagemi_worker.exe'
+        $before=Get-Acl -LiteralPath $workerPath
+        $fault=Get-Acl -LiteralPath $workerPath
+        $fault.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user.SID,
+            [Security.AccessControl.FileSystemRights]::Modify,[Security.AccessControl.AccessControlType]::Allow))
+        Set-Acl -LiteralPath $workerPath -AclObject $fault
+        try{
+            $rc=[HagemiStandardLaunch]::RunContained($name,$env:COMPUTERNAME,$pw,$ps,($command+' -Refused'),$outside,$user.SID.Value)
+            if($rc -ne 0 -or -not [HagemiStandardLaunch]::ChildStopped){throw "Actual normal server Worker refusal failed stage $rc"}
+        }finally{Set-Acl -LiteralPath $workerPath -AclObject $before}
+        Write-Host 'Actual normal server remains alive and exits normally with untrusted Worker ACL PASS'
+    }
 }finally{
     if($childStarted -and -not [HagemiStandardLaunch]::ChildStopped){throw 'Owned child not confirmed stopped; preserve fixture'}
     $errors=@()
@@ -162,7 +237,7 @@ try{
             }
             foreach($profile in $profiles){
                 if($profile.SID -cne $sid -or $profile.Special -or $profile.Loaded){throw 'Owned fixture profile not safe to remove'}
-                if($ActualNativeServer){
+                if($ActualNativeServer -and -not $lifecycleStarted){
                     # The early backend diagnostic must not initialize Rime or
                     # leave an application settings/profile directory.
                     foreach($relative in @('AppData/Roaming/HagemiIME','AppData/Local/HagemiIME','AppData/Roaming/Rime')){
@@ -199,7 +274,7 @@ try{
     if($errors.Count){throw ('Hosted fixture cleanup failure: '+($errors -join '; '))}
 }
 if($ActualNativeServer){
-    Write-Host 'Actual standard account/protected fixture cleanup PASS; no product installer, real IME, settings or provider calls'
+    Write-Host 'Actual standard account/protected fixture cleanup PASS; no product installer, real user input or provider calls'
 }else{
     Write-Host 'Actual standard account/protected fixture cleanup PASS; synthetic settings intent only, no product installer, real IME or provider calls'
 }

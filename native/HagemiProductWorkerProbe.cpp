@@ -10,6 +10,9 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 #include "ipc/product_worker/windows_product_backend.hpp"
+#include "ipc/product_worker/windows_settings_intent.hpp"
+#include "ipc/product_worker/normal_lifecycle_policy.hpp"
+#include <memory>
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "shell32.lib")
@@ -51,4 +54,72 @@ int HagemiProductWorkerStatus() noexcept {
 #else
     return ERROR_NOT_SUPPORTED;
 #endif
+}
+
+#if defined(_M_X64)
+struct HagemiProductWorkerLifecycle::Impl {
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool stopping = false;
+    std::thread thread;
+    Impl() : thread([this] { run(); }) {}
+    ~Impl() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+        }
+        wake.notify_one();
+        thread.join();
+    }
+    bool stopping_now() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return stopping;
+    }
+    void run() noexcept {
+        using namespace hagemi::ipc::product_worker;
+        try {
+            // Check the actual ordinary protected server before even reading
+            // its nonsecret settings. Never use caller paths or env overrides.
+            if (!ProductImages::verify_current(ProductRole::Server)) return;
+            std::unique_ptr<ProductWorkerBackend> backend;
+            NormalLifecyclePolicy policy;
+            while (!stopping_now()) {
+                const auto intent = read_settings_intent();
+                if (stopping_now()) break;
+                const auto action = policy.observe(intent);
+                if (action == LifecycleAction::Stop) {
+                    // Owner shutdown revokes and stops; join only this
+                    // background thread's backend, never a keystroke path.
+                    backend.reset();
+                } else if (action == LifecycleAction::Start && !backend) {
+                    backend = std::make_unique<ProductWorkerBackend>();
+                } else if (backend && (backend->state() == BackendState::Faulted ||
+                                       backend->state() == BackendState::Stopped)) {
+                    backend.reset(); // terminal; no launch storm
+                }
+                std::unique_lock<std::mutex> lock(mutex);
+                if (wake.wait_for(lock, std::chrono::milliseconds(500),
+                                  [this] { return stopping; })) break;
+            }
+            // The owner performs a bounded protocol revoke/stop; its
+            // kill-on-close job handles failure or abrupt parent death.
+            backend.reset();
+        } catch (...) { /* fail closed, never interrupt plain Rime */ }
+    }
+};
+#else
+struct HagemiProductWorkerLifecycle::Impl {};
+#endif
+
+HagemiProductWorkerLifecycle::HagemiProductWorkerLifecycle(bool runtime_ready) noexcept {
+#if defined(_M_X64)
+    try {
+        if (runtime_ready) impl_ = new Impl();
+    } catch (...) { /* no AI is always a safe fallback */ }
+#else
+    (void)runtime_ready;
+#endif
+}
+HagemiProductWorkerLifecycle::~HagemiProductWorkerLifecycle() noexcept {
+    delete impl_;
 }

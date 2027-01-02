@@ -38,3 +38,18 @@ inline Mode classify(int count, const wchar_t* const* values) noexcept {
 // Defined in a separate non-PCH translation unit so the upstream Win8.1
 // target macros remain unchanged; the product worker requires Windows 10+.
 int HagemiProductWorkerStatus() noexcept;
+
+
+// Owns only the ordinary, successfully started server's OFF-only control
+// lifecycle. Construct immediately before the message loop and destroy
+// after it returns. No settings/image/pipe I/O runs on the caller thread.
+class HagemiProductWorkerLifecycle final {
+public:
+    explicit HagemiProductWorkerLifecycle(bool runtime_ready) noexcept;
+    ~HagemiProductWorkerLifecycle() noexcept;
+    HagemiProductWorkerLifecycle(const HagemiProductWorkerLifecycle&) = delete;
+    HagemiProductWorkerLifecycle& operator=(const HagemiProductWorkerLifecycle&) = delete;
+private:
+    struct Impl;
+    Impl* impl_ = nullptr;
+};
