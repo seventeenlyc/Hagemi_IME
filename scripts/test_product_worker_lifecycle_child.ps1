@@ -144,16 +144,37 @@ try{
         $items=@(Children)
         if($items.Count -ne 1 -or $items[0].ProcessId -ne $child.Id){throw 'Second instance disturbed exact worker'}
     }else{Assert-NoWorker 1500}
-    $stage=18
+    # RunContained returns only the child process exit code to the outer
+    # harness. Keep the shutdown assertions, but distinguish each failure.
+    $stage=181
     $before=(Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
+    $stage=182
     $quit=Start-Process -FilePath $serverPath -ArgumentList '/q' -WorkingDirectory $layout -PassThru
     try{
-        if(-not $quit.WaitForExit(10000) -or $quit.ExitCode -ne 0){throw 'Normal quit command failed'}
+        $stage=183
+        if(-not $quit.WaitForExit(10000)){throw 'Normal quit command timed out'}
+        $stage=184
+        if($quit.ExitCode -ne 0){
+            if($quit.ExitCode -eq 170){$stage=184170} # ERROR_BUSY
+            throw "Normal quit command exit $($quit.ExitCode)"
+        }
     }finally{$quit.Dispose()}
-    if(-not $server.WaitForExit(15000) -or $server.ExitCode -ne 0){throw 'Normal server failed to stop with exit 0'}
-    if(-not $Refused){
-        try{Wait-CleanExit $child}finally{$child.Dispose()}
+    $stage=185
+    if(-not $server.WaitForExit(15000)){throw 'Normal server failed to stop'}
+    $stage=186
+    if($server.ExitCode -ne 0){
+        if($server.ExitCode -eq -1){$stage=186001}
+        throw "Normal server exit $($server.ExitCode)"
     }
+    if(-not $Refused){
+        $stage=187
+        try{
+            if(-not $child.WaitForExit(12000)){throw 'Worker did not stop after server'}
+            $stage=188
+            if($child.ExitCode -ne 0){throw "Worker exit $($child.ExitCode)"}
+        }finally{$child.Dispose()}
+    }
+    $stage=189
     if((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -cne $before -or
        (Test-Path -LiteralPath $original)){throw 'Production read-only boundary changed'}
     exit 0
