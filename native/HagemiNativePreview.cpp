@@ -13,6 +13,7 @@
 #include <shellapi.h>
 #ifdef HAGEMI_NATIVE_ASSOCIATION_FIXTURE
 #include "ipc/product_association/native_synthetic_session.hpp"
+#include "ipc/product_association/windows_native_fixture_pipe.hpp"
 #pragma comment(lib, "Shell32.lib")
 #endif
 
@@ -100,10 +101,12 @@ struct HagemiNativePreview::ModernFixture final {
             std::filesystem::remove(path,ec);
         }
     } root;
+    std::shared_ptr<hagemi::ipc::product_association::native_fixture_pipe::Transport> transport;
     hagemi::ipc::product_association::NativeSyntheticSession session;
     bool faulted=false;
     explicit ModernFixture(const std::filesystem::path& parent)
-        :root(parent),session(root.path,clock){}
+        :root(parent),transport(std::make_shared<hagemi::ipc::product_association::native_fixture_pipe::Transport>(parent/L"hagemi_worker.exe")),
+         session(root.path,clock,transport){}
     bool observe(std::uint64_t epoch,std::uint64_t sequence) {
         return !faulted && modern_hosted() &&
             session.observe(fixture_desktop_allows(),epoch,sequence);
@@ -309,6 +312,8 @@ bool HagemiNativePreview::poll(ITfContext* context, ITfThreadMgr* manager,
             }
             expires_=deadline;
             preview_=std::move(candidates);
+            if(!modern_->transport->completed()){cancel();return false;}
+            HagemiE2eTrace("modern native association authenticated child completed");
             HagemiE2eTrace("modern native association display lease");
         } else
 #endif

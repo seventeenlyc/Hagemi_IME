@@ -271,21 +271,37 @@ patch:
         Require-Code $e2eResult 'Synthetic actual TSF/Rime/Worker/D2D data path'
         Require-Code (Run-Bounded $testHost @('--selection-smoke') 45) 'Legacy subprocess explicit AI row'
         Require-Code (Run-Bounded $testHost @('--hotkey-smoke') 45) 'Legacy subprocess Alt+1 and no replay'
-        # Preserve the legacy subprocess baseline above. Then run the actual
-        # native TSF callbacks against the new timed host, fixed synthetic
-        # settings and real-wire fake provider in the hosted fixture DLL.
+        # Preserve the legacy subprocess baseline above. Then exercise
+        # the hosted TSF timed host through an authenticated actual fixture
+        # Worker child. The legacy and production entry contracts stay put.
+        $pipeWorker = Join-Path $output 'hagemi_worker.exe'
+        $pipeArgs = @('--native-association-fixture-pipe','invalid','1')
+        if ((Run-Bounded $pipeWorker $pipeArgs 15) -ne 65) { throw 'Fixture pipe accepted absent hosted mode' }
         $env:HAGEMI_NATIVE_ASSOCIATION_HOST = '1'
+        if ((Run-Bounded $pipeWorker $pipeArgs 15) -ne 65) { throw 'Fixture pipe accepted invalid inherited handle' }
+        $bridgeTrace = Join-Path $output 'hagemi_e2e_bridge.trace'
+        function Count-AuthenticatedFixtureChild {
+            if (!(Test-Path -LiteralPath $bridgeTrace -PathType Leaf)) { return 0 }
+            return @(Select-String -LiteralPath $bridgeTrace -SimpleMatch 'modern native association authenticated child completed').Count
+        }
+        $priorPipe = Count-AuthenticatedFixtureChild
         $modernResult = Run-Bounded $testHost @('--e2e-smoke') 45
         Require-Code $modernResult 'Synthetic timed association host, real TSF focus and password revocation'
+        if ((Count-AuthenticatedFixtureChild) -le $priorPipe) { throw 'No authenticated child in focus scenario' }
+        $priorPipe = Count-AuthenticatedFixtureChild
         # Fresh process/text store: do not conflate password cancellation
         # with the separate explicit AI selection transaction.
         $selectionResult = Run-Bounded $testHost @('--selection-smoke') 45
         Require-Code $selectionResult 'Synthetic explicit AI candidate and subsequent native selection'
+        if ((Count-AuthenticatedFixtureChild) -le $priorPipe) { throw 'No authenticated child in selection scenario' }
+        $priorPipe = Count-AuthenticatedFixtureChild
         $hotkeyResult = Run-Bounded $testHost @('--hotkey-smoke') 45
         Require-Code $hotkeyResult 'Synthetic TSF preserved Alt+1 command and no replay'
+        if ((Count-AuthenticatedFixtureChild) -le $priorPipe) { throw 'No authenticated child in hotkey scenario' }
         if (@(Get-ChildItem -LiteralPath $output -Directory -Filter 'hagemi-native-association-*' -Force -ErrorAction Stop).Count) {
             throw 'Modern native association left an isolated settings directory'
         }
+        Write-Host 'Actual authenticated fixture Worker child in all three native TSF scenarios PASS'
         Write-Host 'Actual native timed association display, focus revocation and one-use edit-lock selection PASS'
     } finally {
         foreach ($name in @('hagemi_e2e_host.trace','hagemi_e2e_bridge.trace','hagemi_e2e_server.trace')) {

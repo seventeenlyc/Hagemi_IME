@@ -2,6 +2,7 @@
 #include "timed_focus_authority.hpp"
 #include "native_synthetic_session.hpp"
 #include "native_preview_expiry.hpp"
+#include "native_fixture_pipe_protocol.hpp"
 #include "ai_worker/provider_runtime_fixture.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -70,6 +71,21 @@ private:
     fixture::FixtureTransport inner_;
 };
 int main(){
+    {
+        namespace pipe=pa::native_fixture_pipe;
+        REQUIRE(pipe::command_for("n")==pipe::kN);
+        REQUIRE(pipe::command_for("ni")==pipe::kNi);
+        REQUIRE(pipe::command_for("nihao").empty()&&pipe::command_for("realinput").empty());
+        REQUIRE(pipe::decode_command("HAGEMI-NATIVE-FIXTURE/1 NI extra").empty());
+        std::string body="old";
+        REQUIRE(!pipe::worker_reply("HAGEMI-NATIVE-FIXTURE/1 NI extra",body)&&body.empty());
+        REQUIRE(pipe::worker_reply(pipe::kN,body));
+        const auto empty=pw::parse_response(pw::ProviderKind::OpenAiCompatible,"native-pipe",false,body);
+        REQUIRE(empty.ok&&empty.candidates.empty());
+        REQUIRE(pipe::worker_reply(pipe::kNi,body));
+        const auto reply=pw::parse_response(pw::ProviderKind::OpenAiCompatible,"native-pipe",false,body);
+        REQUIRE(reply.ok&&reply.candidates==std::vector<std::string>({"你好呀","你好，请问"}));
+    }
     {
         // Same composing text at the exact expiry and on the next update:
         // the legacy latch remains set, and there is no second submission.

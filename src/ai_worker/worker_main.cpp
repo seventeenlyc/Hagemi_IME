@@ -6,6 +6,9 @@
 #endif
 #ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
 #include "ai_worker/provider_runtime_fixture.hpp"
+#ifdef _WIN32
+#include "ipc/product_association/windows_native_fixture_pipe.hpp"
+#endif
 #include <memory>
 #endif
 #include <algorithm>
@@ -82,6 +85,10 @@ void handle(const std::string& line, hagemi::ai::MockProvider& provider, bool& f
 }
 int main(int argc, char** argv) {
 #ifdef HAGEMI_WORKER_PROVIDER_FIXTURE
+#ifdef _WIN32
+    if(argc==4&&std::string_view(argv[1])=="--native-association-fixture-pipe")
+        return hagemi::ipc::product_association::native_fixture_pipe::child_main(argv[2],argv[3]);
+#endif
     std::unique_ptr<hagemi::app_settings::AppSettingsStore> configured;
     unsigned fixture_calls = 0;
     if (argc != 1) {

@@ -9,12 +9,13 @@ namespace hagemi::ipc::product_association {
 class NativeSyntheticSession final {
 public:
     NativeSyntheticSession(const std::filesystem::path& unique_root,
-                           const IFocusClock& clock)
+                           const IFocusClock& clock,
+                           std::shared_ptr<ph::IHttpTransport> transport=std::make_shared<ai::fixture::FixtureTransport>())
         : settings_(unique_root,unique_root/"settings.cfg"),
           credentials_(std::make_shared<config_store::InMemoryConfigStore>()),
           worker_(settings_,credentials_,
                   std::make_shared<ai::fixture::RealWire>(),
-                  std::make_shared<ai::fixture::FixtureTransport>(),limits()),
+                  std::move(transport),limits()),
           clock_(clock) {
         // The caller owns a newly created isolated directory. Never read or
         // overwrite an existing settings document, even in the fixture.
