@@ -31,7 +31,12 @@ function Set-Intent([bool]$enabled){
     $bytes="schema_version=1`nai_features_enabled=$value`ncloud_calls_enabled=false`ninclude_context=false`nvoice_input_enabled=false`nlive_companion_enabled=false`nscreen_capture_enabled=false`ndoc_capture_enabled=false`nprovider=mock_local`nmodel=`nmax_context_chars=0`n"
     $temp=Join-Path $settings 'fixture.tmp'
     [IO.File]::WriteAllText($temp,$bytes,[Text.UTF8Encoding]::new($false))
-    if(Test-Path -LiteralPath $config){[IO.File]::Replace($temp,$config,$null)}
+    if(Test-Path -LiteralPath $config){
+        $backup=Join-Path $settings 'fixture.previous'
+        if(Test-Path -LiteralPath $backup){throw 'Unexpected synthetic backup collision'}
+        [IO.File]::Replace($temp,$config,$backup)
+        Remove-Item -LiteralPath $backup -Force
+    }
     else{[IO.File]::Move($temp,$config)}
 }
 function Children {
@@ -133,7 +138,7 @@ try{
     # A second ordinary server may not become another controller.
     $second=Start-Process -FilePath $serverPath -WorkingDirectory $layout -PassThru
     try{
-        if(-not $second.WaitForExit(10000)){throw 'Second service did not refuse'}
+        if(-not $second.WaitForExit(10000) -or $second.ExitCode -ne -1){throw 'Second service did not refuse with expected exit -1'}
     }finally{$second.Dispose()}
     if(-not $Refused){
         $items=@(Children)
@@ -145,7 +150,7 @@ try{
     try{
         if(-not $quit.WaitForExit(10000) -or $quit.ExitCode -ne 0){throw 'Normal quit command failed'}
     }finally{$quit.Dispose()}
-    if(-not $server.WaitForExit(15000)){throw 'Normal server failed to stop'}
+    if(-not $server.WaitForExit(15000) -or $server.ExitCode -ne 0){throw 'Normal server failed to stop with exit 0'}
     if(-not $Refused){
         try{Wait-CleanExit $child}finally{$child.Dispose()}
     }
